@@ -40,12 +40,13 @@ Settings can be supplied as environment variables (or in `.env` in the working d
 | `MODEL_API_KEY` | empty | API key used for text and image requests. |
 | `MODEL_NAME` | `gpt-4o-mini` | Chat model used for analysis and briefs. |
 | `IMAGE_MODEL` | `gpt-image-1` | Image generation model. |
+| `ACCESS_USERNAME` / `ACCESS_PASSWORD` | empty | Optional built-in HTTP Basic Auth. Set both before public exposure; HTTPS is required. |
 
 Chat requests use `/chat/completions`; image requests use `/images/generations`. Provider/model compatibility varies. Image generation is an explicit user action and may incur provider charges. Source excerpts sent to the provider are capped at 80 files and 5,000 characters per file; the file inventory is capped at 5,000 paths.
 
 ## Self-hosting
 
-For a repository at `/root/code/web3alpha`, allow and mount its parent read-only. Do not mount the host filesystem broadly.
+For a repository at `/root/code/web3alpha`, the included Compose config mounts only that project read-only at `/workspace/web3alpha`, with the allowlist narrowed to the same path. Edit those two paths if you intentionally want to connect other repositories.
 
 ```sh
 cp .env.example .env
@@ -53,7 +54,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Put the service behind HTTPS and an authenticated reverse proxy before exposing it publicly. This initial release does not include user accounts or multi-tenant authorization; anyone who can reach the app can use its project and model features. Bind the service to localhost and restrict project roots. Never commit `.env` or expose an API key in browser code. Data is stored in `DATA_DIR`.
+Put the service behind HTTPS before exposing it publicly. This initial release has optional HTTP Basic Auth but does not include user accounts or multi-tenant authorization; set both `ACCESS_USERNAME` and a strong `ACCESS_PASSWORD`, or protect it with an authenticated reverse proxy. Anyone with access can use its project and model features. Bind the service to localhost and restrict project roots. Never commit `.env` or expose an API key in browser code. Data is stored in `DATA_DIR`.
 
 ## Development
 
