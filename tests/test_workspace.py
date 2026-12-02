@@ -8,6 +8,11 @@ from frontloom import app as module
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_workspace_is_not_gated_by_app_login(self):
+        client = TestClient(module.app)
+        self.assertEqual(client.get("/").status_code, 200)
+        self.assertEqual(client.get("/api/config").status_code, 200)
+
     def test_project_must_be_inside_allowlisted_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "allowed"

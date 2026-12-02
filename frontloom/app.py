@@ -26,8 +26,6 @@ class Settings(BaseSettings):
     model_api_key: str = ""
     model_name: str = "gpt-4o-mini"
     image_model: str = "gpt-image-1"
-    access_username: str = ""
-    access_password: str = ""
 
     @property
     def roots(self) -> list[Path]:
@@ -37,22 +35,6 @@ class Settings(BaseSettings):
 settings = Settings()
 settings.data_dir.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="Front Loom", version="0.1.0")
-
-
-@app.middleware("http")
-async def optional_basic_auth(request, call_next):
-    if settings.access_username and settings.access_password:
-        auth = request.headers.get("authorization", "")
-        try:
-            scheme, encoded = auth.split(" ", 1)
-            username, password = base64.b64decode(encoded).decode().split(":", 1)
-        except (ValueError, UnicodeDecodeError):
-            username, password, scheme = "", "", ""
-        valid = secrets.compare_digest(username, settings.access_username) and secrets.compare_digest(password, settings.access_password)
-        if scheme.lower() != "basic" or not valid:
-            from fastapi.responses import PlainTextResponse
-            return PlainTextResponse("Authentication required", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Front Loom"'})
-    return await call_next(request)
 
 
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
@@ -269,19 +251,22 @@ async def design_directions(project_id: str) -> dict[str, str]:
 async def generate_design(payload: GenerateInput) -> dict[str, Any]:
     project = project_record(payload.project_id)
     page = next((p for p in project.get("pages", []) if p["id"] == payload.page_id), None)
-    if page is None:
+    if payload.page_id != "direction" and page is None:
         raise HTTPException(404, "Page not found")
     if not settings.model_api_key:
         raise HTTPException(503, "Configure MODEL_API_KEY to enable image generation.")
     direction = project.get("direction_prompt", "")
     user_prompt = payload.prompt.strip()
-    prompt = "\\n\\n".join(part for part in [
-        f"Design a frontend visual for {page.get('title')}: {page.get('purpose')}",
-        f"Functional requirements:\\n{page.get('document', '')}",
-        f"Shared visual direction (follow consistently):\\n{direction}",
-        f"Page-specific art direction from user:\\n{user_prompt}" if user_prompt else "",
-        "Produce one cohesive, implementation-oriented webpage mockup. Preserve the functional hierarchy; avoid adding unsupported features.",
-    ] if part)
+    if payload.page_id == "direction":
+        prompt = "\n\n".join(part for part in ["Create a cohesive visual direction board for an existing frontend product. Show a unified palette, typography specimens, spacing, shape language, surface/material references and representative UI component samples. This is a style guide board, not a website screenshot.", direction, user_prompt])
+    else:
+        prompt = "\n\n".join(part for part in [
+            f"Design a frontend visual for {page.get('title')}: {page.get('purpose')}",
+            f"Functional requirements:\\n{page.get('document', '')}",
+            f"Shared visual direction (follow consistently):\\n{direction}",
+            f"Page-specific art direction from user:\\n{user_prompt}" if user_prompt else "",
+            "Produce one cohesive, implementation-oriented webpage mockup. Preserve the functional hierarchy; avoid adding unsupported features.",
+        ] if part)
     base = settings.model_base_url.rstrip("/")
     async with httpx.AsyncClient(timeout=300) as client:
         response = await client.post(f"{base}/images/generations", headers={"Authorization": f"Bearer {settings.model_api_key}"}, json={"model": settings.image_model, "prompt": prompt, "size": "1536x1024"})
@@ -300,9 +285,9 @@ async def generate_design(payload: GenerateInput) -> dict[str, Any]:
         raise HTTPException(502, "Image provider returned no image data")
     project_dir = settings.data_dir / "projects" / payload.project_id
     project_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{page['id']}-{secrets.token_hex(4)}.png"
+    filename = f"{payload.page_id}-{secrets.token_hex(4)}.png"
     (project_dir / filename).write_bytes(content)
-    artifact = {"id": uuid4().hex[:10], "page_id": page["id"], "filename": filename, "prompt": prompt, "approved": False}
+    artifact = {"id": uuid4().hex[:10], "page_id": page["id"] if page else "direction", "filename": filename, "prompt": prompt, "approved": False}
     project.setdefault("artifacts", []).append(artifact)
     store(payload.project_id, {"artifacts": project["artifacts"]})
     return artifact | {"url": f"/api/artifacts/{payload.project_id}/{filename}"}
