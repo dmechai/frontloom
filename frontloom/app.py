@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import re
 import secrets
+import zipfile
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings
@@ -328,6 +330,19 @@ def artifact(project_id: str, filename: str) -> FileResponse:
 
 
 @app.get("/api/export/{project_id}")
-def export_project(project_id: str) -> dict[str, Any]:
-    project_record(project_id)
-    return project_record(project_id)
+def export_project(project_id: str) -> StreamingResponse:
+    project = project_record(project_id)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("project.json", json.dumps(project, ensure_ascii=False, indent=2))
+        for page in project.get("pages", []):
+            document = page.get("document", "")
+            if document:
+                slug = re.sub(r"[^a-z0-9]+", "-", page.get("title", "page").lower()).strip("-") or page["id"]
+                bundle.writestr(f"docs/{slug}.md", document)
+        for artifact in project.get("artifacts", []):
+            image = settings.data_dir / "projects" / project_id / artifact["filename"]
+            if image.is_file():
+                bundle.write(image, f"designs/{artifact['filename']}")
+    archive.seek(0)
+    return StreamingResponse(archive, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="frontloom-{project_id}.zip"'})

@@ -24,7 +24,7 @@ Open `http://127.0.0.1:8080`. Connect a project directory under `ALLOWED_PROJECT
 2. **Analyze** routes, source files, and components. The app excludes common dependency/build folders and likely secret/environment files. A limited selection of source excerpts is sent to the configured chat model. Review provider policies and configure the model you trust.
 3. **Select** representative page types from the AI-generated inventory, or add a page manually. Analysis is a proposal, not authority; do not generate designs for every discovered route by default.
 4. **Set direction** by drafting a reusable visual-direction prompt from the inferred design system. Use it in an image model or canvas of your choice.
-5. **Design and approve** selected pages. Generated images are stored in the app data directory, versioned per page, and explicitly marked approved by you.
+5. **Design and approve** selected pages. Generated images are stored in the app data directory, versioned per page, and explicitly marked approved by you. Export Markdown briefs, a JSON project manifest, and design images together as a ZIP.
 
 Front Loom does not currently integrate with Infinite Canvas/canvas.best. It generates prompts and stores visual outputs. External canvas import/export or API integration depends on capabilities and terms offered by those services; no such support is assumed.
 
