@@ -1,0 +1,11 @@
+services:
+  frontloom:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/app/data
+      # Mount the host parent directory read-only; configure ALLOWED_PROJECT_ROOTS to /workspace.
+      - /root/code:/workspace:ro
