@@ -93,14 +93,15 @@ class WorkspaceTests(unittest.TestCase):
                 edited_response = module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
                 upstream = AsyncMock()
 
-                async def edit(url, *, headers, data, files):
+                async def edit(method, url, *, headers, data, files):
+                    self.assertEqual(method, "POST")
                     self.assertTrue(url.endswith("/images/edits"))
                     self.assertEqual(files["image"][1].read(), client.get(original["url"]).content)
                     self.assertIn(updated["document"], data["prompt"])
                     self.assertIn(revised_request["prompt"], data["prompt"])
                     return edited_response
 
-                upstream.__aenter__.return_value.post.side_effect = edit
+                upstream.__aenter__.return_value.request.side_effect = edit
                 with patch.object(module.settings, "model_api_key", "test-only"), patch.object(module.httpx, "AsyncClient", return_value=upstream):
                     revision_result = client.post("/api/designs/generate", json=revised_request)
                 self.assertEqual(revision_result.status_code, 200)
@@ -139,6 +140,20 @@ class WorkspaceTests(unittest.TestCase):
 
         def reply(request):
             calls.append(request)
+            if request.method == "GET":
+                if request.url.path == "/v1beta/models":
+                    return module.httpx.Response(200, json={"models": [{"name": "models/gemini-test"}]})
+                return module.httpx.Response(200, json={"data": [{"id": "relay-text-1"}]})
+            if request.url.path.endswith("/responses"):
+                return module.httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "# Responses"}]}]})
+            if request.url.path.endswith("/messages"):
+                return module.httpx.Response(200, json={"content": [{"type": "text", "text": "# Anthropic"}]})
+            if request.url.path.endswith(":generateContent"):
+                if request.url.host == "pic.chaiai.cc":
+                    parts = [{"inlineData": {"data": base64.b64encode(image.getvalue()).decode()}}]
+                else:
+                    parts = [{"text": "# Gemini"}]
+                return module.httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
             if request.url.path.endswith("/chat/completions"):
                 messages = json.loads(request.content)["messages"]
                 content = '{"summary":"Sample inventory","pages":[]}' if "frontend product analyst" in messages[0]["content"] else "# Brief"
@@ -179,6 +194,31 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(revision.status_code, 200, revision.text)
                 self.assertEqual(calls[-1].url, "https://pic.chaiai.cc/v1/images/edits")
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-image-test")
+                for protocol, path, authorization, expected in (
+                    ("responses", "/v1/responses", "authorization", "# Responses"),
+                    ("anthropic", "/v1/messages", "x-api-key", "# Anthropic"),
+                    ("gemini", "/v1beta/models/relay-text-1:generateContent", "x-goog-api-key", "# Gemini"),
+                ):
+                    result = client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers | {
+                        "X-Frontloom-Text-Protocol": protocol, "X-Frontloom-Text-Base-Url": "https://chaiai.cc",
+                    })
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertEqual(result.json()["document"], expected)
+                    self.assertEqual(calls[-1].url.path, path)
+                    self.assertIn("sk-text-test", calls[-1].headers[authorization])
+                listing = client.post("/api/models/text", headers=headers)
+                self.assertEqual(listing.json(), {"models": ["relay-text-1"]})
+                self.assertEqual(calls[-1].url.path, "/v1/models")
+                listing = client.post("/api/models/image?format=gemini", headers=headers)
+                self.assertEqual(listing.json(), {"models": ["gemini-test"]})
+                self.assertEqual(calls[-1].headers["x-goog-api-key"], "sk-image-test")
+                gemini_image = headers | {"X-Frontloom-Image-Protocol": "gemini", "X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1beta"}
+                fresh = client.post("/api/designs/generate", json=design, headers=gemini_image)
+                self.assertEqual(fresh.status_code, 200, fresh.text)
+                self.assertEqual(calls[-1].url.path, "/v1beta/models/relay-image-1:generateContent")
+                edited = client.post("/api/designs/generate", json=design | {"base_artifact_id": fresh.json()["id"]}, headers=gemini_image)
+                self.assertEqual(edited.status_code, 200, edited.text)
+                self.assertEqual(json.loads(calls[-1].content)["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/png")
                 partial = client.post("/api/designs/generate", json=design, headers={"X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1"})
                 self.assertEqual(partial.status_code, 422)
                 blocked = client.post("/api/pages/{}/{}/document".format(project, page), json={}, headers=headers | {"X-Frontloom-Text-Base-Url": "https://127.0.0.1/v1"})

@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from uuid import uuid4
 
 import httpx
@@ -137,23 +137,29 @@ class ApprovalInput(BaseModel):
     brief_revision: str | None = None
 
 
-def relay_base(raw: str) -> str:
-    raw = raw.strip().rstrip("/")
-    parsed = urlparse(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or "@" in parsed.netloc:
+def relay_addresses(raw: str) -> list[str]:
+    try:
+        parsed = urlparse(raw)
+        host, port = parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid relay endpoint.") from exc
+    if parsed.scheme not in {"http", "https"} or not host or "@" in parsed.netloc:
         raise HTTPException(422, "Enter an http or https relay endpoint, for example https://api.example.com/v1.")
     if parsed.scheme == "http" and not settings.allow_private_relay:
         raise HTTPException(422, "The relay endpoint must use https.")
     try:
-        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        addresses = socket.getaddrinfo(host, port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
     except OSError as exc:
         raise HTTPException(422, "The relay endpoint host could not be resolved.") from exc
-    for address in addresses:
-        ip = ipaddress.ip_address(address[4][0])
-        if settings.allow_private_relay:
-            continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise HTTPException(422, "The relay endpoint resolves to a private address, which this deployment blocks.")
+    ips = [ipaddress.ip_address(address[4][0]) for address in addresses]
+    if not settings.allow_private_relay and any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
+        raise HTTPException(422, "The relay endpoint resolves to a private address, which this deployment blocks.")
+    return list(dict.fromkeys(str(ip) for ip in sorted(ips, key=lambda ip: ip.version)))
+
+
+def relay_base(raw: str) -> str:
+    raw = raw.strip().rstrip("/")
+    relay_addresses(raw)
     return raw
 
 
@@ -164,7 +170,7 @@ def _valid_key(raw: str) -> str:
     return key
 
 
-def browser_channel(request: Request | None, capability: Literal["text", "image"]) -> tuple[str, str, str] | None:
+def browser_channel(request: Request | None, capability: Literal["text", "image"]) -> tuple[str, str, str, str] | None:
     """Read a per-browser relay from headers for one capability.
 
     Text and image relays are independent, so a relay can point at one endpoint
@@ -189,29 +195,110 @@ def browser_channel(request: Request | None, capability: Literal["text", "image"
         model = (request.headers.get("x-frontloom-text-model") or settings.model_name).strip()[:120]
     else:
         model = (request.headers.get("x-frontloom-image-model") or settings.image_model).strip()[:120]
-    return relay_base(base), _valid_key(key), model
+    protocol = request.headers.get(f"x-frontloom-{prefix}-protocol", "openai")
+    protocols = {"openai", "gemini"}
+    if capability == "text":
+        protocols.update({"responses", "anthropic"})
+    if protocol not in protocols:
+        raise HTTPException(422, "Unsupported relay protocol.")
+    return relay_base(base), _valid_key(key), model, protocol
 
 
-def channel(request: Request | None, capability: Literal["text", "image"]) -> tuple[str, str, str]:
+def channel(request: Request | None, capability: Literal["text", "image"]) -> tuple[str, str, str, str]:
     selected = browser_channel(request, capability)
     if selected:
         return selected
     model = settings.image_model if capability == "image" else settings.model_name
-    return settings.model_base_url.rstrip("/"), settings.model_api_key, model
+    return settings.model_base_url.rstrip("/"), settings.model_api_key, model, "openai"
+
+
+def versioned_base(base: str, version: str) -> str:
+    return base if urlparse(base).path.rstrip("/") else f"{base}/{version}"
+
+
+def gemini_url(base: str, model: str) -> str:
+    model_id = quote(model.removeprefix("models/"), safe="")
+    return f"{versioned_base(base, 'v1beta')}/models/{model_id}:generateContent"
+
+
+async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, **kwargs: Any) -> httpx.Response:
+    if validate_destination or settings.isolate_browser_workspaces:
+        addresses = relay_addresses(url)
+        origin = httpx.URL(url)
+        url = str(origin.copy_with(host=addresses[0]))
+        # Use the validated address for the connection and the original hostname for TLS and HTTP.
+        kwargs["headers"] = {**kwargs.get("headers", {}), "Host": origin.netloc.decode("ascii")}
+        kwargs["extensions"] = {"sni_hostname": origin.raw_host.decode("ascii")}
+    try:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            response = await client.request(method, url, **kwargs)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "The upstream relay timed out.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Could not connect to the upstream relay.") from exc
+    if not response.is_success:
+        # Keep upstream configuration errors readable through the public reverse proxy.
+        status = 422 if 400 <= response.status_code < 500 else 502
+        raise HTTPException(status, f"The upstream relay returned HTTP {response.status_code}. Check the API Key, endpoint and protocol.")
+    return response
+
+
+@app.post("/api/models/{capability}")
+async def list_models(capability: Literal["text", "image"], request: Request, format: Literal["openai", "gemini"] = "openai") -> dict[str, list[str]]:
+    selected = browser_channel(request, capability)
+    if selected is None:
+        raise HTTPException(422, "Enter the relay endpoint and API key first.")
+    base, key, _, _ = selected
+    gemini = format == "gemini"
+    headers = {"x-goog-api-key": key} if gemini else {"Authorization": f"Bearer {key}"}
+    version = "v1beta" if gemini else "v1"
+    base = re.sub(r"/v1(?:beta)?$", "", base)
+    response = await relay_request("GET", f"{base}/{version}/models", 20, headers=headers, validate_destination=True)
+    try:
+        records = response.json()["models" if gemini else "data"]
+        names = [item["name" if gemini else "id"] for item in records]
+        return {"models": sorted({name.removeprefix("models/") if gemini else name for name in names if isinstance(name, str) and name})}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(502, "The upstream relay returned an invalid model list.") from exc
 
 
 async def chat(messages: list[dict[str, str]], request: Request | None = None) -> str:
-    base, api_key, model_name = channel(request, "text")
+    base, api_key, model, protocol = channel(request, "text")
     if not api_key:
         raise HTTPException(503, "Configure the text relay endpoint and API key in Model settings.")
-    async with httpx.AsyncClient(timeout=180) as client:
-        response = await client.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {api_key}"}, json={"model": model_name, "messages": messages, "temperature": 0.3})
-    if response.is_error:
-        raise HTTPException(502, f"Model relay returned {response.status_code}: {response.text[:300]}")
+    headers = {"Authorization": f"Bearer {api_key}"}
+    base_v1 = versioned_base(base, "v1")
+    if protocol == "gemini":
+        url = gemini_url(base, model)
+        headers = {"x-goog-api-key": api_key}
+        payload = {"systemInstruction": {"parts": [{"text": messages[0]["content"]}]}, "contents": [{"role": "user", "parts": [{"text": messages[1]["content"]}]}]}
+    elif protocol == "anthropic":
+        url = f"{base_v1}/messages"
+        headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        payload = {"model": model, "system": messages[0]["content"], "messages": messages[1:], "max_tokens": 8192}
+    elif protocol == "responses":
+        url = f"{base_v1}/responses"
+        payload = {"model": model, "input": messages}
+    else:
+        url = f"{base_v1}/chat/completions"
+        payload = {"model": model, "messages": messages, "temperature": 0.3}
+    response = await relay_request("POST", url, 180, headers=headers, json=payload)
     try:
-        return response.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise HTTPException(502, "Model relay returned an unexpected response.") from exc
+        result = response.json()
+        if protocol == "gemini":
+            parts = result["candidates"][0]["content"]["parts"]
+            text = "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))
+        elif protocol == "anthropic":
+            text = "".join(part["text"] for part in result["content"] if part.get("type") == "text")
+        elif protocol == "responses":
+            text = "".join(part["text"] for item in result["output"] if item.get("type") == "message" for part in item["content"] if part.get("type") == "output_text")
+        else:
+            text = result["choices"][0]["message"]["content"]
+        if isinstance(text, str) and text.strip():
+            return text
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    raise HTTPException(502, "Text relay returned no usable text.")
 
 
 def project_record(project_id: str) -> dict[str, Any]:
@@ -535,35 +622,45 @@ async def generate_design(payload: GenerateInput, request: Request) -> dict[str,
         if not is_sample_path(project_path(payload.project_id)):
             raise HTTPException(404, "Simulation is available for the sample project only.")
         return save_artifact(payload.project_id, payload.page_id, render_sample_design(reference is not None), prompt, "simulation", metadata)
-    base, api_key, image_model = channel(request, "image")
+    base, api_key, image_model, protocol = channel(request, "image")
     if not api_key:
         raise HTTPException(503, "Configure the image relay endpoint and API key in Model settings.")
-    parameters = {"model": image_model, "prompt": prompt, "size": "1536x1024", "n": 1, "output_format": "png"}
-    if "gpt-image" not in image_model:
-        parameters["response_format"] = "b64_json"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    async with httpx.AsyncClient(timeout=300) as client:
+    if protocol == "gemini":
+        parts = [{"text": prompt}]
+        if reference:
+            parts.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(reference.read_bytes()).decode("ascii")}})
+        response = await relay_request("POST", gemini_url(base, image_model), 300, headers={"x-goog-api-key": api_key}, json={
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+        })
+    else:
+        base = versioned_base(base, "v1")
+        parameters = {"model": image_model, "prompt": prompt, "size": "1536x1024", "n": 1, "output_format": "png"}
+        if "gpt-image" not in image_model:
+            parameters["response_format"] = "b64_json"
+        headers = {"Authorization": f"Bearer {api_key}"}
         if reference:
             with reference.open("rb") as image:
-                response = await client.post(f"{base}/images/edits", headers=headers, data={key: str(value) for key, value in parameters.items()}, files={"image": (reference.name, image, "image/png")})
+                response = await relay_request("POST", f"{base}/images/edits", 300, headers=headers, data={key: str(value) for key, value in parameters.items()}, files={"image": (reference.name, image, "image/png")})
         else:
-            response = await client.post(f"{base}/images/generations", headers=headers, json=parameters)
-    if response.is_error:
-        operation = "Image edits" if reference else "Image generation"
-        raise HTTPException(502, f"{operation} relay returned {response.status_code}. Check the endpoint, model name, and image support.")
+            response = await relay_request("POST", f"{base}/images/generations", 300, headers=headers, json=parameters)
     try:
-        image_data = response.json()["data"][0]
-    except (KeyError, IndexError, TypeError) as exc:
+        result = response.json()
+        if protocol == "gemini":
+            parts = result["candidates"][0]["content"]["parts"]
+            encoded = next((inline["data"] for part in parts if (inline := part.get("inlineData") or part.get("inline_data"))), "")
+            image_data = {"b64_json": encoded}
+        else:
+            image_data = result["data"][0]
+        if image_data.get("b64_json"):
+            content = base64.b64decode(image_data["b64_json"], validate=True)
+        elif image_data.get("url"):
+            image_response = await relay_request("GET", image_data["url"], 90, validate_destination=True)
+            content = image_response.content
+        else:
+            raise HTTPException(502, "Image relay returned no image data.")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise HTTPException(502, "Image relay returned an unexpected response.") from exc
-    if image_data.get("b64_json"):
-        content = base64.b64decode(image_data["b64_json"])
-    elif image_data.get("url"):
-        async with httpx.AsyncClient(timeout=90) as client:
-            image_response = await client.get(image_data["url"])
-        image_response.raise_for_status()
-        content = image_response.content
-    else:
-        raise HTTPException(502, "Image relay returned no image data.")
     return save_artifact(payload.project_id, payload.page_id, content, prompt, "model", metadata)
 
 

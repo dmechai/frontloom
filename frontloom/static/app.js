@@ -5,7 +5,7 @@ let promptVersion = 0;
 let referenceId;
 let generating = false;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
-const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayTextModel: 'textModel', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayImageModel: 'imageModel'};
+const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayTextModel: 'textModel', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayImageModel: 'imageModel', relayTextProtocol: 'textProtocol', relayImageProtocol: 'imageProtocol', relayTextListFormat: 'textListFormat', relayImageListFormat: 'imageListFormat'};
 const relay = {};
 const relayStorageKey = 'frontloom-relay';
 let relayStorageAvailable = true;
@@ -22,7 +22,11 @@ try {
     sessionStorage.removeItem(relayStorageKey);
   }
 } catch { /* users can still enter settings */ }
-for (const [id, key] of Object.entries(relayFields)) $(id).value = relay[key] || '';
+for (const [id, key] of Object.entries(relayFields)) {
+  const field = $(id);
+  if (relay[key]) field.value = relay[key];
+  relay[key] = field.value;
+}
 function relayReady(kind) {
   return Boolean(config?.channel_configurable && relay[`${kind}Base`] && relay[`${kind}Key`]);
 }
@@ -32,6 +36,7 @@ function relayHeaders(kind) {
   const headers = {
     [`${prefix}-Base-Url`]: relay[`${kind}Base`],
     [`${prefix}-Key`]: relay[`${kind}Key`],
+    [`${prefix}-Protocol`]: relay[`${kind}Protocol`],
   };
   if (relay[`${kind}Model`]) headers[`${prefix}-Model`] = relay[`${kind}Model`];
   return headers;
@@ -499,6 +504,56 @@ function saveRelay() {
   renderAvailability();
 }
 for (const id of Object.keys(relayFields)) $(id).oninput = saveRelay;
+
+for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
+  const prefix = `relay${title}`;
+  const lookup = $(`${prefix}Lookup`);
+  const modelSelect = $(`${prefix}Models`);
+  const label = $(`${prefix}ModelsLabel`);
+  const fetchButton = $(`fetch${title}Models`);
+  const format = $(`${prefix}ListFormat`);
+  const endpoint = $(`${prefix}Base`);
+  const key = $(`${prefix}Key`);
+  const lookupFields = [endpoint, key, format];
+  function clearModels() {
+    label.classList.add('hidden');
+    modelSelect.replaceChildren();
+    lookup.textContent = '';
+  }
+  for (const field of lookupFields) field.addEventListener('input', clearModels);
+  $(`${prefix}Protocol`).addEventListener('input', event => {
+    format.value = event.target.value === 'gemini' ? 'gemini' : 'openai';
+    clearModels();
+    saveRelay();
+  });
+  modelSelect.onchange = () => {
+    $(`${prefix}Model`).value = modelSelect.value;
+    saveRelay();
+  };
+  fetchButton.onclick = async () => {
+    clearModels();
+    if (!relayReady(kind)) {
+      lookup.textContent = tr('请先填写接口地址和 API Key。', 'Enter the relay endpoint and API Key first.');
+      return;
+    }
+    const inputs = lookupFields.map(field => field.value);
+    const isCurrent = () => lookupFields.every((field, index) => field.value === inputs[index]);
+    fetchButton.disabled = true;
+    lookup.textContent = tr('正在获取模型…', 'Fetching models…');
+    try {
+      const {models} = await api(`/models/${kind}?format=${enc(format.value)}`, {method: 'POST'}, kind);
+      if (!isCurrent()) return;
+      modelSelect.replaceChildren(new Option(tr('请选择模型', 'Select a model'), ''), ...models.map(model => new Option(model, model)));
+      modelSelect.options[0].disabled = true;
+      label.classList.toggle('hidden', !models.length);
+      lookup.textContent = models.length ? tr(`已获取 ${models.length} 个模型。`, `Found ${models.length} models.`) : tr('上游未返回模型。', 'The upstream returned no models.');
+    } catch (error) {
+      if (isCurrent()) lookup.textContent = error.message;
+    } finally {
+      fetchButton.disabled = false;
+    }
+  };
+}
 $('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(false), $('designFeedback'));
 async function generateDesign(simulate) {
   const payload = {...designPayload(), simulate};

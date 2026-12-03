@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=11"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=12"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -111,17 +111,31 @@
   <div class="channel-fields">
     <label for="relayTextBase"><span data-en="Text endpoint">文本接口地址</span><input id="relayTextBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://chaiai.cc/v1"></label>
     <label for="relayTextKey"><span data-en="Text API key">文本 API Key</span><input id="relayTextKey" type="password" autocomplete="off" spellcheck="false" maxlength="500" placeholder="sk-..."></label>
+    <label><span data-en="Text protocol">文本调用协议</span><select id="relayTextProtocol"><option value="openai">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini generateContent</option></select></label>
     <label for="relayTextModel"><span data-en="Text model">文本模型</span><input id="relayTextModel" autocomplete="off" spellcheck="false" maxlength="120" placeholder="gpt-4o-mini"></label>
   </div>
+  <div class="channel-discovery">
+    <label><span data-en="Model list format">列表格式</span><select id="relayTextListFormat"><option value="openai">/v1/models</option><option value="gemini">/v1beta/models</option></select></label>
+    <button type="button" class="quiet" id="fetchTextModels" data-en="Fetch upstream configuration">获取上游配置</button>
+    <label class="hidden" id="relayTextModelsLabel"><span data-en="Upstream models">选择上游模型</span><select id="relayTextModels"></select></label>
+  </div>
+  <p id="relayTextLookup" class="muted small" role="status"></p>
   <h5 data-en="Image relay">图片中转</h5>
   <div class="channel-fields">
     <label for="relayImageBase"><span data-en="Image endpoint">图片接口地址</span><input id="relayImageBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://pic.chaiai.cc/v1"></label>
     <label for="relayImageKey"><span data-en="Image API key">图片 API Key</span><input id="relayImageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500" placeholder="sk-..."></label>
+    <label><span data-en="Image protocol">图片调用协议</span><select id="relayImageProtocol"><option value="openai">OpenAI Images</option><option value="gemini">Gemini generateContent</option></select></label>
     <label for="relayImageModel"><span data-en="Image model">图片模型</span><input id="relayImageModel" autocomplete="off" spellcheck="false" maxlength="120" placeholder="gpt-image-1"></label>
   </div>
+  <div class="channel-discovery">
+    <label><span data-en="Model list format">列表格式</span><select id="relayImageListFormat"><option value="openai">/v1/models</option><option value="gemini">/v1beta/models</option></select></label>
+    <button type="button" class="quiet" id="fetchImageModels" data-en="Fetch upstream configuration">获取上游配置</button>
+    <label class="hidden" id="relayImageModelsLabel"><span data-en="Upstream models">选择上游模型</span><select id="relayImageModels"></select></label>
+  </div>
+  <p id="relayImageLookup" class="muted small" role="status"></p>
   <p id="relayStatus" class="muted small" role="status"></p>
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=12" defer></script>
+<script src="/static/app.js?v=13" defer></script>
 </body></html>
