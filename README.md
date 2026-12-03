@@ -87,7 +87,7 @@ docker compose up -d --build
 
 ## 公网工作区 / Public workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码，进入 01 后，点击「选择目录…」→「连接 frontloom」即可运行真实源码工作流。自部署时可以将自己的项目挂载为只读目录，并将其容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
+使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码；当前也将服务器上的 `/root/code/system/grid` 只读挂载为 `/workspace/system/Grid`，用于选择和验证其他项目源码。进入 01 后，点击「选择目录…」逐级浏览目录，再点「选择此文件夹」和底部「连接此目录」。公网域名前应配置 Cloudflare Access 等外部访问控制；不要把包含私有项目的目录暴露给未授权访客。自部署时，只读挂载所需项目，并将对应容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
 
 ## Infinite Canvas 源码授权
 
