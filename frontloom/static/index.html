@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=13"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=14"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -21,6 +21,7 @@
   <section class="panel">
     <div class="panel-title"><div><span class="step">02</span><h3 data-en="Pages and functional briefs">页面与功能文档</h3></div></div>
     <p class="muted small" data-en="Find representative page types with AI or add one manually. Draft and edit a Markdown brief for each page you select.">用 AI 盘点代表性页面，也可以手动添加。选中页面后，生成或编辑它的 Markdown 功能文档。</p>
+    <label class="active-model hidden"><span data-en="Text model in use">当前文本模型</span><select id="activeTextModel"></select></label>
     <textarea id="analysisNotes" rows="2" data-placeholder-en="Optional: target users, key flows, or exclusions" placeholder="可选：目标用户、关键流程、希望忽略的内容"></textarea>
     <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 盘点页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
     <p id="textModelHint" class="muted small hidden"></p>
@@ -35,6 +36,10 @@
       <p id="imageModelHint" class="muted small hidden"></p>
       <label for="designTarget" data-en="Design target">设计对象</label>
       <select id="designTarget"></select>
+      <div class="active-models">
+        <label class="active-model hidden"><span data-en="Text model in use">当前文本模型</span><select id="directionTextModel"></select></label>
+        <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
+      </div>
       <p class="muted small" id="designHint"></p>
       <div id="canvasPanel" class="canvas-panel">
         <div class="canvas-toolbar">
@@ -112,26 +117,26 @@
     <label for="relayTextBase"><span data-en="Text endpoint">文本接口地址</span><input id="relayTextBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300"></label>
     <label for="relayTextKey"><span data-en="Text API key">文本 API Key</span><input id="relayTextKey" type="password" autocomplete="off" spellcheck="false" maxlength="500"></label>
     <label><span data-en="Text protocol">文本调用协议</span><select id="relayTextProtocol"><option value="openai">OpenAI</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini generateContent</option></select></label>
-    <label for="relayTextModel"><span data-en="Text model">文本模型</span><select id="relayTextModel"></select></label>
   </div>
   <div class="channel-discovery">
     <button type="button" class="quiet" id="fetchTextModels" data-en="Fetch upstream configuration">获取上游配置</button>
   </div>
   <p id="relayTextLookup" class="muted small" role="status"></p>
+  <fieldset id="relayTextCandidates" class="model-candidates hidden"><legend data-en="Text model shortlist">备选文本模型</legend><div id="relayTextModels" class="model-checklist"></div></fieldset>
   <h5 data-en="Image relay">图片中转</h5>
   <div class="channel-fields">
     <label for="relayImageBase"><span data-en="Image endpoint">图片接口地址</span><input id="relayImageBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300"></label>
     <label for="relayImageKey"><span data-en="Image API key">图片 API Key</span><input id="relayImageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500"></label>
     <label><span data-en="Image protocol">图片调用协议</span><select id="relayImageProtocol"><option value="openai">OpenAI Images</option><option value="gemini">Gemini generateContent</option></select></label>
-    <label for="relayImageModel"><span data-en="Image model">图片模型</span><select id="relayImageModel"></select></label>
   </div>
   <div class="channel-discovery">
     <button type="button" class="quiet" id="fetchImageModels" data-en="Fetch upstream configuration">获取上游配置</button>
   </div>
   <p id="relayImageLookup" class="muted small" role="status"></p>
+  <fieldset id="relayImageCandidates" class="model-candidates hidden"><legend data-en="Image model shortlist">备选图片模型</legend><div id="relayImageModels" class="model-checklist"></div></fieldset>
   <p id="relayStatus" class="muted small" role="status"></p>
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=14" defer></script>
+<script src="/static/app.js?v=15" defer></script>
 </body></html>

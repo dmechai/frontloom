@@ -22,6 +22,8 @@ try {
     relay[`${kind}Model`] = typeof previous[`${kind}Model`] === 'string' ? previous[`${kind}Model`] : '';
     const models = previous[`${kind}Models`];
     relay[`${kind}Models`] = Array.isArray(models) ? models : [relay[`${kind}Model`]].filter(Boolean);
+    const shortlist = previous[`${kind}Shortlist`];
+    relay[`${kind}Shortlist`] = Array.isArray(shortlist) ? shortlist : [relay[`${kind}Model`]].filter(Boolean);
   }
   if (stored === null && sessionStorage.getItem(relayStorageKey)) {
     localStorage.setItem(relayStorageKey, JSON.stringify(relay));
@@ -110,6 +112,9 @@ $('modelSettingsBtn').onclick = () => $('modelSettings').showModal();
 
 function renderAvailability() {
   const textOk = Boolean(config?.ai_configured) || relayReady('text');
+  $('activeTextModel').parentElement.classList.toggle('hidden', !project || !relayReady('text'));
+  $('directionTextModel').parentElement.classList.toggle('hidden', !relayReady('text') || $('designTarget').value !== 'direction');
+  $('activeImageModel').parentElement.classList.toggle('hidden', !relayReady('image'));
   const imageOk = Boolean(config?.ai_configured) || relayReady('image');
   $('modelSettingsBtn').classList.toggle('hidden', !config?.channel_configurable);
   $('modelStatus').textContent = textOk && imageOk ? tr('文本与图片已配置', 'Text and image configured')
@@ -515,38 +520,61 @@ for (const id of Object.keys(relayFields)) $(id).oninput = saveRelay;
 for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   const prefix = `relay${title}`;
   const lookup = $(`${prefix}Lookup`);
-  const modelSelect = $(`${prefix}Model`);
+  const shortlistPanel = $(`${prefix}Candidates`);
+  const checklist = $(`${prefix}Models`);
+  const selectors = kind === 'text' ? [$('activeTextModel'), $('directionTextModel')] : [$('activeImageModel')];
   const fetchButton = $(`fetch${title}Models`);
   const connectionFields = [$(`${prefix}Base`), $(`${prefix}Key`)];
   const lookupFields = [...connectionFields, $(`${prefix}Protocol`)];
   const modelKey = `${kind}Model`;
   const listKey = `${kind}Models`;
+  const shortlistKey = `${kind}Shortlist`;
   let lookupRevision = 0;
-  function renderModels() {
-    const models = relay[listKey] || [];
-    const prompt = new Option(tr('请选择模型', 'Select a model'), '');
-    prompt.dataset.zh = '请选择模型';
-    prompt.dataset.en = 'Select a model';
-    prompt.disabled = true;
-    modelSelect.replaceChildren(prompt, ...models.map(model => new Option(model, model)));
-    modelSelect.value = relay[modelKey] || '';
-    modelSelect.disabled = !models.length;
+  function renderSelectors() {
+    const shortlist = relay[shortlistKey] || [];
+    if (!shortlist.includes(relay[modelKey])) relay[modelKey] = shortlist[0] || '';
+    for (const select of selectors) {
+      select.replaceChildren(...shortlist.map(model => new Option(model, model)));
+      select.value = relay[modelKey];
+    }
   }
-  renderModels();
+  function renderChecklist() {
+    const models = relay[listKey] || [];
+    const shortlist = new Set(relay[shortlistKey] || []);
+    shortlistPanel.classList.toggle('hidden', !models.length);
+    checklist.replaceChildren(...models.map(model => {
+      const label = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = model;
+      checkbox.checked = shortlist.has(model);
+      label.append(checkbox, node('span', model));
+      return label;
+    }));
+  }
+  renderSelectors();
+  renderChecklist();
+  checklist.onchange = () => {
+    relay[shortlistKey] = Array.from(checklist.querySelectorAll('input:checked'), input => input.value);
+    renderSelectors();
+    saveRelay();
+  };
+  for (const select of selectors) select.onchange = () => {
+    relay[modelKey] = select.value;
+    for (const other of selectors) other.value = select.value;
+    saveRelay();
+  };
   for (const field of lookupFields) field.addEventListener('input', () => {
     lookupRevision++;
     lookup.textContent = '';
     if (connectionFields.includes(field)) {
       relay[listKey] = [];
-      relay[modelKey] = '';
-      renderModels();
+      relay[shortlistKey] = [];
+      renderSelectors();
+      renderChecklist();
       saveRelay();
     }
   });
-  modelSelect.onchange = () => {
-    relay[modelKey] = modelSelect.value;
-    saveRelay();
-  };
   fetchButton.onclick = async () => {
     if (!relayConnected(kind)) {
       lookup.textContent = tr('请先填写接口地址和 API Key。', 'Enter the relay endpoint and API Key first.');
@@ -559,10 +587,12 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
       const {models} = await api(`/models/${kind}`, {method: 'POST'}, kind);
       if (revision !== lookupRevision) return;
       relay[listKey] = models;
-      if (!models.includes(relay[modelKey])) relay[modelKey] = '';
-      renderModels();
+      const available = new Set(models);
+      relay[shortlistKey] = (relay[shortlistKey] || []).filter(model => available.has(model));
+      renderSelectors();
+      renderChecklist();
       saveRelay();
-      lookup.textContent = models.length ? tr(`已获取 ${models.length} 个模型。`, `Found ${models.length} models.`) : tr('上游未返回模型。', 'The upstream returned no models.');
+      lookup.textContent = models.length ? tr(`已获取 ${models.length} 个模型。勾选要加入备选的模型。`, `Found ${models.length} models. Check the models to keep available.`) : tr('上游未返回模型。', 'The upstream returned no models.');
     } catch (error) {
       if (revision === lookupRevision) lookup.textContent = error.message;
     } finally {

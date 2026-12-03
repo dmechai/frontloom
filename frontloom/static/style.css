@@ -41,7 +41,14 @@ button:disabled { opacity: .55; cursor: default; }
 .channel-fields label span { display: block; margin-bottom: 5px; }
 .channel-fields input { font: 12px var(--mono); }
 .channel-discovery { margin: 8px 0; }
-#modelSettings select { display: block; width: 100%; min-width: 0; min-height: 38px; margin-top: 5px; padding: 7px; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 7px; }
+#modelSettings select, .active-model select { display: block; width: 100%; min-width: 0; min-height: 38px; margin-top: 5px; padding: 7px; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 7px; }
+.active-model { display: block; min-width: 0; max-width: 320px; margin: 0 0 10px; font-size: 12px; }
+.active-models { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 8px; margin-top: 8px; }
+.model-candidates { min-width: 0; margin: 0 0 16px; padding: 5px 10px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.model-candidates legend { padding: 0 5px; font-size: 12px; }
+.model-checklist { max-height: 180px; overflow: auto; }
+.model-checklist label { display: flex; align-items: center; gap: 9px; margin: 0; padding: 7px 3px; color: var(--ink); cursor: pointer; overflow-wrap: anywhere; }
+.model-checklist label input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: #567d4d; }
 #relayStatus { margin: 9px 0 0; }
 .canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; margin: 0; color: var(--soft); pointer-events: none; }
 #startupStatus { margin-top: 12px; }
