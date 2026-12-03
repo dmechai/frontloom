@@ -15,6 +15,7 @@ main .layout { align-items: start; }
 .folder-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 7px; padding: 6px 0; }
 .folder-row strong { overflow-wrap: anywhere; }
 .folder-row button { white-space: nowrap; }
+#folderSelection { margin-top: 12px; overflow-wrap: anywhere; }
 .brief-editor { grid-column: 2 / -1; min-width: 0; }
 #designTools > label { display: block; margin: 14px 0 6px; }
 #designTarget { width: 100%; padding: 10px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; font: inherit; color: var(--ink); }

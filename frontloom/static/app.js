@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
-let project, config, folderStack = [], activeBrief;
+let project, config, folderStack = [], selectedFolder, activeBrief;
 let promptVersion = 0;
 let referenceId;
 let generating = false;
@@ -167,6 +167,9 @@ async function listProjects() {
   const saved = await api('/projects');
   const choose = button(tr('选择目录…', 'Choose directory…'), () => {
     folderStack = [];
+    selectedFolder = undefined;
+    $('connectFolder').disabled = true;
+    $('folderSelection').textContent = tr('尚未选择文件夹', 'No folder selected');
     $('folderDialog').showModal();
     return run(null, showFolders, $('folderError'));
   }, 'primary');
@@ -182,18 +185,17 @@ async function showFolders(stack = folderStack) {
   $('folderItems').replaceChildren(...items.map(item => {
     const row = document.createElement('div');
     const name = node('strong', item.name);
-    const browse = node('button', tr('浏览', 'Browse'), 'quiet');
-    const connect = node('button', tr('连接', 'Connect'), 'primary');
+    const browse = button(tr('打开文件夹', 'Open folder'), () => showFolders([...stack, item.path]));
+    const connect = button(tr('选择此文件夹', 'Select this folder'), async () => {
+      selectedFolder = item.path;
+      $('folderSelection').textContent = tr(`已选择：${selectedFolder}`, `Selected: ${selectedFolder}`);
+      $('connectFolder').disabled = false;
+    });
     row.className = 'folder-row';
-    browse.setAttribute('aria-label', tr(`浏览 ${item.name}`, `Browse ${item.name}`));
-    connect.setAttribute('aria-label', tr(`连接 ${item.name}`, `Connect ${item.name}`));
-    browse.onclick = () => run(browse, () => showFolders([...stack, item.path]), $('folderError'));
-    connect.onclick = () => run(connect, () => connectDirectory(item.path), $('folderError'));
     row.append(name, browse, connect);
     return row;
   }));
   if (!items.length) $('folderItems').append(node('p', path ? tr('此目录没有可选的子目录。', 'No subdirectories.') : tr('服务器上没有可用的项目目录。', 'No project directories are available on the server.')));
-  $('connectFolder').disabled = !path;
   $('folderBack').disabled = !path;
 }
 $('folderBack').onclick = () => run(null, () => showFolders(folderStack.slice(0, -1)), $('folderError'));
@@ -203,7 +205,15 @@ async function connectDirectory(path) {
   openProject(data);
   await listProjects();
 }
-$('connectFolder').onclick = () => run($('connectFolder'), () => connectDirectory(folderStack.at(-1)), $('folderError'));
+$('connectFolder').onclick = () => run($('connectFolder'), async () => {
+  if (!selectedFolder) return;
+  await connectDirectory(selectedFolder);
+}, $('folderError'));
+$('folderDialog').addEventListener('close', () => {
+  selectedFolder = undefined;
+  $('connectFolder').disabled = true;
+  $('folderSelection').textContent = tr('尚未选择文件夹', 'No folder selected');
+});
 
 async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
 function openProject(data) {

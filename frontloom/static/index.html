@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=15"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=16"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -91,7 +91,8 @@
   <h3 data-en="Choose a server directory">选择服务器目录</h3>
   <p id="folderLocation" class="muted small"></p>
   <div id="folderItems" class="folder-items"></div>
-  <div class="actions"><button class="quiet" id="folderBack" data-en="Back">返回上一级</button><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" data-en="Connect this directory">连接此目录</button></div>
+  <div class="actions"><button class="quiet" id="folderBack" data-en="Back">返回上一级</button><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" disabled data-en="Connect this directory">连接此目录</button></div>
+  <p id="folderSelection" class="muted small" role="status" data-en="No folder selected">尚未选择文件夹</p>
   <p id="folderError" class="error" role="status"></p>
 </dialog>
 <dialog id="pageDialog">
@@ -138,5 +139,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=16" defer></script>
+<script src="/static/app.js?v=17" defer></script>
 </body></html>
