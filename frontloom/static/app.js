@@ -240,7 +240,7 @@ function openProject(data) {
 function renderWorkspace() {
   if (!project) return;
   $('sourceStatus').classList.remove('hidden');
-  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 已建立 ${project.source.indexed_files} 个源码文件的索引`, `Connected to ${project.name} · Indexed ${project.source.indexed_files} source files`);
+  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 扫描到 ${project.source.indexed_files} 个源码文件（盘点时按需读取片段）`, `Connected to ${project.name} · Found ${project.source.indexed_files} source files; excerpts are read as needed for analysis`);
   $('analysisSummary').textContent = project.analysis?.summary || '';
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
   $('designLocked').classList.add('hidden');
