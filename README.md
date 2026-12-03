@@ -37,7 +37,7 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 
 1. **连接代码项目**。只读挂载仓库，通过 `ALLOWED_PROJECT_ROOTS` 设置允许目录。点击「选择目录」浏览这些服务器目录。连接成功后显示实际读取到的一个源文件路径，文件内容不会发送到浏览器。
 2. **页面与功能文档**。让文本模型归纳代表性页面，或者手动添加。选中页面后，可调用 AI 起草或手写、修改并保存 Markdown。
-3. **中转渠道**。在 03 顶部可分别填写**文本中转**（接口地址、API Key、文本模型）和**图片中转**（接口地址、API Key、图片模型）。文本中转用于盘点、功能文档与视觉方向；图片中转用于初稿与细修。两者可以是不同域名（例如文本 `https://chaiai.cc/v1`、图片 `https://pic.chaiai.cc/v1`），留空的一项回落到服务端配置。API Key 只保存在当前浏览器的站点存储（`localStorage`），刷新或重新打开仍可使用。Front Loom 只在对应模型请求期间转发该 Key，不将其保存到服务端项目数据；中转站计费自理。
+3. **中转渠道**。打开页面顶部的「模型设置」可分别填写**文本中转**（接口地址、API Key、文本模型）和**图片中转**（接口地址、API Key、图片模型）。文本中转用于盘点、功能文档与视觉方向；图片中转用于初稿与细修。两者可以是不同域名（例如文本 `https://chaiai.cc/v1`、图片 `https://pic.chaiai.cc/v1`），留空的一项回落到服务端配置。API Key 只保存在当前浏览器的站点存储（`localStorage`），刷新或重新打开仍可使用。Front Loom 只在对应模型请求期间转发该 Key，不将其保存到服务端项目数据；中转站计费自理。
 4. **生图与审稿**。为已保存功能文档的页面出图。可以在画布上并排比较版本、拖动稿件、滚轮缩放或点击放大预览。选一版作为底稿，填写改稿要求并重新出图。细修会把底稿发给图片编辑 API，新稿会自动加入画布。也可导入 PNG、JPEG 或 WebP（最多 10 MiB、2000 万像素）。每页可确认一张图。
 5. **实现参考**。页面内一起展示确认稿和对应的功能文档。功能文档改动后，原确认稿会标为待复审，重新确认后才会纳入确认稿 ZIP。ZIP 下载只在 04 的「下载 ZIP（可选）」中提供，可下载已确认的设计图和对应功能文档，也可下载全部版本。
 
@@ -52,10 +52,10 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 | `MODEL_NAME` | `gpt-4o-mini` | 文本模型 |
 | `IMAGE_MODEL` | `gpt-image-1` | 图片模型 |
 | `ISOLATE_BROWSER_WORKSPACES` | `false` | 开启后通过 HTTPS 会话 Cookie 区分各浏览器的工作区数据 |
-| `ALLOW_BROWSER_CHANNEL` | `false` | 允许每个浏览器在 03 分别填写文本中转与图片中转（接口地址 + API Key + 模型），优先于服务端配置 |
+| `ALLOW_BROWSER_CHANNEL` | `false` | 允许每个浏览器在「模型设置」分别填写文本中转与图片中转（接口地址 + API Key + 模型），优先于服务端配置 |
 | `ALLOW_PRIVATE_RELAY` | `false` | 允许中转地址使用 `http` 或解析到内网/回环地址；仅在自托管且信任访问者时开启 |
 
-`ALLOW_BROWSER_CHANNEL=true` 时，浏览器可在 03 填写 https 中转地址（经 DNS 解析检查，拒绝内网/回环地址）。文本请求通过 `X-Frontloom-Text-Base-Url`、`X-Frontloom-Text-Key`、`X-Frontloom-Text-Model` 请求头取用文本中转；图片请求通过 `X-Frontloom-Image-Base-Url`、`X-Frontloom-Image-Key`、`X-Frontloom-Image-Model` 取用图片中转。两类地址相互独立，未填写的类回落到服务端配置，且仅用于当前这一次请求。服务端 `MODEL_API_KEY` 为空且浏览器未填对应中转时，界面提示在 03 填写；手写文档、整理提示词、导入图片和导出仍可用。文本模型使用 `/chat/completions`，初次生图使用 `/images/generations`，基于底稿细修需要图片服务支持 `/images/edits`。细修会将选中的图片和改稿要求发给图片服务商。中转渠道的接口地址和 Key 不会存入项目数据或导出包。
+`ALLOW_BROWSER_CHANNEL=true` 时，浏览器可在「模型设置」填写 https 中转地址（经 DNS 解析检查，拒绝内网/回环地址）。文本请求通过 `X-Frontloom-Text-Base-Url`、`X-Frontloom-Text-Key`、`X-Frontloom-Text-Model` 请求头取用文本中转；图片请求通过 `X-Frontloom-Image-Base-Url`、`X-Frontloom-Image-Key`、`X-Frontloom-Image-Model` 取用图片中转。两类地址相互独立，未填写的类回落到服务端配置，且仅用于当前这一次请求。服务端 `MODEL_API_KEY` 为空且浏览器未填对应中转时，界面提示在「模型设置」填写；手写文档、整理提示词、导入图片和导出仍可用。文本模型使用 `/chat/completions`，初次生图使用 `/images/generations`，基于底稿细修需要图片服务支持 `/images/edits`。细修会将选中的图片和改稿要求发给图片服务商。中转渠道的接口地址和 Key 不会存入项目数据或导出包。
 
 源码不会整体上传；扫描忽略常见依赖/构建目录与疑似环境密钥文件，文本请求最多选取 80 个文件、每个最多 5,000 字符。**选中的源码片段、页面提示词和设计需求会发送给你配置的模型服务商**；请查看其数据策略。图片生成可能产生上游费用，所有生图均由用户显式触发。
 
@@ -83,7 +83,7 @@ docker compose up -d --build
 
 ## 公网示例工作区 / Public sample workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。打开公网示例后，点击「打开示例工作区」，其中已预置示例首页的功能文档。在 03 顶部的「中转渠道」分别填好文本中转和图片中转的接口地址与 API Key，即可真实盘点、起草文档、出图和细修。
+使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。打开公网示例后，点击「打开示例工作区」，其中已预置示例首页的功能文档。在页面顶部的「模型设置」分别填好文本中转和图片中转的接口地址与 API Key，即可真实盘点、起草文档、出图和细修。
 
 ## Infinite Canvas 源码授权
 

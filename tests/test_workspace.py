@@ -140,7 +140,9 @@ class WorkspaceTests(unittest.TestCase):
         def reply(request):
             calls.append(request)
             if request.url.path.endswith("/chat/completions"):
-                return module.httpx.Response(200, json={"choices": [{"message": {"content": "# Brief"}}]})
+                messages = json.loads(request.content)["messages"]
+                content = '{"summary":"Sample inventory","pages":[]}' if "frontend product analyst" in messages[0]["content"] else "# Brief"
+                return module.httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
             return module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
 
         transport = module.httpx.MockTransport(reply)
@@ -157,6 +159,10 @@ class WorkspaceTests(unittest.TestCase):
                 client = TestClient(module.app)
                 self.assertTrue(client.get("/api/config").json()["channel_configurable"])
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                analyzed = client.post("/api/analyze", json={"project_id": project}, headers=headers)
+                self.assertEqual(analyzed.status_code, 200, analyzed.text)
+                self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
+                self.assertIn("<main>Demo</main>", json.loads(calls[-1].content)["messages"][1]["content"])
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 503)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers).status_code, 200)

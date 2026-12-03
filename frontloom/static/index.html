@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=10"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=11"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
 <header>
   <div><div class="eyebrow" data-en="FRONTEND DESIGN WORKSPACE">前端设计工作台</div><h1>Front Loom</h1></div>
-  <div class="header-tools"><div class="status" id="modelStatus" role="status"></div><button class="language" id="languageBtn" type="button">EN</button></div>
+  <div class="header-tools"><div class="status" id="modelStatus" role="status"></div><button class="quiet hidden" id="modelSettingsBtn" type="button" aria-haspopup="dialog" data-en="Model settings">模型设置</button><button class="language" id="languageBtn" type="button">EN</button></div>
 </header>
 <div class="layout"><div class="main-column">
   <section class="panel">
@@ -23,31 +23,16 @@
     <p class="muted small" data-en="Find representative page types with AI or add one manually. Draft and edit a Markdown brief for each page you select.">用 AI 盘点代表性页面，也可以手动添加。选中页面后，生成或编辑它的 Markdown 功能文档。</p>
     <textarea id="analysisNotes" rows="2" data-placeholder-en="Optional: target users, key flows, or exclusions" placeholder="可选：目标用户、关键流程、希望忽略的内容"></textarea>
     <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 盘点页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
+    <p id="textModelHint" class="muted small hidden"></p>
     <p id="analysisSummary" class="analysis-summary hidden"></p>
     <div id="pageList" class="page-list"></div>
   </section>
   <section class="panel">
     <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
     <p class="muted small" data-en="Generate one page at a time, compare versions on the canvas, and select a reference for revisions.">按页出图，在画布上比较版本，再选一张作为细修底稿。</p>
-    <p id="designLocked" class="muted small" data-en="Fill in the relay below, then connect a project in step 01 to generate designs.">填写下方中转渠道，并在 01 连接项目后即可出图。</p>
-    <div class="channel-panel" id="channelPanel">
-      <h4 data-en="Model relays">中转渠道</h4>
-      <p class="muted small" data-en="Settings stay in this browser. Front Loom forwards each key only for the corresponding model request.">配置保存在此浏览器。调用模型时，Front Loom 仅转发对应中转的密钥。</p>
-      <h5 data-en="Text relay">文本中转</h5>
-      <div class="channel-fields">
-        <label for="relayTextBase"><span data-en="Text endpoint">文本接口地址</span><input id="relayTextBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://chaiai.cc/v1"></label>
-        <label for="relayTextKey"><span data-en="Text API key">文本 API Key</span><input id="relayTextKey" type="password" autocomplete="off" spellcheck="false" maxlength="500" placeholder="sk-..."></label>
-        <label for="relayTextModel"><span data-en="Text model">文本模型</span><input id="relayTextModel" autocomplete="off" spellcheck="false" maxlength="120" placeholder="gpt-4o-mini"></label>
-      </div>
-      <h5 data-en="Image relay">图片中转</h5>
-      <div class="channel-fields">
-        <label for="relayImageBase"><span data-en="Image endpoint">图片接口地址</span><input id="relayImageBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://pic.chaiai.cc/v1"></label>
-        <label for="relayImageKey"><span data-en="Image API key">图片 API Key</span><input id="relayImageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500" placeholder="sk-..."></label>
-        <label for="relayImageModel"><span data-en="Image model">图片模型</span><input id="relayImageModel" autocomplete="off" spellcheck="false" maxlength="120" placeholder="gpt-image-1"></label>
-      </div>
-      <p id="relayStatus" class="muted small" role="status"></p>
-    </div>
+    <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
+      <p id="imageModelHint" class="muted small hidden"></p>
       <label for="designTarget" data-en="Design target">设计对象</label>
       <select id="designTarget"></select>
       <p class="muted small" id="designHint"></p>
@@ -94,7 +79,6 @@
     </details>
   </section>
 </div><aside class="side-column">
-  <section class="panel side-panel" id="modelSetup"><h3 data-en="Model API settings">模型 API 配置</h3><p id="modelHelp" class="muted small"></p></section>
   <p id="feedback" class="analysis-summary hidden" role="status"></p>
 </aside></div>
 </main>
@@ -119,6 +103,25 @@
   <img id="largeImage" alt="">
   <div class="button-row actions-left"><a id="openImage" target="_blank" rel="noopener" data-en="Open full-size image ↗">打开原图 ↗</a></div>
 </dialog>
+<dialog id="modelSettings" aria-labelledby="modelSettingsTitle">
+  <h3 id="modelSettingsTitle" data-en="Model settings">模型设置</h3>
+  <p class="muted small" data-en="The text channel analyzes source, drafts briefs and proposes a visual direction. The image channel generates and revises designs.">文本渠道用于分析代码、起草功能文档与视觉方向。图片渠道用于出图与细修。</p>
+  <p class="muted small" data-en="Settings stay in this browser. Front Loom forwards each key only for the corresponding model request.">配置保存在此浏览器。调用模型时，Front Loom 仅转发对应中转的密钥。</p>
+  <h5 data-en="Text relay">文本中转</h5>
+  <div class="channel-fields">
+    <label for="relayTextBase"><span data-en="Text endpoint">文本接口地址</span><input id="relayTextBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://chaiai.cc/v1"></label>
+    <label for="relayTextKey"><span data-en="Text API key">文本 API Key</span><input id="relayTextKey" type="password" autocomplete="off" spellcheck="false" maxlength="500" placeholder="sk-..."></label>
+    <label for="relayTextModel"><span data-en="Text model">文本模型</span><input id="relayTextModel" autocomplete="off" spellcheck="false" maxlength="120" placeholder="gpt-4o-mini"></label>
+  </div>
+  <h5 data-en="Image relay">图片中转</h5>
+  <div class="channel-fields">
+    <label for="relayImageBase"><span data-en="Image endpoint">图片接口地址</span><input id="relayImageBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://pic.chaiai.cc/v1"></label>
+    <label for="relayImageKey"><span data-en="Image API key">图片 API Key</span><input id="relayImageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500" placeholder="sk-..."></label>
+    <label for="relayImageModel"><span data-en="Image model">图片模型</span><input id="relayImageModel" autocomplete="off" spellcheck="false" maxlength="120" placeholder="gpt-image-1"></label>
+  </div>
+  <p id="relayStatus" class="muted small" role="status"></p>
+  <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
+</dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=11" defer></script>
+<script src="/static/app.js?v=12" defer></script>
 </body></html>

@@ -59,7 +59,7 @@ async function api(path, options = {}, relayKind) {
       413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
       409: tr('文档已更新。请重新打开项目，核对最新版后再确认。', 'The brief changed. Reopen the project and review its latest version.'),
       422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
-      503: tr('请先在 03 填写中转渠道的接口地址和 API Key。', 'Fill in the relay endpoint and API key in step 03 first.'),
+      503: detail || tr('请在页面顶部的「模型设置」填写对应渠道。', 'Configure the corresponding channel in Model settings at the top of the page.'),
     };
     throw new Error(errors[response.status] || detail || response.statusText);
   }
@@ -92,16 +92,20 @@ async function run(control, action, errorArea = $('feedback')) {
     renderAvailability();
   }
 }
+$('modelSettingsBtn').onclick = () => $('modelSettings').showModal();
+
 function renderAvailability() {
   const textOk = Boolean(config?.ai_configured) || relayReady('text');
   const imageOk = Boolean(config?.ai_configured) || relayReady('image');
-  const ready = textOk || imageOk;
-  $('modelStatus').textContent = ready ? tr('中转渠道已就绪', 'Relay ready') : tr('请填写中转渠道', 'Relay required');
-  $('modelHelp').textContent = config?.channel_configurable
-    ? tr('03 的文本中转用于页面盘点与功能文档，图片中转用于出图与细修；两者可分别填写。', 'Step 03 sets a text relay for analysis and briefs and an image relay for generation, each independently.')
-    : ready ? tr('服务端已配置模型渠道。', 'The server has a model relay configured.')
-    : tr('在 03 填写中转站接口地址与 API Key 后即可使用 AI 功能。手写文档和导入图片始终可用。', 'Fill in the relay endpoint and API key in step 03 to use AI features. Writing briefs and importing images always work.');
-  $('channelPanel').classList.toggle('hidden', !config?.channel_configurable);
+  $('modelSettingsBtn').classList.toggle('hidden', !config?.channel_configurable);
+  $('modelStatus').textContent = textOk && imageOk ? tr('文本与图片已配置', 'Text and image configured')
+    : textOk ? tr('文本已配置', 'Text configured')
+    : imageOk ? tr('图片已配置', 'Image configured')
+    : tr('模型未配置', 'Models unconfigured');
+  $('textModelHint').classList.toggle('hidden', !project || textOk || !config?.channel_configurable);
+  $('textModelHint').textContent = tr('在页面顶部的「模型设置」填写文本渠道，即可分析代码和起草功能文档。', 'Configure the text channel in Model settings to analyze source code and draft briefs.');
+  $('imageModelHint').classList.toggle('hidden', !project || imageOk || !config?.channel_configurable);
+  $('imageModelHint').textContent = tr('在页面顶部的「模型设置」填写图片渠道，即可生成和细修设计稿。', 'Configure the image channel in Model settings to generate and revise designs.');
   $('relayImageModel').placeholder = config?.default_image_model || 'gpt-image-1';
   $('relayTextModel').placeholder = config?.default_text_model || 'gpt-4o-mini';
   $('relayStatus').textContent = relayStorageAvailable

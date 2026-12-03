@@ -203,7 +203,7 @@ def channel(request: Request | None, capability: Literal["text", "image"]) -> tu
 async def chat(messages: list[dict[str, str]], request: Request | None = None) -> str:
     base, api_key, model_name = channel(request, "text")
     if not api_key:
-        raise HTTPException(503, "Configure a relay endpoint and API key in step 03 to enable AI features.")
+        raise HTTPException(503, "Configure the text relay endpoint and API key in Model settings.")
     async with httpx.AsyncClient(timeout=180) as client:
         response = await client.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {api_key}"}, json={"model": model_name, "messages": messages, "temperature": 0.3})
     if response.is_error:
@@ -537,7 +537,7 @@ async def generate_design(payload: GenerateInput, request: Request) -> dict[str,
         return save_artifact(payload.project_id, payload.page_id, render_sample_design(reference is not None), prompt, "simulation", metadata)
     base, api_key, image_model = channel(request, "image")
     if not api_key:
-        raise HTTPException(503, "Fill in the relay endpoint and API key in step 03 to generate images.")
+        raise HTTPException(503, "Configure the image relay endpoint and API key in Model settings.")
     parameters = {"model": image_model, "prompt": prompt, "size": "1536x1024", "n": 1, "output_format": "png"}
     if "gpt-image" not in image_model:
         parameters["response_format"] = "b64_json"
