@@ -15,7 +15,15 @@ main .layout { align-items: start; }
 .folder-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 7px; padding: 6px 0; }
 .folder-row strong { overflow-wrap: anywhere; }
 .folder-row button { white-space: nowrap; }
+#folderDialog { width: min(1120px, 94vw); }
+.folder-columns { display: flex; min-height: 280px; max-height: min(58vh, 520px); overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: #fbfcf9; }
+.folder-column { flex: 0 0 230px; overflow-y: auto; padding: 8px; border-right: 1px solid var(--line); }
+.folder-entry { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 2px 0; padding: 9px 10px; text-align: left; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); overflow-wrap: anywhere; }
+.folder-entry:hover, .folder-entry.selected { background: #edf3e8; border-color: #dce8d4; }
+.folder-chevron { color: #8a9586; flex: 0 0 auto; }
+.folder-empty { padding: 8px; color: var(--soft); font-size: 12px; }
 #folderSelection { margin-top: 12px; overflow-wrap: anywhere; }
+@media(max-width:620px) { #folderDialog { padding: 18px; } .folder-column { flex-basis: 205px; } .folder-columns { min-height: 240px; } }
 .brief-editor { grid-column: 2 / -1; min-width: 0; }
 #designTools > label { display: block; margin: 14px 0 6px; }
 #designTarget { width: 100%; padding: 10px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; font: inherit; color: var(--ink); }

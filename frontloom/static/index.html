@@ -90,9 +90,9 @@
 <dialog id="folderDialog">
   <h3 data-en="Choose a server directory">选择服务器目录</h3>
   <p id="folderLocation" class="muted small"></p>
-  <div id="folderItems" class="folder-items"></div>
-  <div class="actions"><button class="quiet" id="folderBack" data-en="Back">返回上一级</button><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" disabled data-en="Connect this directory">连接此目录</button></div>
-  <p id="folderSelection" class="muted small" role="status" data-en="No folder selected">尚未选择文件夹</p>
+  <div id="folderColumns" class="folder-columns"></div>
+  <div class="actions"><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" disabled data-en="Connect this directory">连接此目录</button></div>
+  <p id="folderSelection" class="muted small" role="status" data-en="No folder selected">选择一列中的文件夹作为项目</p>
   <p id="folderError" class="error" role="status"></p>
 </dialog>
 <dialog id="pageDialog">
@@ -139,5 +139,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=19" defer></script>
+<script src="/static/app.js?v=20" defer></script>
 </body></html>

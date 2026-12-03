@@ -403,11 +403,11 @@ def inventory(root: Path, *, probe: bool = False) -> tuple[list[str], list[dict[
     return files, snippets
 
 
-def verify_source(path: Path) -> dict[str, str]:
-    _, snippets = inventory(path, probe=True)
+def verify_source(path: Path) -> dict[str, int]:
+    files, snippets = inventory(path)
     if not snippets:
         raise HTTPException(422, "No readable source files found. Check the directory and mount permissions.")
-    return {"sample": snippets[0]["path"]}
+    return {"indexed_files": len(files)}
 
 
 def store(project_id: str, record: dict[str, Any]) -> None:

@@ -166,39 +166,48 @@ async function listProjects() {
   const area = $('projects');
   const saved = await api('/projects');
   const choose = button(tr('选择目录…', 'Choose directory…'), () => {
-    folderStack = config?.browse_root ? [config.browse_root] : [];
+    folderStack = [];
     selectedFolder = undefined;
     $('connectFolder').disabled = true;
-    $('folderSelection').textContent = tr('尚未选择文件夹', 'No folder selected');
+    $('folderSelection').textContent = tr('选择一列中的文件夹作为项目', 'Select a folder from the columns');
     $('folderDialog').showModal();
-    return run(null, () => showFolders(folderStack), $('folderError'));
+    return run(null, () => renderFolderColumns(), $('folderError'));
   }, 'primary');
   area.replaceChildren(choose);
   for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
 }
-
-async function showFolders(stack = folderStack) {
-  const path = stack.at(-1);
-  const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
-  folderStack = stack;
-  $('folderLocation').textContent = path === '/host' ? tr('服务器根目录 /', 'Server root /') : (path || tr('已授权的服务器目录', 'Allowed server directories'));
-  $('folderItems').replaceChildren(...items.map(item => {
-    const row = document.createElement('div');
-    const name = node('strong', item.name);
-    const browse = button(tr('打开文件夹', 'Open folder'), () => showFolders([...stack, item.path]));
-    const connect = button(tr('选择此文件夹', 'Select this folder'), async () => {
-      selectedFolder = item.path;
-      $('folderSelection').textContent = tr(`已选择：${selectedFolder}`, `Selected: ${selectedFolder}`);
-      $('connectFolder').disabled = false;
-    });
-    row.className = 'folder-row';
-    row.append(name, browse, connect);
-    return row;
-  }));
-  if (!items.length) $('folderItems').append(node('p', path ? tr('此目录没有可选的子目录。', 'No subdirectories.') : tr('服务器上没有可用的项目目录。', 'No project directories are available on the server.')));
-  $('folderBack').disabled = stack.length <= 1;
+async function renderFolderColumns() {
+  const roots = await api('/directories');
+  const columns = [roots];
+  for (const path of folderStack) columns.push(await api(`/directories?path=${enc(path)}`));
+  const host = $('folderColumns');
+  host.replaceChildren();
+  columns.forEach((items, index) => {
+    const col = node('div', '', 'folder-column');
+    col.setAttribute('role', 'listbox');
+    col.setAttribute('aria-label', tr(`第 ${index + 1} 层目录`, `Directory level ${index + 1}`));
+    for (const item of items) {
+      const entry = button('', async () => {
+        selectedFolder = item.path;
+        folderStack = folderStack.slice(0, index);
+        folderStack.push(item.path);
+        $('folderLocation').textContent = item.path;
+        $('folderSelection').textContent = tr(`当前项目：${item.path}`, `Selected project: ${item.path}`);
+        $('connectFolder').disabled = false;
+        await renderFolderColumns();
+      }, 'folder-entry');
+      const icon = node('span', '▸', 'folder-chevron');
+      entry.append(node('span', item.name), icon);
+      entry.setAttribute('aria-label', tr(`选择 ${item.name}`, `Select ${item.name}`));
+      if (folderStack[index] === item.path) entry.classList.add('selected');
+      col.append(entry);
+    }
+    if (!items.length) col.append(node('p', tr('此处没有子文件夹', 'No subfolders'), 'folder-empty'));
+    host.append(col);
+  });
+  $('folderLocation').textContent = selectedFolder || tr('服务器根目录', 'Server root');
 }
-$('folderBack').onclick = () => run(null, () => showFolders(folderStack.slice(0, -1)), $('folderError'));
+
 async function connectDirectory(path) {
   const data = await api('/projects', json('POST', {path}));
   $('folderDialog').close();
@@ -211,8 +220,9 @@ $('connectFolder').onclick = () => run($('connectFolder'), async () => {
 }, $('folderError'));
 $('folderDialog').addEventListener('close', () => {
   selectedFolder = undefined;
+  folderStack = [];
   $('connectFolder').disabled = true;
-  $('folderSelection').textContent = tr('尚未选择文件夹', 'No folder selected');
+  $('folderSelection').textContent = tr('选择一列中的文件夹作为项目', 'Select a folder from the columns');
 });
 
 async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
@@ -230,7 +240,7 @@ function openProject(data) {
 function renderWorkspace() {
   if (!project) return;
   $('sourceStatus').classList.remove('hidden');
-  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 已实际读取 ${project.source.sample}`, `Connected to ${project.name} · Read ${project.source.sample}`);
+  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 已建立 ${project.source.indexed_files} 个源码文件的索引`, `Connected to ${project.name} · Indexed ${project.source.indexed_files} source files`);
   $('analysisSummary').textContent = project.analysis?.summary || '';
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
   $('designLocked').classList.add('hidden');

@@ -38,7 +38,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/directories", params={"path": str(root)}).json()[0]["name"], "frontend")
                 result = client.post("/api/projects", json={"path": str(project)})
                 self.assertEqual(result.status_code, 200)
-                self.assertEqual(result.json()["source"], {"sample": "index.html"})
+                self.assertEqual(result.json()["source"], {"indexed_files": 1})
                 self.assertEqual(client.get("/api/directories", params={"path": str(outside)}).status_code, 400)
                 self.assertEqual(client.post("/api/projects", json={"path": str(outside)}).status_code, 400)
                 (project / "index.html").unlink()
