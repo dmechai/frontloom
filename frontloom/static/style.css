@@ -33,10 +33,14 @@ button:disabled { opacity: .55; cursor: default; }
 #artifactGrid .selected-artifact { box-shadow: 0 0 0 2px #83ad76; }
 #artifactGrid [data-card-handle] { padding-bottom: 8px; cursor: grab; user-select: none; }
 #canvasViewport.canvas-dragging, #canvasViewport.canvas-dragging [data-card-handle] { cursor: grabbing; }
-#imageKeySettings { margin: 12px 0; }
-#imageKeySettings summary { cursor: pointer; }
-#imageKeySettings label { display: block; margin: 10px 0 6px; }
-#imageKeySettings p { margin-top: 8px; }
+.channel-panel { margin: 12px 0; padding: 14px 15px; border: 1px solid var(--line); border-radius: 9px; background: #fafbf6; }
+.channel-panel h4 { font: 650 13px var(--display); margin: 0 0 6px; }
+.channel-panel h5 { font: 600 12px var(--display); margin: 14px 0 6px; }
+.channel-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.channel-fields label { display: block; font-size: 11px; color: #727a73; }
+.channel-fields label span { display: block; margin-bottom: 5px; }
+.channel-fields input { font: 12px var(--mono); }
+#relayStatus { margin: 9px 0 0; }
 .canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; margin: 0; color: var(--soft); pointer-events: none; }
 #startupStatus { margin-top: 12px; }
 .image-button { display: block; width: 100%; padding: 0; border: 0; background: #f4f5ef; cursor: zoom-in; }

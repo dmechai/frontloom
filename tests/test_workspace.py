@@ -120,6 +120,78 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertIn(f"designs/{original['filename']}", bundle.namelist())
                     self.assertIn(f"designs/{revision['filename']}", bundle.namelist())
 
+    def test_relay_channel_routes_text_and_image_through_browser_headers(self):
+        public = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        private = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        self.addCleanup(patch.stopall)
+        patch.object(module.socket, "getaddrinfo", lambda host, port, **kwargs: private if "127.0.0.1" in host else public).start()
+        headers = {
+            "X-Frontloom-Text-Base-Url": "https://chaiai.cc/v1",
+            "X-Frontloom-Text-Key": "sk-text-test",
+            "X-Frontloom-Text-Model": "relay-text-1",
+            "X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1",
+            "X-Frontloom-Image-Key": "sk-image-test",
+            "X-Frontloom-Image-Model": "relay-image-1",
+        }
+        image = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(image, format="PNG")
+        calls = []
+
+        def reply(request):
+            calls.append(request)
+            if request.url.path.endswith("/chat/completions"):
+                return module.httpx.Response(200, json={"choices": [{"message": {"content": "# Brief"}}]})
+            return module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
+
+        transport = module.httpx.MockTransport(reply)
+        real_client = module.httpx.AsyncClient
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            with (
+                patch.object(module.settings, "allowed_project_roots", tmp),
+                patch.object(module.settings, "data_dir", root / "data"),
+                patch.object(module.settings, "allow_browser_channel", True),
+                patch.object(module.httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs)),
+            ):
+                client = TestClient(module.app)
+                self.assertTrue(client.get("/api/config").json()["channel_configurable"])
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
+                self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 503)
+                self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers).status_code, 200)
+                self.assertEqual(calls[-1].url, "https://chaiai.cc/v1/chat/completions")
+                self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
+                self.assertEqual(json.loads(calls[-1].content)["model"], "relay-text-1")
+                design = {"project_id": project, "page_id": page, "prompt": "Clean layout"}
+                generated = client.post("/api/designs/generate", json=design, headers=headers)
+                self.assertEqual(generated.status_code, 200, generated.text)
+                self.assertEqual(calls[-1].url, "https://pic.chaiai.cc/v1/images/generations")
+                self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-image-test")
+                self.assertEqual(json.loads(calls[-1].content)["model"], "relay-image-1")
+                revision = client.post("/api/designs/generate", json=design | {"base_artifact_id": generated.json()["id"]}, headers=headers)
+                self.assertEqual(revision.status_code, 200, revision.text)
+                self.assertEqual(calls[-1].url, "https://pic.chaiai.cc/v1/images/edits")
+                self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-image-test")
+                partial = client.post("/api/designs/generate", json=design, headers={"X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1"})
+                self.assertEqual(partial.status_code, 422)
+                blocked = client.post("/api/pages/{}/{}/document".format(project, page), json={}, headers=headers | {"X-Frontloom-Text-Base-Url": "https://127.0.0.1/v1"})
+                self.assertEqual(blocked.status_code, 422)
+
+    def test_relay_endpoint_validation(self):
+        public = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        private = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        with patch.object(module.socket, "getaddrinfo", return_value=public):
+            self.assertEqual(module.relay_base(" https://relay.example.com/v1/ "), "https://relay.example.com/v1")
+            for invalid in ("ftp://relay.example.com/v1", "https://user:pw@relay.example.com/v1", "http://relay.example.com/v1"):
+                with self.assertRaises(module.HTTPException, msg=invalid):
+                    module.relay_base(invalid)
+        with patch.object(module.socket, "getaddrinfo", return_value=private):
+            with self.assertRaises(module.HTTPException):
+                module.relay_base("https://relay.example.com/v1")
+        with self.assertRaises(module.HTTPException):
+            module.relay_base("https://relay.invalid/v1")
+
     def test_inventory_skips_dependency_and_environment_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

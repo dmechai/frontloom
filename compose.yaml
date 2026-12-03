@@ -16,7 +16,7 @@ services:
     environment:
       ALLOWED_PROJECT_ROOTS: /workspace/sample-store
       ISOLATE_BROWSER_WORKSPACES: "true"
-      ALLOW_BROWSER_IMAGE_KEY: "true"
+      ALLOW_BROWSER_CHANNEL: "true"
       SAMPLE_PROJECT_ROOT: /workspace/sample-store
     ports:
       - "127.0.0.1:8794:8080"

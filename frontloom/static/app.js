@@ -5,6 +5,37 @@ let promptVersion = 0;
 let referenceId;
 let generating = false;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
+const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayTextModel: 'textModel', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayImageModel: 'imageModel'};
+const relay = {};
+const relayStorageKey = 'frontloom-relay';
+let relayStorageAvailable = true;
+try {
+  const stored = localStorage.getItem(relayStorageKey);
+  const previous = JSON.parse(stored ?? sessionStorage.getItem(relayStorageKey) ?? '{}');
+  if (previous.base && previous.key) {
+    previous.textBase = previous.imageBase = previous.base;
+    previous.textKey = previous.imageKey = previous.key;
+  }
+  for (const key of Object.values(relayFields)) relay[key] = previous[key] || '';
+  if (stored === null && sessionStorage.getItem(relayStorageKey)) {
+    localStorage.setItem(relayStorageKey, JSON.stringify(relay));
+    sessionStorage.removeItem(relayStorageKey);
+  }
+} catch { /* users can still enter settings */ }
+for (const [id, key] of Object.entries(relayFields)) $(id).value = relay[key] || '';
+function relayReady(kind) {
+  return Boolean(config?.channel_configurable && relay[`${kind}Base`] && relay[`${kind}Key`]);
+}
+function relayHeaders(kind) {
+  if (!kind || !relayReady(kind)) return {};
+  const prefix = `X-Frontloom-${kind}`;
+  const headers = {
+    [`${prefix}-Base-Url`]: relay[`${kind}Base`],
+    [`${prefix}-Key`]: relay[`${kind}Key`],
+  };
+  if (relay[`${kind}Model`]) headers[`${prefix}-Model`] = relay[`${kind}Model`];
+  return headers;
+}
 $('canvasZoomIn').onclick = designCanvas.zoomIn;
 $('canvasZoomOut').onclick = designCanvas.zoomOut;
 $('canvasFit').onclick = designCanvas.fit;
@@ -16,18 +47,21 @@ const tr = (zh, en) => language === 'zh' ? zh : en;
 const enc = encodeURIComponent;
 const json = (method, data) => ({method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
 
-async function api(path, options) {
-  const response = await fetch(`/api${path}`, options);
+async function api(path, options = {}, relayKind) {
+  const request = {...options};
+  if (relayKind) request.headers = {...request.headers, ...relayHeaders(relayKind)};
+  const response = await fetch(`/api${path}`, request);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const detail = typeof result.detail === 'string' ? result.detail : Array.isArray(result.detail) ? result.detail.map(item => item.msg).join(' ') : '';
     const errors = {
       403: tr('此入口无法访问服务器工作区。', 'This entry point cannot access the server workspace.'),
       413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
       409: tr('文档已更新。请重新打开项目，核对最新版后再确认。', 'The brief changed. Reopen the project and review its latest version.'),
-      422: tr('无法完成操作。请检查代码文件、功能文档或图片格式。', 'Check source files, the brief, or the image format.'),
-      503: tr('请先配置模型 API Key。', 'Configure a model API key first.'),
+      422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
+      503: tr('请先在 03 填写中转渠道的接口地址和 API Key。', 'Fill in the relay endpoint and API key in step 03 first.'),
     };
-    throw new Error(errors[response.status] || (typeof result.detail === 'string' ? result.detail : response.statusText));
+    throw new Error(errors[response.status] || detail || response.statusText);
   }
   return result;
 }
@@ -59,27 +93,34 @@ async function run(control, action, errorArea = $('feedback')) {
   }
 }
 function renderAvailability() {
-  $('modelStatus').textContent = config?.ai_configured ? tr('模型已配置', 'Model configured')
-    : browserImageKey() ? tr('已填写生图 API Key', 'Image API key entered') : tr('待配置模型 API Key', 'Model API key required');
-  $('modelHelp').textContent = config?.isolated_workspace
-    ? tr('公网示例支持使用你自己的 OpenAI API Key 在画布上生图和细修。功能文档仍可手写。', 'The public sample supports generation and revisions on the canvas with your own OpenAI API key. Write briefs manually.')
-    : config?.ai_configured ? tr('02 使用文本模型，03 使用图片模型。', 'Step 02 uses a text model and step 03 uses an image model.')
-    : tr('在自部署服务的 .env 设置 MODEL_API_KEY、MODEL_BASE_URL、MODEL_NAME 和 IMAGE_MODEL，再重启。也可手写文档并在画布上导入图片。', 'Set MODEL_API_KEY, MODEL_BASE_URL, MODEL_NAME, and IMAGE_MODEL in the server .env and restart. You can also write briefs and import images into the canvas.');
-  $('imageKeySettings').classList.toggle('hidden', !config?.allow_browser_image_key);
-  const canGenerate = config?.ai_configured || browserImageKey();
-  $('analyzeBtn').disabled = !project || !config?.ai_configured;
+  const textOk = Boolean(config?.ai_configured) || relayReady('text');
+  const imageOk = Boolean(config?.ai_configured) || relayReady('image');
+  const ready = textOk || imageOk;
+  $('modelStatus').textContent = ready ? tr('中转渠道已就绪', 'Relay ready') : tr('请填写中转渠道', 'Relay required');
+  $('modelHelp').textContent = config?.channel_configurable
+    ? tr('03 的文本中转用于页面盘点与功能文档，图片中转用于出图与细修；两者可分别填写。', 'Step 03 sets a text relay for analysis and briefs and an image relay for generation, each independently.')
+    : ready ? tr('服务端已配置模型渠道。', 'The server has a model relay configured.')
+    : tr('在 03 填写中转站接口地址与 API Key 后即可使用 AI 功能。手写文档和导入图片始终可用。', 'Fill in the relay endpoint and API key in step 03 to use AI features. Writing briefs and importing images always work.');
+  $('channelPanel').classList.toggle('hidden', !config?.channel_configurable);
+  $('relayImageModel').placeholder = config?.default_image_model || 'gpt-image-1';
+  $('relayTextModel').placeholder = config?.default_text_model || 'gpt-4o-mini';
+  $('relayStatus').textContent = relayStorageAvailable
+    ? tr('配置已保存在此浏览器。清空输入框可删除对应配置。', 'Settings are saved in this browser. Clear a field to remove its saved value.')
+    : tr('浏览器无法保存配置，当前页面仍可使用。', 'This browser could not save your settings. They still work on this page.');
+  $('canvasEmpty').textContent = imageOk
+    ? tr('生图或导入图片后，设计稿会显示在这里。', 'Generate or import an image to add it to the canvas.')
+    : tr('配置图片中转后可生图，也可以直接导入图片。', 'Configure the image relay to generate a design, or import an image.');
+  const draft = $('draftBrief');
+  if (draft) draft.disabled = !textOk;
+  const canGenerate = imageOk;
+  const aiReady = Boolean(project) && textOk;
+  $('analyzeBtn').disabled = !aiReady;
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
   $('generateBtn').textContent = generating ? tr('正在出图…', 'Generating…') : referenceId ? tr('按要求重新出图', 'Generate revised image') : tr('调用 API 生图', 'Generate image via API');
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes;
-  const sample = Boolean(project?.is_sample);
-  $('simulateBtn').classList.toggle('hidden', !sample);
-  $('simulateBtn').classList.toggle('primary', sample && !canGenerate);
-  $('simulateBtn').classList.toggle('quiet', !sample || Boolean(canGenerate));
-  $('simulateBtn').disabled = !sample || generating || missingNotes;
-  $('simulateBtn').textContent = referenceId ? tr('模拟细修出图', 'Simulate revision') : tr('模拟出图', 'Simulate generation');
   $('previewBtn').disabled = !project || missingNotes;
   $('importDesign').disabled = !project || missingNotes;
-  $('directionBtn').disabled = !project || !config?.ai_configured || $('designTarget').value !== 'direction';
+  $('directionBtn').disabled = !project || !textOk || $('designTarget').value !== 'direction';
   $('addPageBtn').disabled = !project;
   const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
   $('exportBtn').disabled = !canExportApproved;
@@ -205,12 +246,13 @@ function briefEditor(page) {
   const actions = node('div', '', 'button-row actions-left');
   const draft = button(tr('AI 写功能文档', 'Draft brief with AI'), async () => {
     if (text.value.trim() && !confirm(tr('用 AI 生成的文档替换当前内容？', 'Replace the current brief with an AI draft?'))) return;
-    const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}));
+    const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}), 'text');
     Object.assign(page, result);
     text.value = result.document;
     onBriefSaved(page);
   });
-  draft.disabled = !config?.ai_configured;
+  draft.id = 'draftBrief';
+  draft.disabled = !(config?.ai_configured || relayReady('text'));
   actions.append(draft, button(tr('保存 Markdown', 'Save Markdown'), async () => {
     await savePage(page, {document: text.value});
     onBriefSaved(page);
@@ -239,7 +281,7 @@ async function savePage(page, changes) {
 $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
   if (!confirm(tr('将代码目录中筛选出的文件路径和片段发送给已配置的文本模型？', 'Send selected source paths and excerpts to the configured text provider?'))) return;
   const id = project.id;
-  await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}));
+  await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}), 'text');
   if (project.id === id) await loadProject(id);
 });
 $('addPageBtn').onclick = () => $('pageDialog').showModal();
@@ -344,9 +386,6 @@ function renderArtifacts() {
   const versions = project.artifacts.filter(item => item.page_id === $('designTarget').value);
   const reference = findArtifact(referenceId);
   $('canvasEmpty').classList.toggle('hidden', Boolean(versions.length));
-  $('canvasEmpty').textContent = project.is_sample
-    ? tr('点击「模拟出图」，第一版会直接显示在画布上。', 'Click Simulate generation to add the first design to the canvas.')
-    : tr('生成或导入图片后，设计稿会显示在这里。', 'Generate or import an image to add it to the canvas.');
   $('designHint').textContent = versions.length
     ? tr('点击图片放大，勾选一张作为细修底稿。', 'Click an image to enlarge it. Select one as the reference for edits.')
     : tr('还没有设计稿。生成或导入一张图片后即可预览。', 'Generate or import a design to preview it here.');
@@ -432,7 +471,7 @@ $('designTarget').onchange = () => selectDesignTarget($('designTarget').value);
 $('designNotes').oninput = () => { clearPrompt(); renderAvailability(); };
 $('directionBtn').onclick = () => run($('directionBtn'), async () => {
   const id = project.id;
-  const result = await api(`/design-directions/${enc(id)}`, {method: 'POST'});
+  const result = await api(`/design-directions/${enc(id)}`, {method: 'POST'}, 'text');
   if (project.id === id && $('designTarget').value === 'direction') showPrompt(result.prompt);
 });
 $('previewBtn').onclick = () => run($('previewBtn'), async () => {
@@ -445,12 +484,18 @@ $('copyPrompt').onclick = () => run($('copyPrompt'), async () => {
   $('feedback').textContent = tr('提示词已复制。', 'Prompt copied.');
   $('feedback').classList.remove('hidden');
 });
-function browserImageKey() {
-  return config?.allow_browser_image_key ? $('imageKey').value.trim() : '';
+function saveRelay() {
+  for (const [id, key] of Object.entries(relayFields)) relay[key] = $(id).value.trim();
+  try {
+    localStorage.setItem(relayStorageKey, JSON.stringify(relay));
+    relayStorageAvailable = true;
+  } catch {
+    relayStorageAvailable = false;
+  }
+  renderAvailability();
 }
-$('imageKey').oninput = renderAvailability;
+for (const id of Object.keys(relayFields)) $(id).oninput = saveRelay;
 $('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(false), $('designFeedback'));
-$('simulateBtn').onclick = () => run($('simulateBtn'), () => generateDesign(true), $('designFeedback'));
 async function generateDesign(simulate) {
   const payload = {...designPayload(), simulate};
   const message = payload.base_artifact_id
@@ -460,10 +505,7 @@ async function generateDesign(simulate) {
   generating = true;
   renderAvailability();
   try {
-    const request = json('POST', payload);
-    const key = simulate ? '' : browserImageKey();
-    if (key) request.headers['X-Frontloom-Image-Key'] = key;
-    const artifact = await api('/designs/generate', request);
+    const artifact = await api('/designs/generate', json('POST', payload), 'image');
     addDesignVersion(payload, artifact);
   } finally {
     generating = false;
