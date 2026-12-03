@@ -11,16 +11,16 @@ services:
       - /root/code/web3alpha:/workspace/web3alpha:ro
   public-workspace:
     profiles: [public]
-    build: .
+    build:
+      context: .
+      target: public-workspace
+    read_only: true
     restart: unless-stopped
     environment:
-      ALLOWED_PROJECT_ROOTS: /workspace/sample-store
+      ALLOWED_PROJECT_ROOTS: /workspace/frontloom
       ISOLATE_BROWSER_WORKSPACES: "true"
       ALLOW_BROWSER_CHANNEL: "true"
-      SAMPLE_PROJECT_ROOT: /workspace/sample-store
     ports:
       - "127.0.0.1:8794:8080"
     tmpfs:
       - /app/data:size=256m
-    volumes:
-      - ./examples/sample-store:/workspace/sample-store:ro

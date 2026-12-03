@@ -12,6 +12,9 @@ main .layout { align-items: start; }
 .actions-left { margin: 12px 0; }
 .folder-items { display: grid; gap: 8px; max-height: min(50vh, 360px); overflow: auto; }
 .folder-items button { text-align: left; overflow-wrap: anywhere; }
+.folder-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 7px; padding: 6px 0; }
+.folder-row strong { overflow-wrap: anywhere; }
+.folder-row button { white-space: nowrap; }
 .brief-editor { grid-column: 2 / -1; min-width: 0; }
 #designTools > label { display: block; margin: 14px 0 6px; }
 #designTarget { width: 100%; padding: 10px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; font: inherit; color: var(--ink); }

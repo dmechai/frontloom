@@ -67,7 +67,7 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 
 Source is not uploaded wholesale, but selected excerpts and prompts are sent to your configured model provider. Review its policies. Image generation may incur charges and is always explicitly user-triggered.
 
-> **Deployment security:** Front Loom has no login screen. Host the public sample with separate data and read-only sample code. Use external access controls for private projects and deployments using an operator-funded API key.
+> **Deployment security:** Front Loom has no login screen. Host the public workspace with separate data and read-only public source code. Use external access controls for private projects and deployments using an operator-funded API key.
 
 ## Docker 自托管 / Docker self-hosting
 
@@ -85,9 +85,9 @@ docker compose up -d --build
 
 应用默认仅绑定 `127.0.0.1:8793`。远程使用可以通过 SSH 转发（`ssh -N -L 8793:127.0.0.1:8793 <服务器>`），然后打开 `http://127.0.0.1:8793`。使用公网反向代理时，需要限制谁有权访问工作区 API。持久化数据保存在 `./data`。
 
-## 公网示例工作区 / Public sample workspace
+## 公网工作区 / Public workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。打开公网示例后，点击「打开示例工作区」，其中已预置示例首页的功能文档。在页面顶部的「模型设置」分别填好文本中转和图片中转的接口地址与 API Key，即可真实盘点、起草文档、出图和细修。
+使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码，进入 01 后，点击「选择目录…」→「连接 frontloom」即可运行真实源码工作流。自部署时可以将自己的项目挂载为只读目录，并将其容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
 
 ## Infinite Canvas 源码授权
 

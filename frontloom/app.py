@@ -418,7 +418,11 @@ def config() -> dict[str, Any]:
 
 @app.get("/api/projects")
 def list_projects() -> list[dict[str, Any]]:
-    return [{"id": key, "name": value["name"], "path": value["path"], "pages": len(value.get("pages", []))} for key, value in load_projects().items()]
+    return [
+        {"id": key, "name": value["name"], "path": value["path"], "pages": len(value.get("pages", []))}
+        for key, value in load_projects().items()
+        if any(Path(value["path"]).is_relative_to(root) for root in settings.roots)
+    ]
 
 
 @app.get("/api/directories")

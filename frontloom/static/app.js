@@ -171,40 +171,39 @@ async function listProjects() {
     return run(null, showFolders, $('folderError'));
   }, 'primary');
   area.replaceChildren(choose);
-  $('startSample').classList.toggle('hidden', !config?.sample_available);
   for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
 }
-$('startSample').onclick = () => run($('startSample'), async () => {
-  const sample = await api('/sample', {method: 'POST'});
-  openProject(sample);
-  const firstPage = sample.pages.find(page => page.selected && page.document?.trim());
-  if (firstPage) selectDesignTarget(firstPage.id);
-  $('designTarget').focus();
-  await listProjects();
-}, $('startupStatus'));
 
-async function showFolders(path = folderStack.at(-1)) {
+async function showFolders(stack = folderStack) {
+  const path = stack.at(-1);
   const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
-  $('folderLocation').textContent = path || tr('已授权的挂载目录', 'Allowed mounts');
-  $('folderItems').replaceChildren(...items.map(item => button(item.name + ' ›', () => run(null, async () => {
-    await showFolders(item.path);
-    folderStack.push(item.path);
-  }, $('folderError')))));
-  if (!items.length) $('folderItems').append(node('p', path ? tr('此目录没有可选的子目录。', 'No subdirectories.') : tr('还没有可用挂载，请先配置服务器目录。', 'Configure a server mount first.')));
+  folderStack = stack;
+  $('folderLocation').textContent = path || tr('已授权的服务器目录', 'Allowed server directories');
+  $('folderItems').replaceChildren(...items.map(item => {
+    const row = document.createElement('div');
+    const name = node('strong', item.name);
+    const browse = node('button', tr('浏览', 'Browse'), 'quiet');
+    const connect = node('button', tr('连接', 'Connect'), 'primary');
+    row.className = 'folder-row';
+    browse.setAttribute('aria-label', tr(`浏览 ${item.name}`, `Browse ${item.name}`));
+    connect.setAttribute('aria-label', tr(`连接 ${item.name}`, `Connect ${item.name}`));
+    browse.onclick = () => run(browse, () => showFolders([...stack, item.path]), $('folderError'));
+    connect.onclick = () => run(connect, () => connectDirectory(item.path), $('folderError'));
+    row.append(name, browse, connect);
+    return row;
+  }));
+  if (!items.length) $('folderItems').append(node('p', path ? tr('此目录没有可选的子目录。', 'No subdirectories.') : tr('服务器上没有可用的项目目录。', 'No project directories are available on the server.')));
   $('connectFolder').disabled = !path;
   $('folderBack').disabled = !path;
 }
-$('folderBack').onclick = () => run(null, async () => {
-  const parent = folderStack.slice(0, -1);
-  folderStack = parent;
-  await showFolders();
-}, $('folderError'));
-$('connectFolder').onclick = () => run($('connectFolder'), async () => {
-  const data = await api('/projects', json('POST', {path: folderStack.at(-1)}));
+$('folderBack').onclick = () => run(null, () => showFolders(folderStack.slice(0, -1)), $('folderError'));
+async function connectDirectory(path) {
+  const data = await api('/projects', json('POST', {path}));
   $('folderDialog').close();
   openProject(data);
   await listProjects();
-}, $('folderError'));
+}
+$('connectFolder').onclick = () => run($('connectFolder'), () => connectDirectory(folderStack.at(-1)), $('folderError'));
 
 async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
 function openProject(data) {
