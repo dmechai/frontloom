@@ -57,8 +57,8 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 
 `ALLOW_BROWSER_CHANNEL=true` 时，浏览器可在「模型设置」填写 https 中转地址（经 DNS 解析检查，拒绝内网/回环地址）。文本请求通过 `X-Frontloom-Text-Base-Url`、`X-Frontloom-Text-Key`、`X-Frontloom-Text-Model` 请求头取用文本中转；图片请求通过 `X-Frontloom-Image-Base-Url`、`X-Frontloom-Image-Key`、`X-Frontloom-Image-Model` 取用图片中转。两类地址相互独立，未填写的类回落到服务端配置，且仅用于当前这一次请求。服务端 `MODEL_API_KEY` 为空且浏览器未填对应中转时，界面提示在「模型设置」填写；手写文档、整理提示词、导入图片和导出仍可用。请求头 `X-Frontloom-Text-Protocol` 和 `X-Frontloom-Image-Protocol` 指定调用协议。细修会将选中的图片和改稿要求发给图片服务商。中转渠道的接口地址和 Key 不会存入项目数据或导出包。
 
-- **获取上游配置**。各渠道可独立选择 `/v1/models` 或 `/v1beta/models` 列表格式，点击「获取上游配置」后从模型列表选择，也可手动填写模型 ID。列表格式由中转站决定，调用协议由所选模型决定。
-- **文本调用**支持 OpenAI Chat Completions (`/chat/completions`)、OpenAI Responses (`/responses`)、Anthropic Messages (`/messages`) 和 Gemini `generateContent`。
+- **获取上游配置**。点击「获取上游配置」，Front Loom 会根据接口地址和协议探测 `/v1/models` 或 `/v1beta/models`，从返回的列表中选择该渠道使用的模型。模型列表和所选模型保存在浏览器中。
+- **文本调用**支持 OpenAI、Anthropic Messages (`/messages`) 和 Gemini `generateContent`。选择 OpenAI 后先使用 `/chat/completions`，若上游明确提示接口不支持或要求使用 Responses，则改用 `/responses`。
 - **图片调用**支持 OpenAI Images（初稿 `/images/generations`、细修 `/images/edits`）和 Gemini `generateContent`（使用支持图片输出的模型）。填写域名时，Front Loom 根据调用协议补上 `/v1` 或 `/v1beta`；填写含路径的接口地址时，使用该路径作为基地址。
 
 源码不会整体上传；扫描忽略常见依赖/构建目录与疑似环境密钥文件，文本请求最多选取 80 个文件、每个最多 5,000 字符。**选中的源码片段、页面提示词和设计需求会发送给你配置的模型服务商**；请查看其数据策略。图片生成可能产生上游费用，所有生图均由用户显式触发。

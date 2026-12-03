@@ -5,7 +5,7 @@ let promptVersion = 0;
 let referenceId;
 let generating = false;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
-const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayTextModel: 'textModel', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayImageModel: 'imageModel', relayTextProtocol: 'textProtocol', relayImageProtocol: 'imageProtocol', relayTextListFormat: 'textListFormat', relayImageListFormat: 'imageListFormat'};
+const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayTextProtocol: 'textProtocol', relayImageProtocol: 'imageProtocol'};
 const relay = {};
 const relayStorageKey = 'frontloom-relay';
 let relayStorageAvailable = true;
@@ -17,6 +17,12 @@ try {
     previous.textKey = previous.imageKey = previous.key;
   }
   for (const key of Object.values(relayFields)) relay[key] = previous[key] || '';
+  if (relay.textProtocol === 'responses') relay.textProtocol = 'openai';
+  for (const kind of ['text', 'image']) {
+    relay[`${kind}Model`] = typeof previous[`${kind}Model`] === 'string' ? previous[`${kind}Model`] : '';
+    const models = previous[`${kind}Models`];
+    relay[`${kind}Models`] = Array.isArray(models) ? models : [relay[`${kind}Model`]].filter(Boolean);
+  }
   if (stored === null && sessionStorage.getItem(relayStorageKey)) {
     localStorage.setItem(relayStorageKey, JSON.stringify(relay));
     sessionStorage.removeItem(relayStorageKey);
@@ -27,11 +33,14 @@ for (const [id, key] of Object.entries(relayFields)) {
   if (relay[key]) field.value = relay[key];
   relay[key] = field.value;
 }
-function relayReady(kind) {
+function relayConnected(kind) {
   return Boolean(config?.channel_configurable && relay[`${kind}Base`] && relay[`${kind}Key`]);
 }
+function relayReady(kind) {
+  return relayConnected(kind) && Boolean(relay[`${kind}Model`]);
+}
 function relayHeaders(kind) {
-  if (!kind || !relayReady(kind)) return {};
+  if (!kind || !relayConnected(kind)) return {};
   const prefix = `X-Frontloom-${kind}`;
   const headers = {
     [`${prefix}-Base-Url`]: relay[`${kind}Base`],
@@ -54,7 +63,7 @@ const json = (method, data) => ({method, headers: {'Content-Type': 'application/
 
 async function api(path, options = {}, relayKind) {
   const request = {...options};
-  if (relayKind) request.headers = {...request.headers, ...relayHeaders(relayKind)};
+  if (relayKind && (path.startsWith('/models/') || relayReady(relayKind))) request.headers = {...request.headers, ...relayHeaders(relayKind)};
   const response = await fetch(`/api${path}`, request);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -108,11 +117,9 @@ function renderAvailability() {
     : imageOk ? tr('图片已配置', 'Image configured')
     : tr('模型未配置', 'Models unconfigured');
   $('textModelHint').classList.toggle('hidden', !project || textOk || !config?.channel_configurable);
-  $('textModelHint').textContent = tr('在页面顶部的「模型设置」填写文本渠道，即可分析代码和起草功能文档。', 'Configure the text channel in Model settings to analyze source code and draft briefs.');
+  $('textModelHint').textContent = tr('在页面顶部的「模型设置」配置文本渠道并选择模型，即可分析代码和起草功能文档。', 'Configure the text channel and select a model in Model settings to analyze source code and draft briefs.');
   $('imageModelHint').classList.toggle('hidden', !project || imageOk || !config?.channel_configurable);
-  $('imageModelHint').textContent = tr('在页面顶部的「模型设置」填写图片渠道，即可生成和细修设计稿。', 'Configure the image channel in Model settings to generate and revise designs.');
-  $('relayImageModel').placeholder = config?.default_image_model || 'gpt-image-1';
-  $('relayTextModel').placeholder = config?.default_text_model || 'gpt-4o-mini';
+  $('imageModelHint').textContent = tr('在页面顶部的「模型设置」配置图片渠道并选择模型，即可生成和细修设计稿。', 'Configure the image channel and select a model in Model settings to generate and revise designs.');
   $('relayStatus').textContent = relayStorageAvailable
     ? tr('配置已保存在此浏览器。清空输入框可删除对应配置。', 'Settings are saved in this browser. Clear a field to remove its saved value.')
     : tr('浏览器无法保存配置，当前页面仍可使用。', 'This browser could not save your settings. They still work on this page.');
@@ -508,47 +515,56 @@ for (const id of Object.keys(relayFields)) $(id).oninput = saveRelay;
 for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   const prefix = `relay${title}`;
   const lookup = $(`${prefix}Lookup`);
-  const modelSelect = $(`${prefix}Models`);
-  const label = $(`${prefix}ModelsLabel`);
+  const modelSelect = $(`${prefix}Model`);
   const fetchButton = $(`fetch${title}Models`);
-  const format = $(`${prefix}ListFormat`);
-  const endpoint = $(`${prefix}Base`);
-  const key = $(`${prefix}Key`);
-  const lookupFields = [endpoint, key, format];
-  function clearModels() {
-    label.classList.add('hidden');
-    modelSelect.replaceChildren();
-    lookup.textContent = '';
+  const connectionFields = [$(`${prefix}Base`), $(`${prefix}Key`)];
+  const lookupFields = [...connectionFields, $(`${prefix}Protocol`)];
+  const modelKey = `${kind}Model`;
+  const listKey = `${kind}Models`;
+  let lookupRevision = 0;
+  function renderModels() {
+    const models = relay[listKey] || [];
+    const prompt = new Option(tr('请选择模型', 'Select a model'), '');
+    prompt.dataset.zh = '请选择模型';
+    prompt.dataset.en = 'Select a model';
+    prompt.disabled = true;
+    modelSelect.replaceChildren(prompt, ...models.map(model => new Option(model, model)));
+    modelSelect.value = relay[modelKey] || '';
+    modelSelect.disabled = !models.length;
   }
-  for (const field of lookupFields) field.addEventListener('input', clearModels);
-  $(`${prefix}Protocol`).addEventListener('input', event => {
-    format.value = event.target.value === 'gemini' ? 'gemini' : 'openai';
-    clearModels();
-    saveRelay();
+  renderModels();
+  for (const field of lookupFields) field.addEventListener('input', () => {
+    lookupRevision++;
+    lookup.textContent = '';
+    if (connectionFields.includes(field)) {
+      relay[listKey] = [];
+      relay[modelKey] = '';
+      renderModels();
+      saveRelay();
+    }
   });
   modelSelect.onchange = () => {
-    $(`${prefix}Model`).value = modelSelect.value;
+    relay[modelKey] = modelSelect.value;
     saveRelay();
   };
   fetchButton.onclick = async () => {
-    clearModels();
-    if (!relayReady(kind)) {
+    if (!relayConnected(kind)) {
       lookup.textContent = tr('请先填写接口地址和 API Key。', 'Enter the relay endpoint and API Key first.');
       return;
     }
-    const inputs = lookupFields.map(field => field.value);
-    const isCurrent = () => lookupFields.every((field, index) => field.value === inputs[index]);
+    const revision = lookupRevision;
     fetchButton.disabled = true;
     lookup.textContent = tr('正在获取模型…', 'Fetching models…');
     try {
-      const {models} = await api(`/models/${kind}?format=${enc(format.value)}`, {method: 'POST'}, kind);
-      if (!isCurrent()) return;
-      modelSelect.replaceChildren(new Option(tr('请选择模型', 'Select a model'), ''), ...models.map(model => new Option(model, model)));
-      modelSelect.options[0].disabled = true;
-      label.classList.toggle('hidden', !models.length);
+      const {models} = await api(`/models/${kind}`, {method: 'POST'}, kind);
+      if (revision !== lookupRevision) return;
+      relay[listKey] = models;
+      if (!models.includes(relay[modelKey])) relay[modelKey] = '';
+      renderModels();
+      saveRelay();
       lookup.textContent = models.length ? tr(`已获取 ${models.length} 个模型。`, `Found ${models.length} models.`) : tr('上游未返回模型。', 'The upstream returned no models.');
     } catch (error) {
-      if (isCurrent()) lookup.textContent = error.message;
+      if (revision === lookupRevision) lookup.textContent = error.message;
     } finally {
       fetchButton.disabled = false;
     }

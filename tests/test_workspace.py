@@ -143,6 +143,8 @@ class WorkspaceTests(unittest.TestCase):
             if request.method == "GET":
                 if request.url.path == "/v1beta/models":
                     return module.httpx.Response(200, json={"models": [{"name": "models/gemini-test"}]})
+                if request.headers.get("authorization") == "Bearer gemini-list-test":
+                    return module.httpx.Response(404)
                 return module.httpx.Response(200, json={"data": [{"id": "relay-text-1"}]})
             if request.url.path.endswith("/responses"):
                 return module.httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "# Responses"}]}]})
@@ -155,7 +157,12 @@ class WorkspaceTests(unittest.TestCase):
                     parts = [{"text": "# Gemini"}]
                 return module.httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
             if request.url.path.endswith("/chat/completions"):
-                messages = json.loads(request.content)["messages"]
+                payload = json.loads(request.content)
+                if payload["model"] == "responses-only":
+                    return module.httpx.Response(400, json={"error": {"message": "Use /v1/responses for this model."}})
+                if payload["model"] == "invalid-key":
+                    return module.httpx.Response(401)
+                messages = payload["messages"]
                 content = '{"summary":"Sample inventory","pages":[]}' if "frontend product analyst" in messages[0]["content"] else "# Brief"
                 return module.httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
             return module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
@@ -209,9 +216,18 @@ class WorkspaceTests(unittest.TestCase):
                 listing = client.post("/api/models/text", headers=headers)
                 self.assertEqual(listing.json(), {"models": ["relay-text-1"]})
                 self.assertEqual(calls[-1].url.path, "/v1/models")
-                listing = client.post("/api/models/image?format=gemini", headers=headers)
+                listing = client.post("/api/models/image", headers=headers | {"X-Frontloom-Image-Key": "gemini-list-test"})
                 self.assertEqual(listing.json(), {"models": ["gemini-test"]})
-                self.assertEqual(calls[-1].headers["x-goog-api-key"], "sk-image-test")
+                self.assertEqual([call.url.path for call in calls[-2:]], ["/v1/models", "/v1beta/models"])
+                self.assertEqual(calls[-1].headers["x-goog-api-key"], "gemini-list-test")
+                document_url = f"/api/pages/{project}/{page}/document"
+                automatic = client.post(document_url, json={}, headers=headers | {"X-Frontloom-Text-Model": "responses-only"})
+                self.assertEqual(automatic.json()["document"], "# Responses")
+                self.assertEqual([call.url.path for call in calls[-2:]], ["/v1/chat/completions", "/v1/responses"])
+                before = len(calls)
+                invalid = client.post(document_url, json={}, headers=headers | {"X-Frontloom-Text-Model": "invalid-key"})
+                self.assertEqual(invalid.status_code, 422)
+                self.assertEqual(len(calls), before + 1)
                 gemini_image = headers | {"X-Frontloom-Image-Protocol": "gemini", "X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1beta"}
                 fresh = client.post("/api/designs/generate", json=design, headers=gemini_image)
                 self.assertEqual(fresh.status_code, 200, fresh.text)

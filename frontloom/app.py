@@ -221,7 +221,7 @@ def gemini_url(base: str, model: str) -> str:
     return f"{versioned_base(base, 'v1beta')}/models/{model_id}:generateContent"
 
 
-async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, **kwargs: Any) -> httpx.Response:
+async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, check_status: bool = True, **kwargs: Any) -> httpx.Response:
     if validate_destination or settings.isolate_browser_workspaces:
         addresses = relay_addresses(url)
         origin = httpx.URL(url)
@@ -236,30 +236,65 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
         raise HTTPException(504, "The upstream relay timed out.") from exc
     except httpx.RequestError as exc:
         raise HTTPException(502, "Could not connect to the upstream relay.") from exc
-    if not response.is_success:
-        # Keep upstream configuration errors readable through the public reverse proxy.
-        status = 422 if 400 <= response.status_code < 500 else 502
-        raise HTTPException(status, f"The upstream relay returned HTTP {response.status_code}. Check the API Key, endpoint and protocol.")
+    if check_status:
+        check_relay_response(response)
     return response
 
 
+def check_relay_response(response: httpx.Response) -> None:
+    if not response.is_success:
+        status = 422 if 400 <= response.status_code < 500 else 502
+        raise HTTPException(status, f"The upstream relay returned HTTP {response.status_code}. Check the API Key, endpoint and protocol.")
+
+
 @app.post("/api/models/{capability}")
-async def list_models(capability: Literal["text", "image"], request: Request, format: Literal["openai", "gemini"] = "openai") -> dict[str, list[str]]:
+async def list_models(capability: Literal["text", "image"], request: Request) -> dict[str, list[str]]:
     selected = browser_channel(request, capability)
     if selected is None:
         raise HTTPException(422, "Enter the relay endpoint and API key first.")
-    base, key, _, _ = selected
-    gemini = format == "gemini"
-    headers = {"x-goog-api-key": key} if gemini else {"Authorization": f"Bearer {key}"}
-    version = "v1beta" if gemini else "v1"
-    base = re.sub(r"/v1(?:beta)?$", "", base)
-    response = await relay_request("GET", f"{base}/{version}/models", 20, headers=headers, validate_destination=True)
-    try:
-        records = response.json()["models" if gemini else "data"]
-        names = [item["name" if gemini else "id"] for item in records]
-        return {"models": sorted({name.removeprefix("models/") if gemini else name for name in names if isinstance(name, str) and name})}
-    except (ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(502, "The upstream relay returned an invalid model list.") from exc
+    base, key, _, protocol = selected
+    root = re.sub(r"/v1(?:beta)?$", "", base)
+    formats = ["gemini", "openai"] if base.endswith("/v1beta") or protocol == "gemini" else ["openai", "gemini"]
+    if protocol == "anthropic":
+        formats.insert(0, "anthropic")
+    credentials = {
+        "openai": {"Authorization": f"Bearer {key}"},
+        "gemini": {"x-goog-api-key": key},
+        "anthropic": {"x-api-key": key, "anthropic-version": "2023-06-01"},
+    }
+    errors = []
+    empty = False
+    for format_name in formats:
+        gemini = format_name == "gemini"
+        version = "v1beta" if gemini else "v1"
+        try:
+            response = await relay_request("GET", f"{root}/{version}/models", 12, headers=credentials[format_name], validate_destination=True)
+            records = response.json()["models" if gemini else "data"]
+            key_name = "name" if gemini else "id"
+            if not isinstance(records, list):
+                raise TypeError
+            names = {item[key_name] for item in records if isinstance(item, dict) and isinstance(item.get(key_name), str) and item[key_name]}
+            if gemini:
+                names = {name.removeprefix("models/") for name in names}
+            if names:
+                return {"models": sorted(names)}
+            empty = True
+        except HTTPException as exc:
+            errors.append(exc)
+        except (ValueError, KeyError, TypeError):
+            errors.append(HTTPException(422, "The upstream relay returned an invalid model list."))
+    if empty:
+        return {"models": []}
+    raise errors[0]
+
+
+def needs_responses_endpoint(response: httpx.Response) -> bool:
+    if response.status_code in {404, 405, 501}:
+        return True
+    if response.status_code not in {400, 422}:
+        return False
+    message = response.text[:4000].lower()
+    return "/responses" in message and any(term in message for term in ("use", "supported", "only", "require"))
 
 
 async def chat(messages: list[dict[str, str]], request: Request | None = None) -> str:
@@ -282,7 +317,13 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None) -
     else:
         url = f"{base_v1}/chat/completions"
         payload = {"model": model, "messages": messages, "temperature": 0.3}
-    response = await relay_request("POST", url, 180, headers=headers, json=payload)
+    response = await relay_request("POST", url, 180, headers=headers, json=payload, check_status=protocol != "openai")
+    if protocol == "openai":
+        if needs_responses_endpoint(response):
+            protocol = "responses"
+            response = await relay_request("POST", f"{base_v1}/responses", 180, headers=headers, json={"model": model, "input": messages})
+        else:
+            check_relay_response(response)
     try:
         result = response.json()
         if protocol == "gemini":
