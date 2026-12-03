@@ -178,7 +178,7 @@ async function listProjects() {
 }
 async function renderFolderColumns() {
   const host = $('folderItems');
-  const path = folderStack.at(-1);
+  const path = folderStack.at(-1)?.path;
   const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
   const crumbs = $('folderBreadcrumbs');
   crumbs.replaceChildren();
