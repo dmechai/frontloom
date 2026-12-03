@@ -71,7 +71,20 @@ Source is not uploaded wholesale, but selected excerpts and prompts are sent to 
 
 ## Docker 自托管 / Docker self-hosting
 
-仓库内的 `compose.yaml` 仅以只读方式挂载 `/root/code/web3alpha` 到容器 `/workspace/web3alpha`，并把允许根目录限制到该项目。编辑路径以适配你的主机，然后设置 `.env`：
+Docker 部署时，Front Loom 无法自动浏览宿主机的任意路径。部署者只需指定一个**项目父目录**，用户启动网页后再自行浏览并选择其中的项目；不必预先指定单个仓库。先创建父目录，将可用项目放在其下，然后在 `.env` 设置 `FRONTLOOM_PROJECTS_DIR`：
+
+```sh
+mkdir -p /srv/frontloom-projects
+# 将一个或多个项目检出/放入 /srv/frontloom-projects
+cp .env.example .env
+# 编辑 .env：FRONTLOOM_PROJECTS_DIR=/srv/frontloom-projects
+```
+
+Compose 会把这个父目录只读映射到容器 `/workspace/projects`，并将其加入目录选择器允许范围。用户在 Front Loom 里打开「选择目录…」，再浏览并连接所需项目。只把可信项目放在该父目录中；不要将 `/`、`/root`、包含密钥的家目录或其他宽泛路径设为项目根目录。需要读取子目录时，可以连接父目录下相应的项目或源码文件夹。
+
+Docker Compose 默认把 `./projects` 映射为 `/workspace/projects`；可通过 `FRONTLOOM_PROJECTS_DIR` 改成服务器上的其他位置。源码当前只读，不会被 Front Loom 修改。若直接运行 Python 服务而非 Docker，`ALLOWED_PROJECT_ROOTS` 应填写服务器上的项目父目录路径，服务账号还必须有读取权限。
+
+仓库内原有 `/root/code/web3alpha` 与 Grid 只读挂载是此开发服务器的示例配置；自托管时应按自己的主机路径编辑或移除它们。配置 `.env` 中的模型渠道，并确认私有实例由 Cloudflare Access 等外部访问控制保护：
 
 ```sh
 cd /root/code/frontloom
