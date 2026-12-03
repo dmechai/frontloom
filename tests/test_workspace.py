@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 import tempfile
 import unittest
 import zipfile
@@ -76,6 +78,47 @@ class WorkspaceTests(unittest.TestCase):
                 with zipfile.ZipFile(io.BytesIO(exported.content)) as bundle:
                     self.assertIn(f"docs/{page}-{page}.md", bundle.namelist())
                     self.assertIn(f"designs/{imported.json()['filename']}", bundle.namelist())
+
+                original = imported.json()
+                revised_request = design | {"base_artifact_id": original["id"], "prompt": "Only enlarge the heading"}
+                page_url = f"/api/pages/{project}/{page}"
+                updated = client.patch(page_url, json={"document": "# 首页\n\n也显示最近更新。"}).json()
+                approval_url = f"/api/artifacts/{project}/{original['id']}/approve"
+                self.assertEqual(client.post(approval_url, json={"brief_revision": brief.json()["brief_revision"]}).status_code, 409)
+                approved_zip = f"/api/export/{project}?approved_only=true"
+                with zipfile.ZipFile(io.BytesIO(client.get(approved_zip).content)) as bundle:
+                    self.assertEqual(bundle.namelist(), ["project.json"])
+                self.assertEqual(client.post("/api/designs/prompt", json=revised_request | {"prompt": ""}).status_code, 422)
+                self.assertEqual(client.post("/api/designs/prompt", json=revised_request | {"page_id": "direction"}).status_code, 404)
+                edited_response = module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
+                upstream = AsyncMock()
+
+                async def edit(url, *, headers, data, files):
+                    self.assertTrue(url.endswith("/images/edits"))
+                    self.assertEqual(files["image"][1].read(), client.get(original["url"]).content)
+                    self.assertIn(updated["document"], data["prompt"])
+                    self.assertIn(revised_request["prompt"], data["prompt"])
+                    return edited_response
+
+                upstream.__aenter__.return_value.post.side_effect = edit
+                with patch.object(module.settings, "model_api_key", "test-only"), patch.object(module.httpx, "AsyncClient", return_value=upstream):
+                    revision_result = client.post("/api/designs/generate", json=revised_request)
+                self.assertEqual(revision_result.status_code, 200)
+                revision = revision_result.json()
+                self.assertEqual(revision["base_artifact_id"], original["id"])
+                self.assertFalse(revision["approved"])
+                self.assertNotEqual(revision["filename"], original["filename"])
+                self.assertEqual(revision["brief_revision"], updated["brief_revision"])
+                self.assertEqual(client.post(f"/api/artifacts/{project}/{revision['id']}/approve", json={"brief_revision": updated["brief_revision"]}).status_code, 200)
+                with zipfile.ZipFile(io.BytesIO(client.get(approved_zip).content)) as bundle:
+                    self.assertIn(f"designs/{revision['filename']}", bundle.namelist())
+                    self.assertNotIn(f"designs/{original['filename']}", bundle.namelist())
+                    manifest = json.loads(bundle.read("project.json"))
+                    self.assertTrue(manifest["artifacts"][0]["approval_current"])
+                    self.assertEqual(bundle.read(f"docs/{page}-{page}.md").decode(), updated["document"])
+                with zipfile.ZipFile(io.BytesIO(client.get(f"/api/export/{project}").content)) as bundle:
+                    self.assertIn(f"designs/{original['filename']}", bundle.namelist())
+                    self.assertIn(f"designs/{revision['filename']}", bundle.namelist())
 
     def test_inventory_skips_dependency_and_environment_files(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,6 +8,7 @@ import re
 import secrets
 import zipfile
 from contextvars import ContextVar
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -121,7 +122,12 @@ class PageInput(BaseModel):
 class GenerateInput(BaseModel):
     project_id: str
     page_id: str
-    prompt: str = ""
+    prompt: str = Field(default="", max_length=4000)
+    base_artifact_id: str | None = None
+
+
+class ApprovalInput(BaseModel):
+    brief_revision: str | None = None
 
 
 async def chat(messages: list[dict[str, str]]) -> str:
@@ -233,13 +239,25 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     project_id = existing or uuid4().hex[:12]
     projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path)}
     save_projects(projects)
-    return {"id": project_id, **projects[project_id], "source": source}
+    return {"id": project_id, **projects[project_id], "source": source, "pages": [page_view(page) for page in projects[project_id]["pages"]]}
+
+
+def brief_revision(page: dict[str, Any]) -> str:
+    return sha256(page.get("document", "").encode("utf-8")).hexdigest()
+
+
+def page_view(page: dict[str, Any]) -> dict[str, Any]:
+    return page | {"brief_revision": brief_revision(page)}
 
 
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict[str, Any]:
     project = project_record(project_id)
-    return {"id": project_id, **project, "source": verify_source(permitted_path(project["path"]))}
+    return {
+        "id": project_id, **project,
+        "pages": [page_view(page) for page in project.get("pages", [])],
+        "source": verify_source(permitted_path(project["path"])),
+    }
 
 
 @app.post("/api/analyze")
@@ -280,7 +298,7 @@ def add_page(payload: PageInput) -> dict[str, Any]:
     page = {"id": uuid4().hex[:10], "title": payload.title, "path": payload.path, "purpose": payload.description, "features": [], "interactions": [], "states": [], "priority": "manual", "confidence": "user-defined", "selected": True, "document": ""}
     pages.append(page)
     store(payload.project_id, {"pages": pages})
-    return page
+    return page_view(page)
 
 
 @app.patch("/api/pages/{project_id}/{page_id}")
@@ -289,9 +307,11 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
     page = next((p for p in project.get("pages", []) if p["id"] == page_id), None)
     if page is None:
         raise HTTPException(404, "Page not found")
+    if "document" in payload and not isinstance(payload["document"], str):
+        raise HTTPException(422, "The functional brief must be text.")
     page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document"}})
     store(project_id, {"pages": project["pages"]})
-    return page
+    return page_view(page)
 
 
 @app.post("/api/pages/{project_id}/{page_id}/document")
@@ -305,9 +325,13 @@ async def make_document(project_id: str, page_id: str, payload: BriefInput = Bri
         {"role": "system", "content": f"Write a concise implementation-neutral frontend page brief in Markdown, focused on purpose, information hierarchy, sections, interactions, states, responsive behavior and accessibility. Do not prescribe visual style. Mark assumptions. Write in {language}."},
         {"role": "user", "content": json.dumps(page, ensure_ascii=False)},
     ])
-    page["document"] = content
-    store(project_id, {"pages": project["pages"]})
-    return {"document": content}
+    pages = project_record(project_id)["pages"]
+    current = next(p for p in pages if p["id"] == page_id)
+    if current.get("document") != page.get("document"):
+        raise HTTPException(409, "The brief changed while the model was working. Open the latest brief and try again.")
+    current["document"] = content
+    store(project_id, {"pages": pages})
+    return {"document": content, "brief_revision": brief_revision(current)}
 
 
 @app.post("/api/design-directions/{project_id}")
@@ -342,22 +366,58 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     ]))
 
 
+def review_is_current(project: dict[str, Any], artifact: dict[str, Any]) -> bool:
+    if not artifact.get("approved"):
+        return False
+    if artifact["page_id"] == "direction":
+        return True
+    page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
+    return bool(page and page.get("document", "").strip() and artifact.get("reviewed_revision") == brief_revision(page))
+
+
+def design_request(payload: GenerateInput) -> tuple[str, dict[str, Any], Path | None]:
+    project = project_record(payload.project_id)
+    notes = payload.prompt.strip()
+    prompt = design_prompt(project, payload.page_id, notes if not payload.base_artifact_id else "")
+    page = next((page for page in project.get("pages", []) if page["id"] == payload.page_id), None)
+    metadata = {"brief_revision": brief_revision(page) if page else None}
+    if not payload.base_artifact_id:
+        return prompt, metadata, None
+    base = next((item for item in project.get("artifacts", []) if item["id"] == payload.base_artifact_id and item["page_id"] == payload.page_id), None)
+    if not base:
+        raise HTTPException(404, "Reference design not found for this page.")
+    if not notes:
+        raise HTTPException(422, "Add revision notes before editing an existing design.")
+    image_path = workspace_data() / "projects" / payload.project_id / base["filename"]
+    if not image_path.is_file():
+        raise HTTPException(404, "Reference image not found.")
+    prompt += f"\n\nEdit the supplied reference image. Preserve the layout and visual details unless the revision notes or current requirements call for a change.\n\nRevision notes:\n{notes}"
+    return prompt, metadata | {"base_artifact_id": base["id"], "revision_notes": notes}, image_path
+
+
 @app.post("/api/designs/prompt")
 def preview_design_prompt(payload: GenerateInput) -> dict[str, str]:
-    return {"prompt": design_prompt(project_record(payload.project_id), payload.page_id, payload.prompt.strip())}
+    prompt, _, _ = design_request(payload)
+    return {"prompt": prompt}
 
 
 @app.post("/api/designs/generate")
 async def generate_design(payload: GenerateInput) -> dict[str, Any]:
-    project = project_record(payload.project_id)
-    prompt = design_prompt(project, payload.page_id, payload.prompt.strip())
+    prompt, metadata, reference = design_request(payload)
     if not settings.model_api_key:
         raise HTTPException(503, "Configure MODEL_API_KEY to enable image generation.")
     base = settings.model_base_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {settings.model_api_key}"}
+    parameters = {"model": settings.image_model, "prompt": prompt, "size": "1536x1024"}
     async with httpx.AsyncClient(timeout=300) as client:
-        response = await client.post(f"{base}/images/generations", headers={"Authorization": f"Bearer {settings.model_api_key}"}, json={"model": settings.image_model, "prompt": prompt, "size": "1536x1024"})
+        if reference:
+            with reference.open("rb") as image:
+                response = await client.post(f"{base}/images/edits", headers=headers, data=parameters, files={"image": (reference.name, image, "image/png")})
+        else:
+            response = await client.post(f"{base}/images/generations", headers=headers, json=parameters)
     if response.is_error:
-        raise HTTPException(502, f"Image provider returned {response.status_code}: {response.text[:500]}")
+        operation = "Image edits" if reference else "Image generation"
+        raise HTTPException(502, f"{operation} provider returned {response.status_code}. Check model and endpoint support.")
     image_data = response.json()["data"][0]
     if "url" in image_data:
         async with httpx.AsyncClient(timeout=90) as client:
@@ -368,21 +428,23 @@ async def generate_design(payload: GenerateInput) -> dict[str, Any]:
         content = base64.b64decode(image_data["b64_json"])
     else:
         raise HTTPException(502, "Image provider returned no image data")
-    return save_artifact(payload.project_id, payload.page_id, content, prompt, "model")
+    return save_artifact(payload.project_id, payload.page_id, content, prompt, "model", metadata)
 
 
 @app.post("/api/designs/import/{project_id}/{page_id}")
-async def import_design(project_id: str, page_id: str, request: Request, notes: str = "") -> dict[str, Any]:
-    prompt = design_prompt(project_record(project_id), page_id, notes.strip())
+async def import_design(project_id: str, page_id: str, request: Request, notes: str = "", base_artifact_id: str | None = None) -> dict[str, Any]:
+    if len(notes) > 4000:
+        raise HTTPException(422, "Revision notes must be at most 4000 characters.")
+    prompt, metadata, _ = design_request(GenerateInput(project_id=project_id, page_id=page_id, prompt=notes, base_artifact_id=base_artifact_id))
     content = bytearray()
     async for chunk in request.stream():
         if len(content) + len(chunk) > 10 * 1024 * 1024:
             raise HTTPException(413, "Choose an image up to 10 MiB.")
         content.extend(chunk)
-    return save_artifact(project_id, page_id, bytes(content), prompt, "import")
+    return save_artifact(project_id, page_id, bytes(content), prompt, "import", metadata)
 
 
-def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, source: str) -> dict[str, Any]:
+def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, source: str, metadata: dict[str, Any]) -> dict[str, Any]:
     project = project_record(project_id)
     normalized = io.BytesIO()
     try:
@@ -399,23 +461,32 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     artifact_id = uuid4().hex[:10]
     filename = f"{artifact_id}.png"
     (project_dir / filename).write_bytes(normalized.getvalue())
-    artifact = {"id": artifact_id, "page_id": page_id, "filename": filename, "prompt": prompt, "source": source, "approved": False}
+    artifact = {"id": artifact_id, "page_id": page_id, "filename": filename, "prompt": prompt, "source": source, "approved": False, **metadata}
     project.setdefault("artifacts", []).append(artifact)
     store(project_id, {"artifacts": project["artifacts"]})
     return artifact | {"url": f"/api/artifacts/{project_id}/{filename}"}
 
 
 @app.post("/api/artifacts/{project_id}/{artifact_id}/approve")
-def approve_artifact(project_id: str, artifact_id: str) -> dict[str, bool]:
+def approve_artifact(project_id: str, artifact_id: str, payload: ApprovalInput | None = None) -> dict[str, Any]:
     project = project_record(project_id)
     artifact = next((a for a in project.get("artifacts", []) if a["id"] == artifact_id), None)
     if not artifact:
         raise HTTPException(404, "Design not found")
+    if artifact["page_id"] != "direction":
+        page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
+        if not page or not page.get("document", "").strip():
+            raise HTTPException(422, "Save a functional brief before confirming this design.")
+        revision = brief_revision(page)
+        expected = payload.brief_revision if payload else artifact.get("brief_revision")
+        if revision != expected:
+            raise HTTPException(409, "The functional brief changed. Review the latest version before confirming.")
+        artifact["reviewed_revision"] = revision
     for sibling in project["artifacts"]:
         if sibling["page_id"] == artifact["page_id"]:
             sibling["approved"] = sibling["id"] == artifact_id
     store(project_id, {"artifacts": project["artifacts"]})
-    return {"approved": True}
+    return {"approved": True, "reviewed_revision": artifact.get("reviewed_revision")}
 
 
 @app.get("/api/artifacts/{project_id}/{filename}")
@@ -430,8 +501,14 @@ def artifact(project_id: str, filename: str) -> FileResponse:
 
 
 @app.get("/api/export/{project_id}")
-def export_project(project_id: str) -> StreamingResponse:
+def export_project(project_id: str, approved_only: bool = False) -> StreamingResponse:
     project = project_record(project_id)
+    artifacts = project.get("artifacts", [])
+    if approved_only:
+        artifacts = [artifact for artifact in artifacts if review_is_current(project, artifact)]
+        page_ids = {artifact["page_id"] for artifact in artifacts}
+        project = project | {"pages": [page for page in project.get("pages", []) if page["id"] in page_ids], "artifacts": artifacts}
+    project = project | {"artifacts": [artifact | {"approval_current": review_is_current(project, artifact)} for artifact in artifacts]}
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("project.json", json.dumps(project, ensure_ascii=False, indent=2))
@@ -445,4 +522,5 @@ def export_project(project_id: str) -> StreamingResponse:
             if image.is_file():
                 bundle.write(image, f"designs/{artifact['filename']}")
     archive.seek(0)
-    return StreamingResponse(archive, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="frontloom-{project_id}.zip"'})
+    suffix = "-approved" if approved_only else ""
+    return StreamingResponse(archive, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="frontloom-{project_id}{suffix}.zip"'})

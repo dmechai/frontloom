@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=4"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -14,7 +14,7 @@
     <p class="muted small" data-en="Choose a repository mounted on the Front Loom server. No project upload is needed.">从 Front Loom 服务器已挂载的目录里选择项目，无需上传代码。</p>
     <div id="projects" class="button-row projects"></div>
     <p id="sourceStatus" class="analysis-summary hidden" role="status"></p>
-    <button class="quiet" id="quickExportBtn" disabled data-en="Download briefs and designs ZIP">下载功能文档与设计稿 ZIP</button>
+    <button class="quiet" id="quickExportBtn" disabled data-en="Download approved ZIP (optional)">下载确认稿 ZIP（可选）</button>
   </section>
   <section class="panel">
     <div class="panel-title"><div><span class="step">02</span><h3 data-en="Pages and functional briefs">页面与功能文档</h3></div></div>
@@ -30,13 +30,17 @@
     <div id="designTools" class="hidden">
       <label for="designTarget" data-en="Design target">设计对象</label>
       <select id="designTarget"></select>
-      <label for="designNotes" data-en="Visual instructions or revision notes">视觉方向或改稿要求</label>
-      <textarea id="designNotes" rows="3"></textarea>
+      <p class="muted small" id="designHint"></p>
+      <div id="artifactGrid" class="artifact-grid" role="group" aria-labelledby="designHint"></div>
+      <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
+      <label for="designNotes" id="designNotesLabel" data-en="Visual instructions or revision notes">视觉方向或改稿要求</label>
+      <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
       <div class="button-row actions-left">
         <button class="quiet" id="directionBtn" data-en="Draft visual direction with AI">AI 起草视觉方向</button>
         <button class="quiet" id="previewBtn" data-en="Prepare prompt">整理生图提示词</button>
-        <button class="primary" id="generateBtn" data-en="Generate one image via API">调用 API 生成一张图</button>
+        <button class="primary" id="generateBtn">调用 API 生图</button>
       </div>
+      <p id="externalEditHelp" class="muted small hidden" data-en="In Infinite Canvas, bring in the selected image and the revision prompt, then import the result below.">在无限画布里使用勾选的原图和改稿提示词，再把结果导入这里。</p>
       <div id="promptTools" class="hidden">
         <pre id="promptText" class="prompt"></pre>
         <button class="quiet" id="copyPrompt" data-en="Copy prompt">复制提示词</button>
@@ -44,14 +48,21 @@
       <div class="button-row actions-left">
         <label class="file-pick"><span data-en="Import design image…">导入设计稿图片…</span><input id="importDesign" type="file" accept="image/png,image/jpeg,image/webp"></label>
       </div>
-      <div id="artifactGrid" class="artifact-grid"></div>
+      <p id="designFeedback" class="analysis-summary hidden" role="status"></p>
     </div>
     <p><a href="https://canvas.best" target="_blank" rel="noopener noreferrer" data-en="Open Infinite Canvas ↗">打开无限画布 ↗</a></p>
   </section>
-  <section class="panel">
-    <div class="panel-title"><div><span class="step">04</span><h3 data-en="Export and hand off">导出设计交付包</h3></div></div>
-    <p class="muted small" data-en="Download saved Markdown briefs, design images, and the manifest that identifies approved versions.">下载已保存的 Markdown、设计稿图片和标明确认版本的项目清单。</p>
-    <button class="quiet" id="exportBtn" disabled data-en="Download ZIP">下载 ZIP</button>
+  <section class="panel" id="handoff">
+    <div class="panel-title"><div><span class="step">04</span><h3 data-en="Implementation references">实现参考</h3></div></div>
+    <p class="muted small" data-en="Use the approved design and its brief together when building the page.">按确认稿和对应的功能文档实现页面。</p>
+    <div id="handoffGrid"></div>
+    <details class="export-options">
+      <summary data-en="Download ZIP (optional)">下载 ZIP（可选）</summary>
+      <div class="button-row actions-left">
+        <button class="quiet" id="exportBtn" disabled data-en="Approved designs only">只下载确认稿</button>
+        <button class="quiet" id="exportAllBtn" disabled data-en="Download all versions">下载全部版本</button>
+      </div>
+    </details>
   </section>
 </div><aside class="side-column">
   <section class="panel side-panel" id="modelSetup"><h3 data-en="Model API settings">模型 API 配置</h3><p id="modelHelp" class="muted small"></p></section>
@@ -74,5 +85,10 @@
     <p id="pageError" class="error" role="status"></p>
   </form>
 </dialog>
-<script src="/static/app.js?v=3" defer></script>
+<dialog id="imageDialog" aria-labelledby="imageTitle">
+  <div class="preview-heading"><h3 id="imageTitle"></h3><button class="quiet" data-close="imageDialog" data-en="Close">关闭</button></div>
+  <img id="largeImage" alt="">
+  <div class="button-row actions-left"><a id="openImage" target="_blank" rel="noopener" data-en="Open full-size image ↗">打开原图 ↗</a></div>
+</dialog>
+<script src="/static/app.js?v=4" defer></script>
 </body></html>

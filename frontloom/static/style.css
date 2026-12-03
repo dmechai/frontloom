@@ -18,7 +18,31 @@ main .layout { align-items: start; }
 .file-pick input { width: auto; max-width: 100%; }
 button:disabled { opacity: .55; cursor: default; }
 .artifact-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
-.artifact-meta { gap: 8px; flex-wrap: wrap; }
+.artifact-meta { gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
+#designHint { margin-top: 10px; }
+.image-button { display: block; width: 100%; padding: 0; border: 0; background: #f4f5ef; cursor: zoom-in; }
+.image-button img { display: block; width: 100%; }
+.artifact .image-button img { aspect-ratio: 3 / 2; object-fit: contain; }
+.artifact.selected-artifact { border-color: #719965; box-shadow: 0 0 0 2px #d9ecd1; }
+.version-status { padding: 10px 8px 0; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: 12px; }
+.version-status span { color: var(--soft); }
+.current-tag, .review-tag { display: inline-block; padding: 4px 7px; border-radius: 5px; font-size: 11px; }
+.current-tag { background: #e5f3df; color: #35602d; }
+.review-tag { background: #fff0d3; color: #765116; }
+.reference-pick { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; font-size: 12px; }
+.reference-pick input { width: auto; margin: 0; accent-color: #66865a; }
+#revisionBase { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.handoff-card { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 0 0 14px; }
+.handoff-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 13px; }
+.handoff-heading h4 { margin: 0; font-size: 14px; }
+.handoff-card .image-button img { max-height: 480px; object-fit: contain; }
+.handoff-brief { padding: 12px; }
+.export-options { border-top: 1px solid var(--line); padding-top: 12px; }
+.handoff-brief summary, .export-options summary { cursor: pointer; }
+#imageDialog { width: min(1100px, 96vw); max-height: 94dvh; }
+.preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.preview-heading h3 { margin: 0; }
+#largeImage { display: block; max-width: 100%; max-height: 70dvh; margin: auto; object-fit: contain; }
 @media (max-width: 620px) {
   .header-tools { gap: 8px; }
   .header-tools .status { font-size: 10px; }
