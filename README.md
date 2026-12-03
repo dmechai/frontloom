@@ -100,7 +100,7 @@ docker compose up -d --build
 
 ## 公网工作区 / Public workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码；当前也将宿主机文件系统只读挂载为容器内的 `/host`。打开 Front Loom 后，目录选择器直接从服务器根目录开始浏览，不需要先进入 `code` 或其他中间目录。进入 01 后，点击「选择目录…」打开 Finder 风格的分栏浏览器，逐列展开服务器目录，选中项目后点「连接此目录」。连接状态显示扫描到的源码文件数量，并说明盘点时按需读取片段，不再用单个样例路径表示读取范围。公网域名前应配置 Cloudflare Access 等外部访问控制；不要把包含私有项目的目录暴露给未授权访客。自部署时，只读挂载所需项目，并将对应容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
+使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码；当前也将宿主机文件系统只读挂载为容器内的 `/host`。打开 Front Loom 后，目录选择器直接从服务器根目录开始浏览，不需要先进入 `code` 或其他中间目录。进入 01 后，点击「选择目录…」打开单面板文件夹浏览器，顶部面包屑可返回或跳到任一上级，当前层列表保持紧凑；可逐级进入，选择项目后点「连接此目录」。连接状态显示扫描到的源码文件数量，并说明盘点时按需读取片段，不再用单个样例路径表示读取范围。公网域名前应配置 Cloudflare Access 等外部访问控制；不要把包含私有项目的目录暴露给未授权访客。自部署时，只读挂载所需项目，并将对应容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
 
 ## Infinite Canvas 源码授权
 

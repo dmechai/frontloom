@@ -177,35 +177,50 @@ async function listProjects() {
   for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
 }
 async function renderFolderColumns() {
-  const roots = await api('/directories');
-  const columns = [roots];
-  for (const path of folderStack) columns.push(await api(`/directories?path=${enc(path)}`));
-  const host = $('folderColumns');
-  host.replaceChildren();
-  columns.forEach((items, index) => {
-    const col = node('div', '', 'folder-column');
-    col.setAttribute('role', 'listbox');
-    col.setAttribute('aria-label', tr(`第 ${index + 1} 层目录`, `Directory level ${index + 1}`));
-    for (const item of items) {
-      const entry = button('', async () => {
-        selectedFolder = item.path;
-        folderStack = folderStack.slice(0, index);
-        folderStack.push(item.path);
-        $('folderLocation').textContent = item.path;
-        $('folderSelection').textContent = tr(`当前项目：${item.path}`, `Selected project: ${item.path}`);
-        $('connectFolder').disabled = false;
-        await renderFolderColumns();
-      }, 'folder-entry');
-      const icon = node('span', '▸', 'folder-chevron');
-      entry.append(node('span', item.name), icon);
-      entry.setAttribute('aria-label', tr(`选择 ${item.name}`, `Select ${item.name}`));
-      if (folderStack[index] === item.path) entry.classList.add('selected');
-      col.append(entry);
-    }
-    if (!items.length) col.append(node('p', tr('此处没有子文件夹', 'No subfolders'), 'folder-empty'));
-    host.append(col);
+  const host = $('folderItems');
+  const path = folderStack.at(-1);
+  const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
+  const crumbs = $('folderBreadcrumbs');
+  crumbs.replaceChildren();
+  const root = button(tr('服务器根目录', 'Server root'), () => run(null, async () => {
+    folderStack = [];
+    selectedFolder = undefined;
+    $('connectFolder').disabled = true;
+    await renderFolderColumns();
+  }, $('folderError')), 'breadcrumb');
+  crumbs.append(root);
+  folderStack.forEach((item, index) => {
+    crumbs.append(node('span', '›', 'breadcrumb-separator'));
+    crumbs.append(button(item.name, () => run(null, async () => {
+      folderStack = folderStack.slice(0, index + 1);
+      selectedFolder = item.path;
+      $('connectFolder').disabled = false;
+      $('folderSelection').textContent = tr(`当前项目：${selectedFolder}`, `Selected project: ${selectedFolder}`);
+      await renderFolderColumns();
+    }, $('folderError')), 'breadcrumb'));
   });
-  $('folderLocation').textContent = selectedFolder || tr('服务器根目录', 'Server root');
+  host.replaceChildren(...items.map(item => {
+    const row = node('div', '', 'folder-item');
+    const open = button('', () => run(null, async () => {
+      folderStack.push(item);
+      selectedFolder = item.path;
+      $('connectFolder').disabled = false;
+      $('folderSelection').textContent = tr(`当前项目：${selectedFolder}`, `Selected project: ${selectedFolder}`);
+      await renderFolderColumns();
+    }, $('folderError')), 'folder-open');
+    open.append(node('span', '▸', 'folder-item-icon'), node('span', item.name, 'folder-item-name'));
+    open.setAttribute('aria-label', tr(`打开 ${item.name}`, `Open ${item.name}`));
+    const select = button(tr('选择', 'Select'), () => {
+      selectedFolder = item.path;
+      $('connectFolder').disabled = false;
+      $('folderSelection').textContent = tr(`当前项目：${selectedFolder}`, `Selected project: ${selectedFolder}`);
+      for (const entry of host.querySelectorAll('.folder-item')) entry.classList.remove('selected');
+      row.classList.add('selected');
+    }, 'folder-select');
+    row.append(open, select);
+    return row;
+  }));
+  if (!items.length) host.append(node('p', path ? tr('此处没有子文件夹', 'No subfolders here') : tr('没有可浏览的文件夹', 'No folders available'), 'folder-empty'));
 }
 
 async function connectDirectory(path) {
