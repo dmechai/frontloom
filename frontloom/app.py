@@ -17,7 +17,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     image_model: str = "gpt-image-1"
     isolate_browser_workspaces: bool = False
     allow_browser_image_key: bool = False
+    sample_project_root: Path | None = None
 
     @property
     def roots(self) -> list[Path]:
@@ -125,6 +126,7 @@ class GenerateInput(BaseModel):
     page_id: str
     prompt: str = Field(default="", max_length=4000)
     base_artifact_id: str | None = None
+    simulate: bool = False
 
 
 class ApprovalInput(BaseModel):
@@ -199,7 +201,7 @@ def store(project_id: str, record: dict[str, Any]) -> None:
 
 @app.get("/")
 def home() -> FileResponse:
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
+    return FileResponse(Path(__file__).parent / "static" / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/config")
@@ -207,6 +209,7 @@ def config() -> dict[str, Any]:
     return {
         "ai_configured": bool(settings.model_api_key),
         "allow_browser_image_key": settings.allow_browser_image_key,
+        "sample_available": settings.sample_project_root is not None,
         "isolated_workspace": settings.isolate_browser_workspaces,
         "roots": [str(p) for p in settings.roots],
     }
@@ -241,7 +244,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     project_id = existing or uuid4().hex[:12]
     projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path)}
     save_projects(projects)
-    return {"id": project_id, **projects[project_id], "source": source, "pages": [page_view(page) for page in projects[project_id]["pages"]]}
+    return {"id": project_id, **projects[project_id], "source": source, "is_sample": is_sample_path(path), "pages": [page_view(page) for page in projects[project_id]["pages"]]}
 
 
 def brief_revision(page: dict[str, Any]) -> str:
@@ -252,13 +255,31 @@ def page_view(page: dict[str, Any]) -> dict[str, Any]:
     return page | {"brief_revision": brief_revision(page)}
 
 
+def is_sample_path(path: Path) -> bool:
+    root = settings.sample_project_root
+    return root is not None and path == root.resolve()
+
+
+@app.post("/api/sample")
+def connect_sample() -> dict[str, Any]:
+    if settings.sample_project_root is None:
+        raise HTTPException(404, "Sample project is unavailable.")
+    project = add_project(ProjectInput(path=str(settings.sample_project_root), name="Sample Store"))
+    if not project["pages"]:
+        page = add_page(PageInput(project_id=project["id"], title="植物商店首页", path="/", description="帮助访客挑选室内植物。"))
+        update_page(project["id"], page["id"], {"document": "# 植物商店首页\n\n- 介绍店铺，并提供跳转到植物目录的入口。\n- 植物卡片展示名称、光照需求和养护难度。\n- 养护指南提供可展开的常见问题。\n- 窄屏下将植物卡片改为单列。"})
+    return get_project(project["id"])
+
+
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict[str, Any]:
     project = project_record(project_id)
+    path = permitted_path(project["path"])
     return {
         "id": project_id, **project,
         "pages": [page_view(page) for page in project.get("pages", [])],
-        "source": verify_source(permitted_path(project["path"])),
+        "source": verify_source(path),
+        "is_sample": is_sample_path(path),
     }
 
 
@@ -403,9 +424,44 @@ def preview_design_prompt(payload: GenerateInput) -> dict[str, str]:
     return {"prompt": prompt}
 
 
+def render_sample_design(revised: bool) -> bytes:
+    background, accent, ink = ("#f6ebdf", "#a94d38", "#49362e") if revised else ("#f3f4ea", "#46644e", "#26382e")
+    image = Image.new("RGB", (1200, 760), background)
+    draw = ImageDraw.Draw(image)
+    def text(x: int, y: int, value: str, size: int, color: str = ink):
+        draw.text((x, y), value, font=ImageFont.load_default(size=size), fill=color)
+
+    draw.line((56, 93, 1144, 93), fill=accent, width=2)
+    text(56, 38, "TERRACE / PLANT STORE", 25)
+    text(940, 42, "Plants     Care", 22)
+    draw.rounded_rectangle((702, 130, 1144, 435), radius=22, fill=accent)
+    for index in range(7):
+        x, y = 740 + index * 46, 153 + (index % 3) * 38
+        draw.ellipse((x, y, x + 110, y + 135), fill=("#d49b7e" if revised else "#8ca183"), outline=background, width=2)
+    text(56, 151, "A little more", 67 if revised else 55)
+    text(56, 221, "green at home.", 67 if revised else 55)
+    text(56, 315, "Find the right plant for your space.", 25)
+    draw.rounded_rectangle((56, 370, 250, 424), radius=10, fill=accent)
+    text(75, 382, "Browse plants", 22, "#ffffff")
+    text(56, 481, "Find your plant", 34)
+    for index, (title, detail) in enumerate((("Monstera", "Bright, indirect light"), ("Snake plant", "Low-maintenance"), ("Care guide", "Watering and light"))):
+        x = 56 + index * 370
+        draw.rounded_rectangle((x, 542, x + 348, 686), radius=18, fill="#ffffff")
+        text(x + 24, 566, title, 28)
+        text(x + 24, 621, detail, 22)
+    text(56, 714, "SIMULATED DESIGN / " + ("REVISION" if revised else "FIRST DRAFT"), 18, accent)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 @app.post("/api/designs/generate")
 async def generate_design(payload: GenerateInput, x_frontloom_image_key: str | None = Header(default=None)) -> dict[str, Any]:
     prompt, metadata, reference = design_request(payload)
+    if payload.simulate:
+        if not is_sample_path(project_path(payload.project_id)):
+            raise HTTPException(404, "Simulation is available for the sample project only.")
+        return save_artifact(payload.project_id, payload.page_id, render_sample_design(reference is not None), prompt, "simulation", metadata)
     browser_key = x_frontloom_image_key if settings.allow_browser_image_key else None
     if browser_key and not re.fullmatch(r"[!-~]{1,500}", browser_key):
         raise HTTPException(400, "Invalid OpenAI API key format.")

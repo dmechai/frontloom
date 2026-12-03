@@ -80,7 +80,7 @@ docker compose up -d --build
 
 ## 公网示例工作区 / Public sample workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。示例服务支持访客在 03 填写自己的 OpenAI API Key。密钥保留在当前页面内存中，点击生图或细修时通过 HTTPS 发送到 Front Loom，再转发至 OpenAI。图片请求由访客的 OpenAI 账户计费。
+使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。打开公网示例后，点击「打开示例工作区」，其中已预置示例首页的功能文档。03 会显示画布，可依次点击「模拟出图」、选作底稿、填写细修要求并点击「模拟细修出图」，然后确认稿件。模拟使用本机生成的两种固定样稿，按初稿和细修区分，无需 API Key，也不会调用模型。03 的「配置 OpenAI API Key」在连接项目之前即可打开，填写有效密钥后可调用真实模型。
 
 ## Infinite Canvas 源码授权
 

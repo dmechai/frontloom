@@ -71,6 +71,12 @@ function renderAvailability() {
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
   $('generateBtn').textContent = generating ? tr('正在出图…', 'Generating…') : referenceId ? tr('按要求重新出图', 'Generate revised image') : tr('调用 API 生图', 'Generate image via API');
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes;
+  const sample = Boolean(project?.is_sample);
+  $('simulateBtn').classList.toggle('hidden', !sample);
+  $('simulateBtn').classList.toggle('primary', sample && !canGenerate);
+  $('simulateBtn').classList.toggle('quiet', !sample || Boolean(canGenerate));
+  $('simulateBtn').disabled = !sample || generating || missingNotes;
+  $('simulateBtn').textContent = referenceId ? tr('模拟细修出图', 'Simulate revision') : tr('模拟出图', 'Simulate generation');
   $('previewBtn').disabled = !project || missingNotes;
   $('importDesign').disabled = !project || missingNotes;
   $('directionBtn').disabled = !project || !config?.ai_configured || $('designTarget').value !== 'direction';
@@ -103,15 +109,18 @@ async function listProjects() {
     return run(null, showFolders, $('folderError'));
   }, 'primary');
   area.replaceChildren(choose);
-  if (config?.isolated_workspace && !saved.length) {
-    const roots = await api('/directories');
-    for (const root of roots) area.append(button(tr('连接示例项目', 'Connect sample project'), async () => {
-      openProject(await api('/projects', json('POST', {path: root.path})));
-      await listProjects();
-    }));
-  }
+  $('startSample').classList.toggle('hidden', !config?.sample_available);
   for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
 }
+$('startSample').onclick = () => run($('startSample'), async () => {
+  const sample = await api('/sample', {method: 'POST'});
+  openProject(sample);
+  const firstPage = sample.pages.find(page => page.selected && page.document?.trim());
+  if (firstPage) selectDesignTarget(firstPage.id);
+  $('designTarget').focus();
+  await listProjects();
+}, $('startupStatus'));
+
 async function showFolders(path = folderStack.at(-1)) {
   const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
   $('folderLocation').textContent = path || tr('已授权的挂载目录', 'Allowed mounts');
@@ -153,6 +162,7 @@ function renderWorkspace() {
   $('sourceStatus').textContent = tr(`已连接 ${project.name} · 已实际读取 ${project.source.sample}`, `Connected to ${project.name} · Read ${project.source.sample}`);
   $('analysisSummary').textContent = project.analysis?.summary || '';
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
+  $('designLocked').classList.add('hidden');
   $('designTools').classList.remove('hidden');
   renderPages();
   renderDesignTargets();
@@ -333,7 +343,10 @@ function renderArtifacts() {
   const cards = [];
   const versions = project.artifacts.filter(item => item.page_id === $('designTarget').value);
   const reference = findArtifact(referenceId);
-  $('canvasPanel').classList.toggle('hidden', !versions.length);
+  $('canvasEmpty').classList.toggle('hidden', Boolean(versions.length));
+  $('canvasEmpty').textContent = project.is_sample
+    ? tr('点击「模拟出图」，第一版会直接显示在画布上。', 'Click Simulate generation to add the first design to the canvas.')
+    : tr('生成或导入图片后，设计稿会显示在这里。', 'Generate or import an image to add it to the canvas.');
   $('designHint').textContent = versions.length
     ? tr('点击图片放大，勾选一张作为细修底稿。', 'Click an image to enlarge it. Select one as the reference for edits.')
     : tr('还没有设计稿。生成或导入一张图片后即可预览。', 'Generate or import a design to preview it here.');
@@ -353,6 +366,7 @@ function renderArtifacts() {
     const status = node('div', '', 'version-status');
     status.dataset.cardHandle = '';
     status.append(node('strong', title));
+    if (artifact.source === 'simulation') status.append(node('span', tr('模拟稿', 'Simulated')));
     if (artifact.base_artifact_id) {
       const baseIndex = versions.findIndex(item => item.id === artifact.base_artifact_id);
       if (baseIndex >= 0) status.append(node('span', tr(`细修自第 ${baseIndex + 1} 版`, `Edited from v${baseIndex + 1}`)));
@@ -435,24 +449,26 @@ function browserImageKey() {
   return config?.allow_browser_image_key ? $('imageKey').value.trim() : '';
 }
 $('imageKey').oninput = renderAvailability;
-$('generateBtn').onclick = () => run($('generateBtn'), async () => {
-  const payload = designPayload();
+$('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(false), $('designFeedback'));
+$('simulateBtn').onclick = () => run($('simulateBtn'), () => generateDesign(true), $('designFeedback'));
+async function generateDesign(simulate) {
+  const payload = {...designPayload(), simulate};
   const message = payload.base_artifact_id
     ? tr('将选中的底稿和改稿要求发给图片模型？上游可能收费。', 'Send the selected image and revision notes to the image model? Your provider may charge.')
     : tr('调用图片模型生成一张图？上游可能收费。', 'Generate one image? Your provider may charge.');
-  if (!confirm(message)) return;
+  if (!simulate && !confirm(message)) return;
   generating = true;
   renderAvailability();
   try {
     const request = json('POST', payload);
-    const key = browserImageKey();
+    const key = simulate ? '' : browserImageKey();
     if (key) request.headers['X-Frontloom-Image-Key'] = key;
     const artifact = await api('/designs/generate', request);
     addDesignVersion(payload, artifact);
   } finally {
     generating = false;
   }
-}, $('designFeedback'));
+}
 $('importDesign').onchange = () => run($('importDesign'), async () => {
   const file = $('importDesign').files[0];
   if (!file) return;
@@ -483,8 +499,20 @@ $('languageBtn').onclick = () => run(null, async () => {
   renderWorkspace();
   await listProjects();
 });
-run(null, async () => {
-  translate();
-  config = await api('/config');
-  await listProjects();
-});
+async function initializeWorkspace() {
+  $('startupStatus').classList.remove('hidden');
+  $('startupStatus').textContent = tr('正在连接工作区…', 'Connecting to the workspace…');
+  $('retryStartup').classList.add('hidden');
+  try {
+    translate();
+    config = await api('/config');
+    renderAvailability();
+    await listProjects();
+    $('startupStatus').classList.add('hidden');
+  } catch (error) {
+    notice($('startupStatus'), `${tr('工作区连接失败。', 'Could not connect to the workspace.')} ${error.message}`);
+    $('retryStartup').classList.remove('hidden');
+  }
+}
+$('retryStartup').onclick = initializeWorkspace;
+initializeWorkspace();

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=6"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=9"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -12,7 +12,10 @@
   <section class="panel">
     <div class="panel-title"><div><span class="step">01</span><h3 data-en="Connect source code">连接代码项目</h3></div></div>
     <p class="muted small" data-en="Choose a repository mounted on the Front Loom server. No project upload is needed.">从 Front Loom 服务器已挂载的目录里选择项目，无需上传代码。</p>
-    <div id="projects" class="button-row projects"></div>
+    <div class="button-row projects"><button id="startSample" class="primary hidden" type="button" data-en="Open sample workspace">打开示例工作区</button><div id="projects" class="button-row"></div></div>
+    <p id="startupStatus" class="muted small" role="status">正在连接工作区…</p>
+    <button id="retryStartup" class="quiet hidden" type="button" data-en="Retry connection">重试连接</button>
+    <noscript>请启用 JavaScript 以使用工作区。</noscript>
     <p id="sourceStatus" class="analysis-summary hidden" role="status"></p>
   </section>
   <section class="panel">
@@ -26,11 +29,18 @@
   <section class="panel">
     <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
     <p class="muted small" data-en="Generate one page at a time, compare versions on the canvas, and select a reference for revisions.">按页出图，在画布上比较版本，再选一张作为细修底稿。</p>
+    <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start. The sample includes a page brief and supports simulated generation without a key.">在 01 连接项目即可开始。示例自带功能文档，无需 Key 即可模拟出图。</p>
+    <details id="imageKeySettings" class="hidden">
+      <summary data-en="Configure OpenAI API key">配置 OpenAI API Key</summary>
+      <label for="imageKey" data-en="OpenAI API key">OpenAI API Key</label>
+      <input id="imageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500">
+      <p class="muted small" data-en="The key stays on this page until you refresh or close it. Front Loom forwards it to OpenAI when you generate or revise an image. API charges may apply.">密钥只在当前页面临时保留。真实出图时由服务器转发给 OpenAI，调用可能产生费用。</p>
+    </details>
     <div id="designTools" class="hidden">
       <label for="designTarget" data-en="Design target">设计对象</label>
       <select id="designTarget"></select>
       <p class="muted small" id="designHint"></p>
-      <div id="canvasPanel" class="canvas-panel hidden">
+      <div id="canvasPanel" class="canvas-panel">
         <div class="canvas-toolbar">
           <span class="muted" data-en="Drag the background to pan. Drag a title to move a design.">拖动空白处平移，拖动稿件标题移动图片。</span>
           <div class="canvas-controls">
@@ -40,7 +50,7 @@
             <button id="canvasFit" class="quiet" type="button" data-en="Fit all">显示全部</button>
           </div>
         </div>
-        <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designHint"><div id="artifactGrid"></div></div>
+        <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designHint"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p></div>
       </div>
       <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
       <label for="designNotes" id="designNotesLabel" data-en="Visual instructions or revision notes">视觉方向或改稿要求</label>
@@ -48,14 +58,9 @@
       <div class="button-row actions-left">
         <button class="quiet" id="directionBtn" data-en="Draft visual direction with AI">AI 起草视觉方向</button>
         <button class="quiet" id="previewBtn" data-en="Prepare prompt">整理生图提示词</button>
-        <button class="primary" id="generateBtn">调用 API 生图</button>
+        <button class="primary" id="generateBtn" type="button">调用 API 生图</button>
+        <button class="quiet hidden" id="simulateBtn" type="button">模拟出图</button>
       </div>
-      <details id="imageKeySettings" class="hidden">
-        <summary data-en="Configure image generation">配置生图 API</summary>
-        <label for="imageKey" data-en="OpenAI API key">OpenAI API Key</label>
-        <input id="imageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500">
-        <p class="muted small" data-en="The key stays on this page until you refresh or close it. Front Loom forwards it to OpenAI when you generate or revise an image. API charges may apply.">密钥只在当前页面临时保留。点生图或细修时，Front Loom 通过服务器将密钥转发给 OpenAI，调用可能产生费用。</p>
-      </details>
       <div id="promptTools" class="hidden">
         <pre id="promptText" class="prompt"></pre>
         <button class="quiet" id="copyPrompt" data-en="Copy prompt">复制提示词</button>
@@ -105,5 +110,5 @@
   <div class="button-row actions-left"><a id="openImage" target="_blank" rel="noopener" data-en="Open full-size image ↗">打开原图 ↗</a></div>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=6" defer></script>
+<script src="/static/app.js?v=7" defer></script>
 </body></html>
