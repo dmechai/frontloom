@@ -655,20 +655,38 @@ $('languageBtn').onclick = () => run(null, async () => {
   renderWorkspace();
   await listProjects();
 });
-async function initializeWorkspace() {
+function showSetup(setup) {
+  $('setupScreen').classList.remove('hidden');
+  $('workspace').classList.add('hidden');
+  $('projectsRoot').value = setup.projects_root || setup.suggested || '';
+}
+async function enterWorkspace() {
+  $('setupScreen').classList.add('hidden');
+  $('workspace').classList.remove('hidden');
   $('startupStatus').classList.remove('hidden');
   $('startupStatus').textContent = tr('正在连接工作区…', 'Connecting to the workspace…');
+  config = await api('/config');
+  renderAvailability();
+  await listProjects();
+  $('startupStatus').classList.add('hidden');
+}
+async function initializeWorkspace() {
   $('retryStartup').classList.add('hidden');
   try {
     translate();
-    config = await api('/config');
-    renderAvailability();
-    await listProjects();
-    $('startupStatus').classList.add('hidden');
+    const setup = await api('/setup');
+    if (!setup.ready) showSetup(setup);
+    else await enterWorkspace();
   } catch (error) {
+    $('setupScreen').classList.add('hidden');
+    $('workspace').classList.remove('hidden');
     notice($('startupStatus'), `${tr('工作区连接失败。', 'Could not connect to the workspace.')} ${error.message}`);
     $('retryStartup').classList.remove('hidden');
   }
 }
+$('saveSetup').onclick = () => run($('saveSetup'), async () => {
+  await api('/setup', json('POST', {projects_root: $('projectsRoot').value.trim()}));
+  await enterWorkspace();
+}, $('setupError'));
 $('retryStartup').onclick = initializeWorkspace;
 initializeWorkspace();

@@ -46,6 +46,27 @@ class Settings(BaseSettings):
 
 settings = Settings()
 settings.data_dir.mkdir(parents=True, exist_ok=True)
+
+
+def setup_file() -> Path:
+    return settings.data_dir / "setup.json"
+
+
+def saved_setup() -> dict[str, Any]:
+    try:
+        data = json.loads(setup_file().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def apply_saved_setup() -> None:
+    root = str(saved_setup().get("projects_root") or "")
+    if root:
+        settings.allowed_project_roots = root
+
+
+apply_saved_setup()
 app = FastAPI(title="Front Loom", version="0.1.0")
 browser_workspace: ContextVar[str | None] = ContextVar("browser_workspace", default=None)
 
@@ -400,6 +421,37 @@ def store(project_id: str, record: dict[str, Any]) -> None:
 @app.get("/")
 def home() -> FileResponse:
     return FileResponse(Path(__file__).parent / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+class SetupInput(BaseModel):
+    projects_root: str
+
+
+UNSAFE_PROJECT_ROOTS = {Path(item) for item in ("/", "/root", "/home", "/etc", "/proc", "/sys", "/dev", "/run", "/var")}
+
+
+@app.get("/api/setup")
+def setup_status() -> dict[str, Any]:
+    saved = saved_setup()
+    root = str(saved.get("projects_root") or "")
+    suggested = next((str(path) for path in settings.roots if path.is_dir()), "")
+    return {"ready": bool(root) and Path(root).is_dir(), "projects_root": root, "suggested": suggested}
+
+
+@app.post("/api/setup")
+def save_setup(payload: SetupInput) -> dict[str, Any]:
+    path = Path(payload.projects_root).expanduser().resolve()
+    if path in UNSAFE_PROJECT_ROOTS or path == Path("/") or any(part in {".ssh", ".gnupg", ".aws"} for part in path.parts):
+        raise HTTPException(400, "不要把整台服务器、系统目录或密钥目录设为项目父目录。")
+    if not path.is_dir():
+        raise HTTPException(400, "Front Loom 进程看不到这个文件夹。Docker 中请填写容器内路径，而不是宿主机路径。")
+    try:
+        next(path.iterdir(), None)
+    except OSError as exc:
+        raise HTTPException(400, "无法读取这个文件夹。") from exc
+    settings.allowed_project_roots = str(path)
+    setup_file().write_text(json.dumps({"projects_root": str(path)}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ready": True, "projects_root": str(path)}
 
 
 @app.get("/api/config")
