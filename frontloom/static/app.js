@@ -70,7 +70,6 @@ function renderAvailability() {
   $('addPageBtn').disabled = !project;
   const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
   $('exportBtn').disabled = !canExportApproved;
-  $('quickExportBtn').disabled = !canExportApproved;
   $('exportAllBtn').disabled = !project;
 }
 function translate() {
@@ -458,7 +457,7 @@ function addDesignVersion(payload, artifact) {
 function downloadExport(approvedOnly) {
   if (project) location.href = `/api/export/${enc(project.id)}?approved_only=${approvedOnly}`;
 }
-$('exportBtn').onclick = $('quickExportBtn').onclick = () => downloadExport(true);
+$('exportBtn').onclick = () => downloadExport(true);
 $('exportAllBtn').onclick = () => downloadExport(false);
 for (const close of document.querySelectorAll('[data-close]')) close.onclick = () => $(close.dataset.close).close();
 $('languageBtn').onclick = () => run(null, async () => {
