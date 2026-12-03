@@ -18,6 +18,7 @@ try {
   }
   for (const key of Object.values(relayFields)) relay[key] = previous[key] || '';
   if (relay.textProtocol === 'responses') relay.textProtocol = 'openai';
+  relay.imageIndependent = previous.imageIndependent === true || Boolean(previous.imageBase && previous.imageKey && (previous.imageBase !== previous.textBase || previous.imageKey !== previous.textKey));
   for (const kind of ['text', 'image']) {
     relay[`${kind}Model`] = typeof previous[`${kind}Model`] === 'string' ? previous[`${kind}Model`] : '';
     const models = previous[`${kind}Models`];
@@ -25,6 +26,8 @@ try {
     const shortlist = previous[`${kind}Shortlist`];
     relay[`${kind}Shortlist`] = Array.isArray(shortlist) ? shortlist : [relay[`${kind}Model`]].filter(Boolean);
   }
+  $('relayImageIndependent').checked = relay.imageIndependent;
+  $('relayImageIndependentFields').classList.toggle('hidden', !relay.imageIndependent);
   if (stored === null && sessionStorage.getItem(relayStorageKey)) {
     localStorage.setItem(relayStorageKey, JSON.stringify(relay));
     sessionStorage.removeItem(relayStorageKey);
@@ -36,7 +39,9 @@ for (const [id, key] of Object.entries(relayFields)) {
   relay[key] = field.value;
 }
 function relayConnected(kind) {
-  return Boolean(config?.channel_configurable && relay[`${kind}Base`] && relay[`${kind}Key`]);
+  if (!config?.channel_configurable) return false;
+  if (kind === 'image' && !relay.imageIndependent) return Boolean(relay.textBase && relay.textKey);
+  return Boolean(relay[`${kind}Base`] && relay[`${kind}Key`]);
 }
 function relayReady(kind) {
   return relayConnected(kind) && Boolean(relay[`${kind}Model`]);
@@ -44,10 +49,13 @@ function relayReady(kind) {
 function relayHeaders(kind) {
   if (!kind || !relayConnected(kind)) return {};
   const prefix = `X-Frontloom-${kind}`;
+  const sharedImage = kind === 'image' && !relay.imageIndependent;
+  const endpointKind = sharedImage ? 'text' : kind;
+  const protocol = sharedImage ? (relay.textProtocol === 'gemini' ? 'gemini' : 'openai') : relay[`${kind}Protocol`];
   const headers = {
-    [`${prefix}-Base-Url`]: relay[`${kind}Base`],
-    [`${prefix}-Key`]: relay[`${kind}Key`],
-    [`${prefix}-Protocol`]: relay[`${kind}Protocol`],
+    [`${prefix}-Base-Url`]: relay[`${endpointKind}Base`],
+    [`${prefix}-Key`]: relay[`${endpointKind}Key`],
+    [`${prefix}-Protocol`]: protocol,
   };
   if (relay[`${kind}Model`]) headers[`${prefix}-Model`] = relay[`${kind}Model`];
   return headers;
@@ -124,7 +132,7 @@ function renderAvailability() {
   $('textModelHint').classList.toggle('hidden', !project || textOk || !config?.channel_configurable);
   $('textModelHint').textContent = tr('在页面顶部的「模型设置」配置文本渠道并选择模型，即可分析代码和起草功能文档。', 'Configure the text channel and select a model in Model settings to analyze source code and draft briefs.');
   $('imageModelHint').classList.toggle('hidden', !project || imageOk || !config?.channel_configurable);
-  $('imageModelHint').textContent = tr('在页面顶部的「模型设置」配置图片渠道并选择模型，即可生成和细修设计稿。', 'Configure the image channel and select a model in Model settings to generate and revise designs.');
+  $('imageModelHint').textContent = tr('图片模型可复用上方的 API Key；在模型设置里获取并勾选支持生图的模型。若图片接口或密钥不同，再勾选「单独配置图片 API」。', 'Image generation can reuse the API key above. Fetch and select an image-capable model in Model settings. Enable “Use a separate image API” only if its endpoint or key differs.');
   $('relayStatus').textContent = relayStorageAvailable
     ? tr('配置已保存在此浏览器。清空输入框可删除对应配置。', 'Settings are saved in this browser. Clear a field to remove its saved value.')
     : tr('浏览器无法保存配置，当前页面仍可使用。', 'This browser could not save your settings. They still work on this page.');
@@ -137,11 +145,10 @@ function renderAvailability() {
   const aiReady = Boolean(project) && textOk;
   $('analyzeBtn').disabled = !aiReady;
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
-  $('generateBtn').textContent = generating ? tr('正在出图…', 'Generating…') : referenceId ? tr('按要求重新出图', 'Generate revised image') : tr('调用 API 生图', 'Generate image via API');
+  $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求重新生成', 'Generate revision') : tr('生成设计图', 'Generate design');
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes;
-  $('previewBtn').disabled = !project || missingNotes;
   $('importDesign').disabled = !project || missingNotes;
-  $('directionBtn').disabled = !project || !textOk || $('designTarget').value !== 'direction';
+  $('directionBtn').classList.toggle('hidden', $('designTarget').value !== 'direction');
   $('addPageBtn').disabled = !project;
   const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
   $('exportBtn').disabled = !canExportApproved;
@@ -208,7 +215,7 @@ async function renderFolderColumns() {
       $('folderSelection').textContent = tr(`当前项目：${selectedFolder}`, `Selected project: ${selectedFolder}`);
       await renderFolderColumns();
     }, $('folderError')), 'folder-open');
-    open.append(node('span', '▸', 'folder-item-icon'), node('span', item.name, 'folder-item-name'));
+    open.append(node('span', '📁', 'folder-item-icon'), node('span', item.name, 'folder-item-name'));
     open.setAttribute('aria-label', tr(`打开 ${item.name}`, `Open ${item.name}`));
     const select = button(tr('选择', 'Select'), () => {
       selectedFolder = item.path;
@@ -357,7 +364,7 @@ $('addPageForm').onsubmit = event => {
 function renderDesignTargets() {
   const picker = $('designTarget');
   const previous = picker.value;
-  picker.replaceChildren(new Option(tr('项目视觉方向板', 'Project direction board'), 'direction'));
+  picker.replaceChildren(new Option(tr('整体视觉风格（全站共用）', 'Shared visual style'), 'direction'));
   for (const page of project.pages) {
     const hasDesigns = project.artifacts.some(item => item.page_id === page.id);
     if (hasDesigns || (page.selected && page.document?.trim())) picker.add(new Option(page.title, page.id));
@@ -498,7 +505,7 @@ function renderHandoff() {
   if (!chosen.length) area.append(node('p', tr('在 03 确认设计稿后，这里会显示实现参考。', 'Approve a design in step 03 to see it here.'), 'empty-state'));
   for (const artifact of chosen) {
     const page = designPage(artifact);
-    const title = page?.title || tr('项目视觉方向板', 'Project direction board');
+    const title = page?.title || tr('整体视觉风格', 'Shared visual style');
     const card = node('article', '', 'handoff-card');
     const heading = node('div', '', 'handoff-heading');
     heading.append(node('h4', title));
@@ -531,11 +538,6 @@ $('directionBtn').onclick = () => run($('directionBtn'), async () => {
   const result = await api(`/design-directions/${enc(id)}`, {method: 'POST'}, 'text');
   if (project.id === id && $('designTarget').value === 'direction') showPrompt(result.prompt);
 });
-$('previewBtn').onclick = () => run($('previewBtn'), async () => {
-  const version = ++promptVersion;
-  const result = await api('/designs/prompt', json('POST', designPayload()));
-  if (version === promptVersion) showPrompt(result.prompt);
-});
 $('copyPrompt').onclick = () => run($('copyPrompt'), async () => {
   await navigator.clipboard.writeText($('promptText').textContent);
   $('feedback').textContent = tr('提示词已复制。', 'Prompt copied.');
@@ -543,6 +545,8 @@ $('copyPrompt').onclick = () => run($('copyPrompt'), async () => {
 });
 function saveRelay() {
   for (const [id, key] of Object.entries(relayFields)) relay[key] = $(id).value.trim();
+  relay.imageIndependent = $('relayImageIndependent').checked;
+  $('relayImageIndependentFields').classList.toggle('hidden', !relay.imageIndependent);
   try {
     localStorage.setItem(relayStorageKey, JSON.stringify(relay));
     relayStorageAvailable = true;
@@ -552,6 +556,7 @@ function saveRelay() {
   renderAvailability();
 }
 for (const id of Object.keys(relayFields)) $(id).oninput = saveRelay;
+$('relayImageIndependent').onchange = saveRelay;
 
 for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   const prefix = `relay${title}`;

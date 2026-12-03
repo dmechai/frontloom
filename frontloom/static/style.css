@@ -54,6 +54,8 @@ button:disabled { opacity: .55; cursor: default; }
 #modelSettings { width: min(760px, 92vw); max-height: 90dvh; color: var(--ink); }
 #modelSettings h5 { font: 600 13px var(--display); margin: 14px 0 6px; }
 #modelSettingsBtn { white-space: nowrap; }
+.check-line { display: flex; align-items: center; gap: 8px; margin: 12px 0 6px; font-size: 13px; }
+.check-line input { width: auto; margin: 0; accent-color: #66865a; }
 .channel-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 10px; }
 .channel-fields label { display: block; min-width: 0; margin: 0; font-size: 11px; color: #727a73; }
 .channel-fields label span { display: block; margin-bottom: 5px; }
