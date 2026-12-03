@@ -37,7 +37,7 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 
 1. **连接代码项目**。只读挂载仓库，通过 `ALLOWED_PROJECT_ROOTS` 设置允许目录。点击「选择目录」浏览这些服务器目录。连接成功后显示实际读取到的一个源文件路径，文件内容不会发送到浏览器。
 2. **页面与功能文档**。让文本模型归纳代表性页面，或者手动添加。选中页面后，可调用 AI 起草或手写、修改并保存 Markdown。
-3. **生图与审稿**。先做视觉方向板，再为已保存功能文档的页面出图。点击图片放大预览，选一版作为底稿，填写改稿要求并重新出图。站内细修会把底稿发给图片编辑 API，新稿和原稿都会保留。也可以把底稿和提示词带到无限画布，改完再导入 PNG、JPEG 或 WebP（最多 10 MiB、2000 万像素）。每页可确认一张图。
+3. **生图与审稿**。为已保存功能文档的页面出图。可以在画布上并排比较版本、拖动稿件、滚轮缩放或点击放大预览。选一版作为底稿，填写改稿要求并重新出图。细修会把底稿发给图片编辑 API，新稿会自动加入画布。也可导入 PNG、JPEG 或 WebP（最多 10 MiB、2000 万像素）。每页可确认一张图。
 4. **实现参考**。页面内一起展示确认稿和对应的功能文档。功能文档改动后，原确认稿会标为待复审，重新确认后才会纳入确认稿 ZIP。ZIP 下载只在 04 的「下载 ZIP（可选）」中提供，可下载已确认的设计图和对应功能文档，也可下载全部版本。
 
 ## 模型与隐私 / Models and privacy
@@ -51,6 +51,7 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 | `MODEL_NAME` | `gpt-4o-mini` | 文本模型 |
 | `IMAGE_MODEL` | `gpt-image-1` | 图片模型 |
 | `ISOLATE_BROWSER_WORKSPACES` | `false` | 开启后通过 HTTPS 会话 Cookie 区分各浏览器的工作区数据 |
+| `ALLOW_BROWSER_IMAGE_KEY` | `false` | 允许访客用本人的 OpenAI API Key 生图和细修，使用 OpenAI 的 `gpt-image-1` |
 
 模型未配置时，界面会提示所需环境变量，手写文档、整理提示词、导入图片和导出仍可用。文本模型使用 `/chat/completions`，初次生图使用 `/images/generations`，基于底稿细修需要图片服务支持 `/images/edits`。细修会将选中的图片和改稿要求发给图片服务商。
 
@@ -79,11 +80,11 @@ docker compose up -d --build
 
 ## 公网示例工作区 / Public sample workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。示例服务默认没有模型 API Key，运营者自托管的项目及其数据目录继续由自己的实例处理。
+使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。示例服务支持访客在 03 填写自己的 OpenAI API Key。密钥保留在当前页面内存中，点击生图或细修时通过 HTTPS 发送到 Front Loom，再转发至 OpenAI。图片请求由访客的 OpenAI 账户计费。
 
-## Infinite Canvas / canvas.best
+## Infinite Canvas 源码授权
 
-第 03 步链接到 [Infinite Canvas](https://canvas.best)。复制 Front Loom 的提示词，在画布里使用其配置的模型生成或修改图片，再把导出的图片导回 Front Loom。两个应用通过提示词和图片文件交接，画布上的编辑状态保留在 Infinite Canvas。
+03 内置画布的视口交互改编自 Infinite Canvas 的 MIT 源码。Front Loom 将其缩放和平移交互接入自己的图片版本、选稿和模型接口。画布布局保留至页面刷新。[上游视口源码](https://github.com/basketikun/infinite-canvas/blob/a848b4694c81409992bff6950a188a8c97ec6e1b/packages/workbench/src/components/canvas/use-image-editor-viewport.ts) · [上游许可证](frontloom/static/licenses/infinite-canvas.txt)
 
 ## 开发与测试 / Development and tests
 
@@ -98,7 +99,6 @@ python3 -m unittest discover -s tests -v
 - 目录必须在应用服务器/容器内可访问；浏览器本地连接器还未实现。
 - 页面分析受代码结构和模型判断影响，须人工核对。
 - 视觉稿是参考图，不会自动生成可运行网页代码。
-- Infinite Canvas/canvas.best 尚无直接 API 集成。
 
 ## License
 

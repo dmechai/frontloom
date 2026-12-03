@@ -20,6 +20,22 @@ button:disabled { opacity: .55; cursor: default; }
 .artifact-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
 .artifact-meta { gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
 #designHint { margin-top: 10px; }
+.canvas-panel { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 14px; }
+.canvas-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; font-size: 12px; }
+.canvas-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.canvas-controls button { padding: 6px 9px; }
+#canvasZoom { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+#canvasViewport { position: relative; height: clamp(310px, 52vh, 570px); overflow: clip; touch-action: none; cursor: grab; background: #f5f6f0 radial-gradient(#c8d2c4 1px, transparent 1px) 0 0 / 18px 18px; }
+#canvasViewport:focus-visible { outline: 2px solid #719965; outline-offset: -2px; }
+#artifactGrid { position: absolute; inset: 0 auto auto 0; transform-origin: top left; }
+#artifactGrid .artifact { position: absolute; width: 320px; margin: 0; background: #fff; box-shadow: 0 4px 16px #283b1620; cursor: default; }
+#artifactGrid .selected-artifact { box-shadow: 0 0 0 2px #83ad76; }
+#artifactGrid [data-card-handle] { padding-bottom: 8px; cursor: grab; user-select: none; }
+#canvasViewport.canvas-dragging, #canvasViewport.canvas-dragging [data-card-handle] { cursor: grabbing; }
+#imageKeySettings { margin: 12px 0; }
+#imageKeySettings summary { cursor: pointer; }
+#imageKeySettings label { display: block; margin: 10px 0 6px; }
+#imageKeySettings p { margin-top: 8px; }
 .image-button { display: block; width: 100%; padding: 0; border: 0; background: #f4f5ef; cursor: zoom-in; }
 .image-button img { display: block; width: 100%; }
 .artifact .image-button img { aspect-ratio: 3 / 2; object-fit: contain; }

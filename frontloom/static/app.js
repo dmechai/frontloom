@@ -4,6 +4,10 @@ let project, config, folderStack = [], activeBrief;
 let promptVersion = 0;
 let referenceId;
 let generating = false;
+const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
+$('canvasZoomIn').onclick = designCanvas.zoomIn;
+$('canvasZoomOut').onclick = designCanvas.zoomOut;
+$('canvasFit').onclick = designCanvas.fit;
 function notice(area, text) {
   area.textContent = text;
   area.classList.remove('hidden');
@@ -55,15 +59,18 @@ async function run(control, action, errorArea = $('feedback')) {
   }
 }
 function renderAvailability() {
-  $('modelStatus').textContent = config?.ai_configured ? tr('模型已配置', 'Model configured') : tr('待配置模型 API Key', 'Model API key required');
+  $('modelStatus').textContent = config?.ai_configured ? tr('模型已配置', 'Model configured')
+    : browserImageKey() ? tr('已填写生图 API Key', 'Image API key entered') : tr('待配置模型 API Key', 'Model API key required');
   $('modelHelp').textContent = config?.isolated_workspace
-    ? tr('此工作区挂载了示例项目。可以手写功能文档、整理提示词、导入设计稿并导出 ZIP。站内 AI 需要服务端模型 API Key。', 'This workspace includes a sample repository. Write briefs, copy prompts, import designs, and export a ZIP. Built-in AI requires a server-side model API key.')
-    : config?.ai_configured ? tr('02 使用文本模型。03 可使用图片模型，也可到无限画布手动生图。', 'Step 02 uses a text model. Step 03 can use the image model or Infinite Canvas.')
-    : tr('在自部署服务的 .env 填写 MODEL_API_KEY、MODEL_BASE_URL、MODEL_NAME 和 IMAGE_MODEL，再重启。仍可手写功能文档、复制提示词到无限画布并导入图片。', 'Set MODEL_API_KEY, MODEL_BASE_URL, MODEL_NAME, and IMAGE_MODEL in the server .env and restart. Manual briefs, prompt copy, and image import still work.');
+    ? tr('公网示例支持使用你自己的 OpenAI API Key 在画布上生图和细修。功能文档仍可手写。', 'The public sample supports generation and revisions on the canvas with your own OpenAI API key. Write briefs manually.')
+    : config?.ai_configured ? tr('02 使用文本模型，03 使用图片模型。', 'Step 02 uses a text model and step 03 uses an image model.')
+    : tr('在自部署服务的 .env 设置 MODEL_API_KEY、MODEL_BASE_URL、MODEL_NAME 和 IMAGE_MODEL，再重启。也可手写文档并在画布上导入图片。', 'Set MODEL_API_KEY, MODEL_BASE_URL, MODEL_NAME, and IMAGE_MODEL in the server .env and restart. You can also write briefs and import images into the canvas.');
+  $('imageKeySettings').classList.toggle('hidden', !config?.allow_browser_image_key);
+  const canGenerate = config?.ai_configured || browserImageKey();
   $('analyzeBtn').disabled = !project || !config?.ai_configured;
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
   $('generateBtn').textContent = generating ? tr('正在出图…', 'Generating…') : referenceId ? tr('按要求重新出图', 'Generate revised image') : tr('调用 API 生图', 'Generate image via API');
-  $('generateBtn').disabled = !project || !config?.ai_configured || generating || missingNotes;
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes;
   $('previewBtn').disabled = !project || missingNotes;
   $('importDesign').disabled = !project || missingNotes;
   $('directionBtn').disabled = !project || !config?.ai_configured || $('designTarget').value !== 'direction';
@@ -323,15 +330,14 @@ async function confirmDesign(artifact) {
   notice($('designFeedback'), tr('已确认。04 里可以直接查看实现参考。', 'Confirmed. View the implementation reference in step 04.'));
 }
 function renderArtifacts() {
-  const area = $('artifactGrid');
+  const cards = [];
   const versions = project.artifacts.filter(item => item.page_id === $('designTarget').value);
   const reference = findArtifact(referenceId);
-  area.replaceChildren();
+  $('canvasPanel').classList.toggle('hidden', !versions.length);
   $('designHint').textContent = versions.length
     ? tr('点击图片放大，勾选一张作为细修底稿。', 'Click an image to enlarge it. Select one as the reference for edits.')
     : tr('还没有设计稿。生成或导入一张图片后即可预览。', 'Generate or import a design to preview it here.');
   $('revisionBase').classList.toggle('hidden', !reference);
-  $('externalEditHelp').classList.toggle('hidden', !reference || config?.ai_configured);
   if (reference) $('revisionBase').replaceChildren(
     node('span', tr(`以第 ${versions.indexOf(reference) + 1} 版为底稿。`, `Editing version ${versions.indexOf(reference) + 1}.`)),
     button(tr('取消选择', 'Clear selection'), () => chooseReference(undefined)),
@@ -341,9 +347,11 @@ function renderArtifacts() {
     const title = tr(`第 ${index + 1} 版`, `Version ${index + 1}`);
     const current = isCurrentApproval(artifact);
     const card = node('article', '', 'artifact');
+    card.dataset.canvasId = artifact.id;
     card.classList.toggle('selected-artifact', artifact === reference);
     const meta = node('div', '', 'artifact-meta');
     const status = node('div', '', 'version-status');
+    status.dataset.cardHandle = '';
     status.append(node('strong', title));
     if (artifact.base_artifact_id) {
       const baseIndex = versions.findIndex(item => item.id === artifact.base_artifact_id);
@@ -368,9 +376,10 @@ function renderArtifacts() {
       if (artifact.page_id !== 'direction') approve.disabled = !designPage(artifact)?.document?.trim();
       meta.append(approve);
     }
-    card.append(imageButton(artifact, title), status, meta);
-    area.append(card);
+    card.append(status, imageButton(artifact, title), meta);
+    cards.push(card);
   }
+  designCanvas.render(`${project.id}:${$('designTarget').value}`, cards);
 }
 function renderHandoff() {
   const area = $('handoffGrid');
@@ -422,6 +431,10 @@ $('copyPrompt').onclick = () => run($('copyPrompt'), async () => {
   $('feedback').textContent = tr('提示词已复制。', 'Prompt copied.');
   $('feedback').classList.remove('hidden');
 });
+function browserImageKey() {
+  return config?.allow_browser_image_key ? $('imageKey').value.trim() : '';
+}
+$('imageKey').oninput = renderAvailability;
 $('generateBtn').onclick = () => run($('generateBtn'), async () => {
   const payload = designPayload();
   const message = payload.base_artifact_id
@@ -431,7 +444,10 @@ $('generateBtn').onclick = () => run($('generateBtn'), async () => {
   generating = true;
   renderAvailability();
   try {
-    const artifact = await api('/designs/generate', json('POST', payload));
+    const request = json('POST', payload);
+    const key = browserImageKey();
+    if (key) request.headers['X-Frontloom-Image-Key'] = key;
+    const artifact = await api('/designs/generate', request);
     addDesignVersion(payload, artifact);
   } finally {
     generating = false;

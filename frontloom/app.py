@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     model_name: str = "gpt-4o-mini"
     image_model: str = "gpt-image-1"
     isolate_browser_workspaces: bool = False
+    allow_browser_image_key: bool = False
 
     @property
     def roots(self) -> list[Path]:
@@ -205,6 +206,7 @@ def home() -> FileResponse:
 def config() -> dict[str, Any]:
     return {
         "ai_configured": bool(settings.model_api_key),
+        "allow_browser_image_key": settings.allow_browser_image_key,
         "isolated_workspace": settings.isolate_browser_workspaces,
         "roots": [str(p) for p in settings.roots],
     }
@@ -402,13 +404,17 @@ def preview_design_prompt(payload: GenerateInput) -> dict[str, str]:
 
 
 @app.post("/api/designs/generate")
-async def generate_design(payload: GenerateInput) -> dict[str, Any]:
+async def generate_design(payload: GenerateInput, x_frontloom_image_key: str | None = Header(default=None)) -> dict[str, Any]:
     prompt, metadata, reference = design_request(payload)
-    if not settings.model_api_key:
-        raise HTTPException(503, "Configure MODEL_API_KEY to enable image generation.")
-    base = settings.model_base_url.rstrip("/")
-    headers = {"Authorization": f"Bearer {settings.model_api_key}"}
-    parameters = {"model": settings.image_model, "prompt": prompt, "size": "1536x1024"}
+    browser_key = x_frontloom_image_key if settings.allow_browser_image_key else None
+    if browser_key and not re.fullmatch(r"[!-~]{1,500}", browser_key):
+        raise HTTPException(400, "Invalid OpenAI API key format.")
+    api_key = browser_key or settings.model_api_key
+    if not api_key:
+        raise HTTPException(503, "Configure an image API key to enable generation.")
+    base = "https://api.openai.com/v1" if browser_key else settings.model_base_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {api_key}"}
+    parameters = {"model": "gpt-image-1" if browser_key else settings.image_model, "prompt": prompt, "size": "1536x1024"}
     async with httpx.AsyncClient(timeout=300) as client:
         if reference:
             with reference.open("rb") as image:
@@ -419,13 +425,13 @@ async def generate_design(payload: GenerateInput) -> dict[str, Any]:
         operation = "Image edits" if reference else "Image generation"
         raise HTTPException(502, f"{operation} provider returned {response.status_code}. Check model and endpoint support.")
     image_data = response.json()["data"][0]
-    if "url" in image_data:
+    if "b64_json" in image_data:
+        content = base64.b64decode(image_data["b64_json"])
+    elif "url" in image_data and not browser_key:
         async with httpx.AsyncClient(timeout=90) as client:
             image_response = await client.get(image_data["url"])
         image_response.raise_for_status()
         content = image_response.content
-    elif "b64_json" in image_data:
-        content = base64.b64decode(image_data["b64_json"])
     else:
         raise HTTPException(502, "Image provider returned no image data")
     return save_artifact(payload.project_id, payload.page_id, content, prompt, "model", metadata)
