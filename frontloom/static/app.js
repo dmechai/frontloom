@@ -1,21 +1,305 @@
-const $=s=>document.querySelector(s);let current=null,project=null,lang=localStorage.getItem('frontloom-lang')||'zh';
-const staticEn={eyebrow:'CODE-INFORMED DESIGN WORKSPACE',beta:'DESIGN WORKSPACE',welcomeEyebrow:'YOUR DESIGN WORKSPACE',welcomeTitle:'Turn your code into',welcomeAccent:'a visible design system.',welcomeText:'Understand the product, set the visual direction, and choose which pages to design. No more guessing the frontend.',connectTitle:'Connect a code project',readonly:'Read-only access · stays on this server',connectButton:'Connect project',connectHint:'Enter a project path under an allowed directory. Only selected source excerpts are sent to your configured model provider.',export:'Export briefs and designs as ZIP',analyzeTitle:'Map product and pages',analyzeButton:'Analyze repository',analyzeHelp:'AI inventories routes and components, then groups them into representative page types. You decide what deserves design time.',notesPlaceholder:'Add context: target users, key flows, what to ignore…',addPage:'＋ Add a page manually',directionTitle:'Establish a shared visual direction',onDemand:'Generate on demand · control cost',directionHelp:'Create a reusable direction board for palette, typography, shapes, materials and component language—not another page screenshot.',draftDirection:'Draft a visual direction prompt',generateDirection:'Generate direction board',designTitle:'Generate, compare, approve',selectedOnly:'Generate only selected pages',selectHint:'Select pages above, then prepare their functional briefs and visual designs.',projectMap:'Project map',mapHint:'Page types and design versions will appear here.',privacyTitle:'Your code stays yours.',privacyText:'Front Loom reads only directories you authorize; it does not upload the whole repository. Source excerpts sent to a model depend on your provider configuration.',tagline:'DESIGNED FOR CLARITY<br>BUILT AROUND YOUR CODE',footer:'FRONT LOOM · OPEN-SOURCE DESIGN WORKSPACE',api:'API docs',modalTitle:'Add a page',pageNameLabel:'Page name',pagePathLabel:'Route or file path',pagePurposeLabel:'Purpose',cancel:'Cancel',add:'Add'};
-const words={zh:{checking:'正在检查模型配置',configured:'模型服务已配置',notConfigured:'请在服务器配置模型 API Key',connectError:'连接失败',noPurpose:'尚未填写用途说明',brief:'生成页面功能文档',refreshBrief:'重新生成文档',briefReady:'文档已就绪 · 点击查看',briefOpen:'功能文档已生成',promptHint:'补充视觉描述：布局、氛围、参考方向、约束……',generate:'生成一张设计稿',generating:'正在生成…',approved:'✓ 已确认',variation:'设计版本',approve:'确认此稿',emptySelect:'先在上方勾选页面，再为它准备功能文档和设计稿。',noPages:'请先分析代码，发现可设计的页面类型。',pageType:'页面类型',versions:'张设计稿',approvedTag:'已确认',analyzing:'正在分析…',analyzeButton:'分析代码库',directionDrafting:'正在整理提示词…',draftDirection:'生成视觉方向提示词',addPage:'+ 手动添加页面',summaryFallback:'代码库分析完成。',manualPriority:'手动添加',saved:'已保存',requestFailed:'请求失败',directionGenerate:'生成视觉方向板',exportDisabled:'请先连接项目',analysisFailed:'分析失败',modelUnavailable:'模型服务尚未配置，请先设置服务器端 API Key。',filePlaceholder:'/workspace/your-project'},en:{checking:'Checking model configuration',configured:'Model provider configured',notConfigured:'Configure a model API key on the server',connectError:'Could not connect',noPurpose:'No purpose description yet',brief:'Create functional brief',refreshBrief:'Regenerate brief',briefReady:'Brief ready · click to view',briefOpen:'Functional brief generated',promptHint:'Art direction: layout, mood, references, constraints…',generate:'Generate a design',generating:'Generating…',approved:'✓ Approved',variation:'Design variation',approve:'Approve design',emptySelect:'Select a page above to prepare its functional brief and design.',noPages:'Analyze the repository to discover page types.',pageType:'page types',versions:'visuals',approvedTag:'approved',analyzing:'Analyzing…',analyzeButton:'Analyze repository',directionDrafting:'Drafting prompt…',draftDirection:'Draft visual direction prompt',addPage:'+ Add a page manually',summaryFallback:'Repository analysis complete.',manualPriority:'Manual',saved:'Saved',requestFailed:'Request failed',directionGenerate:'Generate direction board',exportDisabled:'Connect a project first',analysisFailed:'Analysis failed',modelUnavailable:'Model provider is not configured. Set the server-side API key.',filePlaceholder:'/workspace/your-project'}};
-const t=k=>words[lang][k]||k;async function api(url,options={}){const r=await fetch(url,{headers:{'Content-Type':'application/json',...options.headers},...options});if(!r.ok){const d=await r.json().catch(()=>({detail:r.statusText}));throw Error(d.detail||t('requestFailed'))}const type=r.headers.get('content-type')||'';return type.includes('json')?r.json():r}
-function esc(x=''){return String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}function showError(node,error){let el=node.querySelector('.error');if(!el){el=document.createElement('div');el.className='error';node.append(el)}el.textContent=error.message||String(error)}
-function translate(){document.documentElement.lang=lang==='zh'?'zh-CN':'en';document.querySelectorAll('[data-i18n]').forEach(el=>{const key=el.dataset.i18n;el.innerHTML=lang==='en'?(staticEn[key]||el.textContent):(el.dataset.zh||el.textContent)});document.querySelectorAll('[data-i18n-placeholder]').forEach(el=>{const key=el.dataset.i18nPlaceholder;el.placeholder=lang==='en'?(staticEn[key]||el.placeholder):el.dataset.zh||el.placeholder});$('#languageBtn').textContent=lang==='zh'?'EN':'中文';if(project){drawPages();drawDesign();drawMap();drawDirectionArtifacts()}}
-async function refreshProjects(){const items=await api('/api/projects');$('#projects').innerHTML=items.map(p=>`<button class="project-chip" data-id="${esc(p.id)}">${esc(p.name)} · ${p.pages} ${lang==='zh'?'个页面':'pages'}</button>`).join('');document.querySelectorAll('.project-chip').forEach(b=>b.onclick=()=>openProject(b.dataset.id))}
-async function openProject(id){project=await api('/api/projects/'+encodeURIComponent(id));$('#workspace').classList.remove('hidden');$('#exportBtn').disabled=false;$('#projects').innerHTML=`<span class="project-chip">${esc(project.name)} · ${esc(project.path)}</span>`;$('#directionImageBtn').disabled=!project.analysis;drawPages();drawDesign();drawMap();drawDirectionArtifacts()}
-function drawPages(){if(!project)return;$('#pages').innerHTML=(project.pages||[]).map(p=>`<div class="page-card"><input type="checkbox" aria-label="Select ${esc(p.title)}" data-select="${esc(p.id)}" ${p.selected?'checked':''}><div><strong>${esc(p.title)}</strong><small>${esc(p.purpose||p.description||t('noPurpose'))}</small><small>${esc((p.features||[]).join(' · '))}</small><small class="page-evidence">${esc((p.evidence||[]).join(' · '))}</small></div><span class="page-meta">${esc(p.priority||'')}</span></div>`).join('')||`<div class="empty-state">${t('noPages')}</div>`;document.querySelectorAll('[data-select]').forEach(c=>c.onchange=async()=>{try{await api(`/api/pages/${encodeURIComponent(project.id)}/${encodeURIComponent(c.dataset.select)}`,{method:'PATCH',body:JSON.stringify({selected:c.checked})});project=await api('/api/projects/'+encodeURIComponent(project.id));drawPages();drawDesign();drawMap()}catch(e){showError($('#workspace'),e)}})}
-function drawDesign(){const selected=(project?.pages||[]).filter(p=>p.selected),area=$('#designWorkspace');if(!selected.length){area.innerHTML=`<div class="empty-state">${t('emptySelect')}</div>`;return}area.innerHTML=`<div class="design-page-select">${selected.map(p=>`<button data-page="${esc(p.id)}" class="${current===p.id?'selected':''}">${esc(p.title)}<small>${esc(p.path||'')}</small></button>`).join('')}</div><div class="design-editor" id="designEditor"></div>`;document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{current=b.dataset.page;drawDesign()});if(!current||!selected.some(p=>p.id===current))current=selected[0].id;const page=selected.find(p=>p.id===current),editor=$('#designEditor');editor.innerHTML=`<div class="panel-title"><strong>${esc(page.title)}</strong><button class="quiet" id="briefBtn">${page.document?t('refreshBrief'):t('brief')}</button></div><textarea id="promptInput" placeholder="${t('promptHint')}"></textarea><div class="button-row"><button class="outline" id="regenBriefBtn">${lang==='zh'?'✎ 编辑文档内容':'✎ Edit brief'}</button><button class="primary" id="generateBtn">${t('generate')} ↗</button></div><div id="artifacts"></div>`;$('#briefBtn').onclick=async()=>{try{const out=await api(`/api/pages/${encodeURIComponent(project.id)}/${encodeURIComponent(page.id)}/document`,{method:'POST'});page.document=out.document;drawDesign();showBrief(page)}catch(e){showError(editor,e)}};$('#regenBriefBtn').onclick=()=>showBrief(page,true);$('#generateBtn').onclick=async()=>{const btn=$('#generateBtn');btn.disabled=true;btn.textContent=t('generating');try{const art=await api('/api/designs/generate',{method:'POST',body:JSON.stringify({project_id:project.id,page_id:page.id,prompt:$('#promptInput').value})});project.artifacts.push(art);drawArtifacts(page);drawMap()}catch(e){showError(editor,e)}finally{btn.disabled=false;btn.textContent=t('generate')}};drawArtifacts(page)}
-function showBrief(page,edit=false){const editor=$('#designEditor');let box=$('#briefView');if(!box){box=document.createElement('div');box.id='briefView';editor.append(box)}box.innerHTML=edit?`<textarea id="briefEdit" class="brief-edit">${esc(page.document||'')}</textarea><button class="quiet" id="saveBrief">${lang==='zh'?'保存文档':'Save brief'}</button>`:`<pre class="prompt">${esc(page.document||'')}</pre>`;if(edit)$('#saveBrief').onclick=async()=>{page.document=$('#briefEdit').value;await api(`/api/pages/${encodeURIComponent(project.id)}/${encodeURIComponent(page.id)}`,{method:'PATCH',body:JSON.stringify({document:page.document})});showBrief(page);$('#briefBtn').textContent=t('briefReady')}}
-function drawArtifacts(page){const el=$('#artifacts');if(!el)return;const list=(project.artifacts||[]).filter(a=>a.page_id===page.id);el.innerHTML=list.map(a=>`<article class="artifact"><a href="/api/artifacts/${encodeURIComponent(project.id)}/${encodeURIComponent(a.filename)}" target="_blank"><img src="/api/artifacts/${encodeURIComponent(project.id)}/${encodeURIComponent(a.filename)}" alt="${esc(page.title)} ${t('variation')}"></a><div class="artifact-meta"><span>${a.approved?t('approved'):t('variation')}</span>${a.approved?'':`<button class="approve" data-approve="${esc(a.id)}">${t('approve')}</button>`}</div></article>`).join('');el.querySelectorAll('[data-approve]').forEach(b=>b.onclick=async()=>{try{await api(`/api/artifacts/${encodeURIComponent(project.id)}/${encodeURIComponent(b.dataset.approve)}/approve`,{method:'POST'});const a=project.artifacts.find(x=>x.id===b.dataset.approve);a.approved=true;drawArtifacts(page);drawMap()}catch(e){showError(el,e)}})}
-function drawDirectionArtifacts(){const el=$('#directionArtifacts');if(!project||!el)return;const list=(project.artifacts||[]).filter(a=>a.page_id==='direction');el.innerHTML=list.map(a=>`<article class="artifact"><a href="/api/artifacts/${encodeURIComponent(project.id)}/${encodeURIComponent(a.filename)}" target="_blank"><img src="/api/artifacts/${encodeURIComponent(project.id)}/${encodeURIComponent(a.filename)}" alt="${t('directionTitle')}"></a><div class="artifact-meta"><span>${a.approved?t('approved'):t('variation')}</span>${a.approved?'':`<button class="approve" data-approve="${esc(a.id)}">${t('approve')}</button>`}</div></article>`).join('');document.querySelectorAll('[data-approve]').forEach(b=>b.onclick=async()=>{try{await api(`/api/artifacts/${encodeURIComponent(project.id)}/${encodeURIComponent(b.dataset.approve)}/approve`,{method:'POST'});const a=project.artifacts.find(x=>x.id===b.dataset.approve);a.approved=true;drawDirectionArtifacts();if(current)drawDesign();drawMap()}catch(e){showError($('.direction'),e)}})}
-function drawMap(){if(!project)return;$('#sideMap').innerHTML=(project.pages||[]).map(p=>`<div class="map-item">${esc(p.title)}<span>${(project.artifacts||[]).filter(a=>a.page_id===p.id).length} ${t('versions')}${(project.artifacts||[]).some(a=>a.page_id===p.id&&a.approved)?' · '+t('approvedTag'):''}</span></div>`).join('')||t('noPages')}
-$('#languageBtn').onclick=()=>{lang=lang==='zh'?'en':'zh';localStorage.setItem('frontloom-lang',lang);translate()};$('#exportBtn').onclick=()=>{if(project)window.location.href=`/api/export/${encodeURIComponent(project.id)}`};
-$('#connectBtn').onclick=async()=>{try{const p=await api('/api/projects',{method:'POST',body:JSON.stringify({path:$('#projectPath').value})});await refreshProjects();openProject(p.id)}catch(e){showError($('.project-panel'),e)}};
-$('#analyzeBtn').onclick=async()=>{if(!project)return;const b=$('#analyzeBtn');b.disabled=true;b.textContent=t('analyzing');try{const data=await api('/api/analyze',{method:'POST',body:JSON.stringify({project_id:project.id,instructions:$('#analysisNotes').value})});$('#analysisSummary').textContent=data.summary||t('summaryFallback');$('#analysisSummary').classList.remove('hidden');project=await api('/api/projects/'+encodeURIComponent(project.id));$('#directionImageBtn').disabled=false;drawPages();drawDesign();drawMap()}catch(e){showError($('#workspace'),e)}finally{b.disabled=false;b.textContent=t('analyzeButton')}};
-$('#directionBtn').onclick=async()=>{const b=$('#directionBtn');b.disabled=true;b.textContent=t('directionDrafting');try{const out=await api('/api/design-directions/'+encodeURIComponent(project.id),{method:'POST'});$('#directionPrompt').textContent=out.prompt;$('#directionPrompt').classList.remove('hidden');$('#directionImageBtn').disabled=false}catch(e){showError($('.direction'),e)}finally{b.disabled=false;b.innerHTML=`✳ <span data-i18n="draftDirection">${t('draftDirection')}</span>`}};
-$('#directionImageBtn').onclick=async()=>{const b=$('#directionImageBtn');b.disabled=true;b.textContent=t('generating');try{const art=await api('/api/designs/generate',{method:'POST',body:JSON.stringify({project_id:project.id,page_id:'direction',prompt:$('#directionPrompt').textContent||''})});project.artifacts.push(art);drawDirectionArtifacts();drawMap()}catch(e){showError($('.direction'),e)}finally{b.disabled=false;b.innerHTML=`<span>${t('directionGenerate')}</span> ↗`}};
-$('#addPageBtn').onclick=()=>$('#modal').showModal();$('#savePage').onclick=async e=>{e.preventDefault();try{await api('/api/pages',{method:'POST',body:JSON.stringify({project_id:project.id,title:$('#newTitle').value,path:$('#newPath').value,description:$('#newPurpose').value})});project=await api('/api/projects/'+encodeURIComponent(project.id));$('#modal').close();drawPages();drawDesign();drawMap()}catch(err){showError($('#modal form'),err)}};
-(async()=>{translate();try{const c=await api('/api/config');$('#aiStatus').textContent=c.ai_configured?t('configured'):t('notConfigured');await refreshProjects()}catch(e){$('#aiStatus').textContent=t('connectError')}})();
+const $ = id => document.getElementById(id);
+let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
+let project, config, folderStack = [], activeBrief;
+let promptVersion = 0;
+const tr = (zh, en) => language === 'zh' ? zh : en;
+const enc = encodeURIComponent;
+const json = (method, data) => ({method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+
+async function api(path, options) {
+  const response = await fetch(`/api${path}`, options);
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const errors = {
+      403: tr('此入口无法访问服务器工作区。', 'This entry point cannot access the server workspace.'),
+      413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
+      422: tr('无法完成操作。请检查代码文件、功能文档或图片格式。', 'Check source files, the brief, or the image format.'),
+      503: tr('请先配置模型 API Key。', 'Configure a model API key first.'),
+    };
+    throw new Error(errors[response.status] || (typeof result.detail === 'string' ? result.detail : response.statusText));
+  }
+  return result;
+}
+
+function node(tag, text, className) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
+function button(text, action, className = 'quiet') {
+  const el = node('button', text, className);
+  el.type = 'button';
+  el.onclick = () => run(el, action);
+  return el;
+}
+async function run(control, action, errorArea = $('feedback')) {
+  if (control) control.disabled = true;
+  errorArea.textContent = '';
+  errorArea.classList.add('hidden');
+  try {
+    await action();
+  } catch (error) {
+    errorArea.textContent = error.message;
+    errorArea.classList.remove('hidden');
+  } finally {
+    if (control) control.disabled = false;
+    renderAvailability();
+  }
+}
+function renderAvailability() {
+  const label = config?.workspace_available === false
+    ? tr('公开入口 · 工作区仅在服务器本地开放', 'Public entry · workspace available locally')
+    : config?.ai_configured ? tr('模型已配置', 'Model configured') : tr('待配置模型 API Key', 'Model API key required');
+  $('modelStatus').textContent = label;
+  $('modelHelp').textContent = config?.workspace_available === false
+    ? tr('公网入口用于查看界面。通过本地端口或 SSH 转发使用项目；AI 功能需要在服务器配置 API Key。', 'This public entry displays the interface. Use the local port or SSH forwarding for projects and configure a server-side API key for AI features.')
+    : config?.ai_configured ? tr('02 使用文本模型。03 可使用图片模型，也可到无限画布手动生图。', 'Step 02 uses a text model. Step 03 can use the image model or Infinite Canvas.')
+    : tr('在自部署服务的 .env 填写 MODEL_API_KEY、MODEL_BASE_URL、MODEL_NAME 和 IMAGE_MODEL，再重启。仍可手写功能文档、复制提示词到无限画布并导入图片。', 'Set MODEL_API_KEY, MODEL_BASE_URL, MODEL_NAME, and IMAGE_MODEL in the server .env and restart. Manual briefs, prompt copy, and image import still work.');
+  $('analyzeBtn').disabled = !project || !config?.ai_configured;
+  $('generateBtn').disabled = !project || !config?.ai_configured;
+  $('directionBtn').disabled = !project || !config?.ai_configured || $('designTarget').value !== 'direction';
+  $('addPageBtn').disabled = !project;
+  $('exportBtn').disabled = !project;
+}
+function translate() {
+  document.documentElement.lang = tr('zh-CN', 'en');
+  document.title = tr('Front Loom — 前端设计工作台', 'Front Loom — Frontend design workspace');
+  for (const el of document.querySelectorAll('[data-en]')) {
+    el.dataset.zh ??= el.textContent;
+    el.textContent = tr(el.dataset.zh, el.dataset.en);
+  }
+  for (const el of document.querySelectorAll('[data-placeholder-en]')) {
+    el.dataset.placeholderZh ??= el.placeholder;
+    el.placeholder = tr(el.dataset.placeholderZh, el.dataset.placeholderEn);
+  }
+  $('languageBtn').textContent = tr('EN', '中文');
+  renderAvailability();
+}
+
+async function listProjects() {
+  const area = $('projects');
+  if (config?.workspace_available === false) {
+    area.replaceChildren(node('p', tr('使用服务器本地工作区来选择代码目录。', 'Open the local workspace to choose a code directory.'), 'muted small'));
+    return;
+  }
+  const saved = await api('/projects');
+  const choose = button(tr('选择目录…', 'Choose directory…'), () => {
+    folderStack = [];
+    $('folderDialog').showModal();
+    return run(null, showFolders, $('folderError'));
+  }, 'primary');
+  area.replaceChildren(choose);
+  for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
+}
+async function showFolders(path = folderStack.at(-1)) {
+  const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
+  $('folderLocation').textContent = path || tr('已授权的挂载目录', 'Allowed mounts');
+  $('folderItems').replaceChildren(...items.map(item => button(item.name + ' ›', () => run(null, async () => {
+    await showFolders(item.path);
+    folderStack.push(item.path);
+  }, $('folderError')))));
+  if (!items.length) $('folderItems').append(node('p', path ? tr('此目录没有可选的子目录。', 'No subdirectories.') : tr('还没有可用挂载，请先配置服务器目录。', 'Configure a server mount first.')));
+  $('connectFolder').disabled = !path;
+  $('folderBack').disabled = !path;
+}
+$('folderBack').onclick = () => run(null, async () => {
+  const parent = folderStack.slice(0, -1);
+  folderStack = parent;
+  await showFolders();
+}, $('folderError'));
+$('connectFolder').onclick = () => run($('connectFolder'), async () => {
+  const data = await api('/projects', json('POST', {path: folderStack.at(-1)}));
+  $('folderDialog').close();
+  openProject(data);
+  await listProjects();
+}, $('folderError'));
+
+async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
+function openProject(data) {
+  if (project?.id !== data.id) {
+    activeBrief = undefined;
+    $('designTarget').value = '';
+    $('designNotes').value = '';
+    clearPrompt();
+  }
+  project = data;
+  renderWorkspace();
+}
+function renderWorkspace() {
+  if (!project) return;
+  $('sourceStatus').classList.remove('hidden');
+  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 已实际读取 ${project.source.sample}`, `Connected to ${project.name} · Read ${project.source.sample}`);
+  $('analysisSummary').textContent = project.analysis?.summary || '';
+  $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
+  $('designTools').classList.remove('hidden');
+  renderPages();
+  renderDesignTargets();
+  renderAvailability();
+}
+function renderPages() {
+  const area = $('pageList');
+  area.replaceChildren();
+  for (const page of project.pages) {
+    const card = node('section', '', 'page-card');
+    const choice = node('input', '');
+    choice.type = 'checkbox';
+    choice.checked = page.selected;
+    choice.setAttribute('aria-label', tr(`选择 ${page.title}`, `Select ${page.title}`));
+    const info = node('div', '');
+    info.append(node('strong', page.title), node('small', page.path || ''), node('small', page.purpose || ''));
+    if (Array.isArray(page.evidence)) info.append(node('small', page.evidence.join(' · ')));
+    const edit = button(tr('编辑功能文档', 'Edit brief'), () => {
+      activeBrief = activeBrief === page.id ? undefined : page.id;
+      renderPages();
+    });
+    edit.disabled = !page.selected;
+    choice.onchange = () => run(choice, async () => {
+      try { await savePage(page, {selected: choice.checked}); }
+      finally { choice.checked = page.selected; }
+      activeBrief = page.selected ? page.id : undefined;
+      renderWorkspace();
+    });
+    card.append(choice, info, edit);
+    if (page.selected && activeBrief === page.id) card.append(briefEditor(page));
+    area.append(card);
+  }
+}
+function briefEditor(page) {
+  const editor = node('div', '', 'brief-editor');
+  const text = node('textarea', page.document || '');
+  text.rows = 8;
+  text.setAttribute('aria-label', tr('Markdown 功能文档', 'Markdown functional brief'));
+  const actions = node('div', '', 'button-row actions-left');
+  const draft = button(tr('AI 写功能文档', 'Draft brief with AI'), async () => {
+    if (text.value.trim() && !confirm(tr('用 AI 生成的文档替换当前内容？', 'Replace the current brief with an AI draft?'))) return;
+    const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}));
+    page.document = result.document;
+    text.value = result.document;
+    renderDesignTargets();
+  });
+  draft.disabled = !config?.ai_configured;
+  actions.append(draft, button(tr('保存 Markdown', 'Save Markdown'), async () => {
+    await savePage(page, {document: text.value});
+    renderDesignTargets();
+    $('feedback').textContent = tr('功能文档已保存。', 'Brief saved.');
+    $('feedback').classList.remove('hidden');
+  }));
+  editor.append(text, actions);
+  return editor;
+}
+async function savePage(page, changes) {
+  Object.assign(page, await api(`/pages/${enc(project.id)}/${enc(page.id)}`, json('PATCH', changes)));
+}
+$('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
+  if (!confirm(tr('将代码目录中筛选出的文件路径和片段发送给已配置的文本模型？', 'Send selected source paths and excerpts to the configured text provider?'))) return;
+  const id = project.id;
+  await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}));
+  if (project.id === id) await loadProject(id);
+});
+$('addPageBtn').onclick = () => $('pageDialog').showModal();
+$('addPageForm').onsubmit = event => {
+  event.preventDefault();
+  run(event.submitter, async () => {
+    const page = await api('/pages', json('POST', {project_id: project.id, title: $('pageTitle').value.trim(), path: $('pagePath').value, description: $('pagePurpose').value}));
+    project.pages.push(page);
+    activeBrief = page.id;
+    $('pageDialog').close();
+    $('addPageForm').reset();
+    renderWorkspace();
+  }, $('pageError'));
+};
+
+function renderDesignTargets() {
+  const picker = $('designTarget');
+  const previous = picker.value;
+  picker.replaceChildren(new Option(tr('项目视觉方向板', 'Project direction board'), 'direction'));
+  for (const page of project.pages.filter(item => item.selected && item.document?.trim())) picker.add(new Option(page.title, page.id));
+  if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
+  clearPrompt();
+  renderArtifacts();
+}
+function clearPrompt() {
+  promptVersion++;
+  $('promptTools').classList.add('hidden');
+  $('promptText').textContent = '';
+}
+function designPayload() {
+  return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value};
+}
+function renderArtifacts() {
+  const area = $('artifactGrid');
+  area.replaceChildren();
+  const target = $('designTarget').value;
+  for (const artifact of project.artifacts.filter(item => item.page_id === target).reverse()) {
+    const card = node('article', '', 'artifact');
+    const img = node('img', '');
+    img.alt = tr('设计稿预览', 'Design preview');
+    img.loading = 'lazy';
+    img.src = `/api/artifacts/${enc(project.id)}/${enc(artifact.filename)}`;
+    const link = node('a', '');
+    link.href = img.src;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.append(img);
+    const meta = node('div', '', 'artifact-meta');
+    meta.append(artifact.approved ? node('strong', tr('已确认', 'Approved')) : button(tr('确认此稿', 'Approve this design'), async () => {
+      await api(`/artifacts/${enc(project.id)}/${enc(artifact.id)}/approve`, {method: 'POST'});
+      for (const item of project.artifacts.filter(item => item.page_id === target)) item.approved = item.id === artifact.id;
+      clearPrompt();
+      renderArtifacts();
+    }, 'approve'));
+    meta.append(button(tr('查看该稿提示词', 'View prompt'), () => showPrompt(artifact.prompt)));
+    card.append(link, meta);
+    area.append(card);
+  }
+}
+function showPrompt(text) {
+  $('promptText').textContent = text;
+  $('promptTools').classList.remove('hidden');
+}
+$('designTarget').onchange = () => { clearPrompt(); renderAvailability(); renderArtifacts(); };
+$('designNotes').oninput = clearPrompt;
+$('directionBtn').onclick = () => run($('directionBtn'), async () => {
+  const id = project.id;
+  const result = await api(`/design-directions/${enc(id)}`, {method: 'POST'});
+  if (project.id === id && $('designTarget').value === 'direction') showPrompt(result.prompt);
+});
+$('previewBtn').onclick = () => run($('previewBtn'), async () => {
+  const version = ++promptVersion;
+  const result = await api('/designs/prompt', json('POST', designPayload()));
+  if (version === promptVersion) showPrompt(result.prompt);
+});
+$('copyPrompt').onclick = () => run($('copyPrompt'), async () => {
+  await navigator.clipboard.writeText($('promptText').textContent);
+  $('feedback').textContent = tr('提示词已复制。', 'Prompt copied.');
+  $('feedback').classList.remove('hidden');
+});
+$('generateBtn').onclick = () => run($('generateBtn'), async () => {
+  if (!confirm(tr('调用图片模型生成一张图？上游可能收费。', 'Generate one image? Your provider may charge for this request.'))) return;
+  const payload = designPayload();
+  const artifact = await api('/designs/generate', json('POST', payload));
+  if (project.id === payload.project_id) { project.artifacts.push(artifact); renderArtifacts(); }
+});
+$('importDesign').onchange = () => run($('importDesign'), async () => {
+  const file = $('importDesign').files[0];
+  if (!file) return;
+  $('importDesign').value = '';
+  const payload = designPayload();
+  const artifact = await api(`/designs/import/${enc(payload.project_id)}/${enc(payload.page_id)}?notes=${enc(payload.prompt.slice(0, 1000))}`, {method: 'POST', body: file});
+  if (project.id === payload.project_id) { project.artifacts.push(artifact); renderArtifacts(); }
+});
+$('exportBtn').onclick = () => { if (project) location.href = `/api/export/${enc(project.id)}`; };
+for (const close of document.querySelectorAll('[data-close]')) close.onclick = () => $(close.dataset.close).close();
+$('languageBtn').onclick = () => run(null, async () => {
+  language = tr('en', 'zh');
+  localStorage.setItem('frontloom-lang', language);
+  translate();
+  renderWorkspace();
+  await listProjects();
+});
+run(null, async () => {
+  translate();
+  config = await api('/config');
+  await listProjects();
+});

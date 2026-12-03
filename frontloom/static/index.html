@@ -2,20 +2,76 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css"></head>
 <body>
-<aside class="rail"><div class="brand-mark">FL</div><button class="rail-active" aria-label="工作区">⌂</button><button aria-label="项目">▦</button><button aria-label="设置">⚙</button><div class="rail-bottom">✳</div></aside>
+<aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
-<header><div><div class="eyebrow" data-i18n="eyebrow">CODE-INFORMED DESIGN WORKSPACE</div><h1>Front Loom <span class="beta" data-i18n="beta">设计工作台</span></h1></div><div class="header-tools"><button class="language" id="languageBtn" aria-label="切换语言">EN</button><div class="status"><i></i><span id="aiStatus" data-i18n="checking">正在检查模型配置</span></div></div></header>
-<div class="layout"><section class="main-column">
-<div class="welcome"><div><p class="eyebrow" data-i18n="welcomeEyebrow">你的设计工作台</p><h2><span data-i18n="welcomeTitle">让代码，织成</span><br><em data-i18n="welcomeAccent">看得见的设计。</em></h2><p class="muted" data-i18n="welcomeText">先读懂产品，再确定视觉方向。由你挑选页面、确认设计，前端不再靠猜。</p></div><div class="woven">✳</div></div>
-<section class="panel project-panel"><div class="panel-title"><div><span class="step">01</span><h3 data-i18n="connectTitle">连接代码项目</h3></div><span class="subtle" data-i18n="readonly">只读访问 · 代码留在当前服务器</span></div><div class="connect-row"><input id="projectPath" placeholder="/workspace/my-frontend" autocomplete="off" aria-label="项目目录路径"><button class="primary" id="connectBtn"><span data-i18n="connectButton">连接项目</span><span>↗</span></button></div><div class="hint" data-i18n="connectHint">填写允许目录下的项目路径。分析时仅会把筛选出的代码片段发给你配置的模型服务。</div><div id="projects" class="projects"></div><button class="quiet small-button" id="exportBtn" disabled>↓ <span data-i18n="export">导出功能文档与设计稿 ZIP</span></button></section>
-<div id="workspace" class="hidden">
-<section class="panel"><div class="panel-title"><div><span class="step">02</span><h3 data-i18n="analyzeTitle">梳理产品与页面</h3></div><button class="quiet" id="analyzeBtn"><span data-i18n="analyzeButton">分析代码库</span> ↗</button></div><p class="muted small" data-i18n="analyzeHelp">AI 会盘点路由和组件，并归纳成有代表性的页面类型。哪些页面值得设计，由你决定。</p><textarea id="analysisNotes" rows="2" data-i18n-placeholder="notesPlaceholder" placeholder="补充背景：目标用户、关键流程、希望忽略的内容……"></textarea><div id="analysisSummary" class="analysis-summary hidden"></div><div id="pages" class="page-list"></div><button class="quiet small-button" id="addPageBtn"><span data-i18n="addPage">＋ 手动添加页面</span></button></section>
-<section class="panel direction"><div class="panel-title"><div><span class="step">03</span><h3 data-i18n="directionTitle">建立统一视觉基准</h3></div><span class="subtle" data-i18n="onDemand">按需生成，控制成本</span></div><p class="muted small" data-i18n="directionHelp">先做一张可复用的视觉方向板：色彩、字体气质、形状、材质与组件语言，而不是再画一张页面截图。</p><div class="button-row"><button class="outline" id="directionBtn">✳ <span data-i18n="draftDirection">生成视觉方向提示词</span></button><button class="primary" id="directionImageBtn" disabled><span data-i18n="generateDirection">生成视觉方向板</span> ↗</button></div><pre id="directionPrompt" class="prompt hidden"></pre><div id="directionArtifacts" class="artifact-grid"></div></section>
-<section class="panel"><div class="panel-title"><div><span class="step">04</span><h3 data-i18n="designTitle">生成、比较、确认</h3></div><span class="subtle" data-i18n="selectedOnly">仅为你选择的页面生图</span></div><div id="designWorkspace" class="design-workspace"><div class="empty-state" data-i18n="selectHint">先在上方勾选页面，再为它准备功能文档和设计稿。</div></div></section>
-</div></section>
-<aside class="side-column"><section class="panel side-panel"><div class="panel-title"><h3 data-i18n="projectMap">项目地图</h3><span class="spark">✳</span></div><div id="sideMap" class="map-empty" data-i18n="mapHint">页面类型与设计稿版本会显示在这里。</div></section><section class="privacy"><span>◈</span><div><strong data-i18n="privacyTitle">你的代码，由你掌控。</strong><p data-i18n="privacyText">Front Loom 只读取你授权的目录，不会整库上传。发送给模型的代码片段取决于你的提供方配置。</p></div></section><div class="side-footer" data-i18n="tagline">为清晰而设计<br>围绕你的代码构建</div></aside></div>
-<footer><span data-i18n="footer">FRONT LOOM · 开源前端设计工作台</span><a href="/docs" target="_blank" data-i18n="api">API 文档</a></footer>
+<header>
+  <div><div class="eyebrow" data-en="FRONTEND DESIGN WORKSPACE">前端设计工作台</div><h1>Front Loom</h1></div>
+  <div class="header-tools"><div class="status" id="modelStatus" role="status"></div><button class="language" id="languageBtn" type="button">EN</button></div>
+</header>
+<div class="layout"><div class="main-column">
+  <section class="panel">
+    <div class="panel-title"><div><span class="step">01</span><h3 data-en="Connect source code">连接代码项目</h3></div></div>
+    <p class="muted small" data-en="Choose a repository mounted on the Front Loom server. No project upload is needed.">从 Front Loom 服务器已挂载的目录里选择项目，无需上传代码。</p>
+    <div id="projects" class="button-row projects"></div>
+    <p id="sourceStatus" class="analysis-summary hidden" role="status"></p>
+  </section>
+  <section class="panel">
+    <div class="panel-title"><div><span class="step">02</span><h3 data-en="Pages and functional briefs">页面与功能文档</h3></div></div>
+    <p class="muted small" data-en="Find representative page types with AI or add one manually. Draft and edit a Markdown brief for each page you select.">用 AI 盘点代表性页面，也可以手动添加。选中页面后，生成或编辑它的 Markdown 功能文档。</p>
+    <textarea id="analysisNotes" rows="2" data-placeholder-en="Optional: target users, key flows, or exclusions" placeholder="可选：目标用户、关键流程、希望忽略的内容"></textarea>
+    <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 盘点页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
+    <p id="analysisSummary" class="analysis-summary hidden"></p>
+    <div id="pageList" class="page-list"></div>
+  </section>
+  <section class="panel">
+    <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
+    <p class="muted small" data-en="Start with a shared direction board, then generate one page at a time. Open Infinite Canvas and paste a prompt, or use the configured image API here.">先确定一张共用的视觉方向板，再逐页生图。可以把提示词带到无限画布，也可以在这里调用已配置的图片 API。</p>
+    <div id="designTools" class="hidden">
+      <label for="designTarget" data-en="Design target">设计对象</label>
+      <select id="designTarget"></select>
+      <label for="designNotes" data-en="Visual instructions or revision notes">视觉方向或改稿要求</label>
+      <textarea id="designNotes" rows="3"></textarea>
+      <div class="button-row actions-left">
+        <button class="quiet" id="directionBtn" data-en="Draft visual direction with AI">AI 起草视觉方向</button>
+        <button class="quiet" id="previewBtn" data-en="Prepare prompt">整理生图提示词</button>
+        <button class="primary" id="generateBtn" data-en="Generate one image via API">调用 API 生成一张图</button>
+      </div>
+      <div id="promptTools" class="hidden">
+        <pre id="promptText" class="prompt"></pre>
+        <button class="quiet" id="copyPrompt" data-en="Copy prompt">复制提示词</button>
+      </div>
+      <div class="button-row actions-left">
+        <label class="file-pick"><span data-en="Import design image…">导入设计稿图片…</span><input id="importDesign" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      </div>
+      <div id="artifactGrid" class="artifact-grid"></div>
+    </div>
+    <p><a href="https://canvas.best" target="_blank" rel="noopener noreferrer" data-en="Open Infinite Canvas ↗">打开无限画布 ↗</a></p>
+  </section>
+  <section class="panel">
+    <div class="panel-title"><div><span class="step">04</span><h3 data-en="Export and hand off">导出设计交付包</h3></div></div>
+    <p class="muted small" data-en="Download saved Markdown briefs, design images, and the manifest that identifies approved versions.">下载已保存的 Markdown、设计稿图片和标明确认版本的项目清单。</p>
+    <button class="quiet" id="exportBtn" disabled data-en="Download ZIP">下载 ZIP</button>
+  </section>
+</div><aside class="side-column">
+  <section class="panel side-panel" id="modelSetup"><h3 data-en="Model API settings">模型 API 配置</h3><p id="modelHelp" class="muted small"></p></section>
+  <p id="feedback" class="analysis-summary hidden" role="status"></p>
+</aside></div>
 </main>
-<dialog id="modal"><form method="dialog"><h3 data-i18n="modalTitle">添加页面</h3><label data-i18n="pageNameLabel">页面名称<input id="newTitle" placeholder="例如：资产详情"></label><label data-i18n="pagePathLabel">路由或文件路径<input id="newPath" placeholder="/assets/:id"></label><label data-i18n="pagePurposeLabel">页面用途<textarea id="newPurpose" rows="2"></textarea></label><div class="actions"><button class="quiet" data-i18n="cancel">取消</button><button class="primary" id="savePage" data-i18n="add">添加</button></div></form></dialog>
-<script src="/static/app.js"></script>
+<dialog id="folderDialog">
+  <h3 data-en="Choose a server directory">选择服务器目录</h3>
+  <p id="folderLocation" class="muted small"></p>
+  <div id="folderItems" class="folder-items"></div>
+  <div class="actions"><button class="quiet" id="folderBack" data-en="Back">返回上一级</button><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" data-en="Connect this directory">连接此目录</button></div>
+  <p id="folderError" class="error" role="status"></p>
+</dialog>
+<dialog id="pageDialog">
+  <form id="addPageForm"><h3 data-en="Add a page">添加页面</h3>
+    <label><span data-en="Page name">页面名称</span><input id="pageTitle" required maxlength="120"></label>
+    <label><span data-en="Route or file path">路由或源文件路径</span><input id="pagePath" placeholder="/assets/:id"></label>
+    <label><span data-en="Purpose">页面用途</span><textarea id="pagePurpose" rows="2"></textarea></label>
+    <div class="actions"><button type="button" class="quiet" data-close="pageDialog" data-en="Cancel">取消</button><button class="primary" data-en="Add page">添加页面</button></div>
+    <p id="pageError" class="error" role="status"></p>
+  </form>
+</dialog>
+<script src="/static/app.js?v=2" defer></script>
 </body></html>
