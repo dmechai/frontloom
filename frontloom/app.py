@@ -427,28 +427,30 @@ class SetupInput(BaseModel):
     projects_root: str
 
 
-UNSAFE_PROJECT_ROOTS = {Path(item) for item in ("/", "/root", "/home", "/etc", "/proc", "/sys", "/dev", "/run", "/var")}
+def visible_project_root(raw: str) -> Path:
+    path = Path(raw).expanduser().resolve()
+    if path == Path("/") and Path("/host").is_dir():
+        path = Path("/host")
+    if not path.is_dir():
+        raise HTTPException(400, "Front Loom 进程看不到这个文件夹。Docker 中填写容器内路径；要浏览宿主机，请使用已挂载的 /host。")
+    try:
+        next(path.iterdir(), None)
+    except OSError as exc:
+        raise HTTPException(400, "无法读取这个文件夹。") from exc
+    return path
 
 
 @app.get("/api/setup")
 def setup_status() -> dict[str, Any]:
     saved = saved_setup()
     root = str(saved.get("projects_root") or "")
-    suggested = next((str(path) for path in settings.roots if path.is_dir()), "")
+    suggested = "/host" if Path("/host").is_dir() else next((str(path) for path in settings.roots if path.is_dir()), "")
     return {"ready": bool(root) and Path(root).is_dir(), "projects_root": root, "suggested": suggested}
 
 
 @app.post("/api/setup")
 def save_setup(payload: SetupInput) -> dict[str, Any]:
-    path = Path(payload.projects_root).expanduser().resolve()
-    if path in UNSAFE_PROJECT_ROOTS or path == Path("/") or any(part in {".ssh", ".gnupg", ".aws"} for part in path.parts):
-        raise HTTPException(400, "不要把整台服务器、系统目录或密钥目录设为项目父目录。")
-    if not path.is_dir():
-        raise HTTPException(400, "Front Loom 进程看不到这个文件夹。Docker 中请填写容器内路径，而不是宿主机路径。")
-    try:
-        next(path.iterdir(), None)
-    except OSError as exc:
-        raise HTTPException(400, "无法读取这个文件夹。") from exc
+    path = visible_project_root(payload.projects_root)
     settings.allowed_project_roots = str(path)
     setup_file().write_text(json.dumps({"projects_root": str(path)}, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ready": True, "projects_root": str(path)}

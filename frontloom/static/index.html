@@ -10,8 +10,8 @@
 </header>
 <section id="setupScreen" class="panel hidden">
   <div class="panel-title"><div><span class="step">00</span><h3 data-en="Set the projects folder">设置项目父目录</h3></div></div>
-  <p class="muted small" data-en="After deployment, set the folder Front Loom can read. Then enter the workspace and choose a project yourself.">部署完成后先填写 Front Loom 进程能读取的项目父目录。保存后再进入工作台，自己选择其中的项目。</p>
-  <label for="projectsRoot"><span data-en="Projects parent folder">项目父目录</span><input id="projectsRoot" autocomplete="off" spellcheck="false" placeholder="/workspace/code"></label>
+  <p class="muted small" data-en="After deployment, set the folder Front Loom can read. Use / to browse the server filesystem, then choose a project yourself.">部署完成后先填写项目父目录。填写 / 可浏览这台服务器的文件系统，再进入工作台自己选择项目。</p>
+  <label for="projectsRoot"><span data-en="Projects parent folder">项目父目录</span><input id="projectsRoot" autocomplete="off" spellcheck="false" placeholder="/"></label>
   <div class="actions"><button class="primary" id="saveSetup" type="button" data-en="Save and enter workspace">保存并进入工作台</button></div>
   <p id="setupError" class="error" role="status"></p>
 </section>

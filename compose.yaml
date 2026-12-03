@@ -18,7 +18,7 @@ services:
     read_only: true
     restart: unless-stopped
     environment:
-      ALLOWED_PROJECT_ROOTS: /workspace/frontloom:/workspace/code:/workspace/projects
+      ALLOWED_PROJECT_ROOTS: /host
       ISOLATE_BROWSER_WORKSPACES: "true"
       ALLOW_BROWSER_CHANNEL: "true"
     ports:
@@ -26,5 +26,4 @@ services:
     tmpfs:
       - /app/data:size=256m
     volumes:
-      - /root/code:/workspace/code:ro
-      - ${FRONTLOOM_PROJECTS_DIR:-./projects}:/workspace/projects:ro
+      - /:/host:ro
