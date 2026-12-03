@@ -8,14 +8,7 @@
   <div><div class="eyebrow" data-en="FRONTEND DESIGN WORKSPACE">前端设计工作台</div><h1>Front Loom</h1></div>
   <div class="header-tools"><div class="status" id="modelStatus" role="status"></div><button class="quiet hidden" id="modelSettingsBtn" type="button" aria-haspopup="dialog" data-en="Model settings">模型设置</button><button class="language" id="languageBtn" type="button">EN</button></div>
 </header>
-<section id="setupScreen" class="panel hidden">
-  <div class="panel-title"><div><span class="step">00</span><h3 data-en="Set the projects folder">设置项目父目录</h3></div></div>
-  <p class="muted small" data-en="After deployment, set the folder Front Loom can read. Use / to browse the server filesystem, then choose a project yourself.">部署完成后先填写项目父目录。填写 / 可浏览这台服务器的文件系统，再进入工作台自己选择项目。</p>
-  <label for="projectsRoot"><span data-en="Projects parent folder">项目父目录</span><input id="projectsRoot" autocomplete="off" spellcheck="false" placeholder="/"></label>
-  <div class="actions"><button class="primary" id="saveSetup" type="button" data-en="Save and enter workspace">保存并进入工作台</button></div>
-  <p id="setupError" class="error" role="status"></p>
-</section>
-<div id="workspace" class="layout hidden"><div class="main-column">
+<div class="layout"><div class="main-column">
   <section class="panel">
     <div class="panel-title"><div><span class="step">01</span><h3 data-en="Connect source code">连接代码项目</h3></div></div>
     <p class="muted small" data-en="Choose a repository mounted on the Front Loom server. No project upload is needed.">从 Front Loom 服务器已挂载的目录里选择项目，无需上传代码。</p>
@@ -146,5 +139,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=18" defer></script>
+<script src="/static/app.js?v=19" defer></script>
 </body></html>

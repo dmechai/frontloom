@@ -29,7 +29,7 @@ cp .env.example .env
 uvicorn frontloom.app:app --host 127.0.0.1 --port 8080
 ```
 
-访问 `http://127.0.0.1:8080`。首次打开会先进入「设置项目父目录」，保存后才进入工作台。公网实例把宿主机文件系统只读挂载为容器内的 `/host`；设置页填写 `/` 时会使用这个挂载。
+访问 `http://127.0.0.1:8080`。公网实例把宿主机文件系统只读挂载为 `/host`，打开「选择目录…」即从服务器根目录开始浏览，不需要先填写设置页。
 
 Requires Python 3.11+. Configure `.env`, then run the commands above and open `http://127.0.0.1:8080`.
 

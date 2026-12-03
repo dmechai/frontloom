@@ -467,6 +467,7 @@ def config() -> dict[str, Any]:
         "sample_available": settings.sample_project_root is not None,
         "isolated_workspace": settings.isolate_browser_workspaces,
         "roots": [str(p) for p in settings.roots],
+        "browse_root": "/host" if Path("/host").is_dir() else "",
     }
 
 

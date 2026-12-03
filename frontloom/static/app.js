@@ -166,12 +166,12 @@ async function listProjects() {
   const area = $('projects');
   const saved = await api('/projects');
   const choose = button(tr('选择目录…', 'Choose directory…'), () => {
-    folderStack = [];
+    folderStack = config?.browse_root ? [config.browse_root] : [];
     selectedFolder = undefined;
     $('connectFolder').disabled = true;
     $('folderSelection').textContent = tr('尚未选择文件夹', 'No folder selected');
     $('folderDialog').showModal();
-    return run(null, showFolders, $('folderError'));
+    return run(null, () => showFolders(folderStack), $('folderError'));
   }, 'primary');
   area.replaceChildren(choose);
   for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
@@ -181,7 +181,7 @@ async function showFolders(stack = folderStack) {
   const path = stack.at(-1);
   const items = await api(`/directories${path ? `?path=${enc(path)}` : ''}`);
   folderStack = stack;
-  $('folderLocation').textContent = path || tr('已授权的服务器目录', 'Allowed server directories');
+  $('folderLocation').textContent = path === '/host' ? tr('服务器根目录 /', 'Server root /') : (path || tr('已授权的服务器目录', 'Allowed server directories'));
   $('folderItems').replaceChildren(...items.map(item => {
     const row = document.createElement('div');
     const name = node('strong', item.name);
@@ -196,7 +196,7 @@ async function showFolders(stack = folderStack) {
     return row;
   }));
   if (!items.length) $('folderItems').append(node('p', path ? tr('此目录没有可选的子目录。', 'No subdirectories.') : tr('服务器上没有可用的项目目录。', 'No project directories are available on the server.')));
-  $('folderBack').disabled = !path;
+  $('folderBack').disabled = stack.length <= 1;
 }
 $('folderBack').onclick = () => run(null, () => showFolders(folderStack.slice(0, -1)), $('folderError'));
 async function connectDirectory(path) {
@@ -655,38 +655,20 @@ $('languageBtn').onclick = () => run(null, async () => {
   renderWorkspace();
   await listProjects();
 });
-function showSetup(setup) {
-  $('setupScreen').classList.remove('hidden');
-  $('workspace').classList.add('hidden');
-  $('projectsRoot').value = setup.projects_root || setup.suggested || '';
-}
-async function enterWorkspace() {
-  $('setupScreen').classList.add('hidden');
-  $('workspace').classList.remove('hidden');
+async function initializeWorkspace() {
   $('startupStatus').classList.remove('hidden');
   $('startupStatus').textContent = tr('正在连接工作区…', 'Connecting to the workspace…');
-  config = await api('/config');
-  renderAvailability();
-  await listProjects();
-  $('startupStatus').classList.add('hidden');
-}
-async function initializeWorkspace() {
   $('retryStartup').classList.add('hidden');
   try {
     translate();
-    const setup = await api('/setup');
-    if (!setup.ready) showSetup(setup);
-    else await enterWorkspace();
+    config = await api('/config');
+    renderAvailability();
+    await listProjects();
+    $('startupStatus').classList.add('hidden');
   } catch (error) {
-    $('setupScreen').classList.add('hidden');
-    $('workspace').classList.remove('hidden');
     notice($('startupStatus'), `${tr('工作区连接失败。', 'Could not connect to the workspace.')} ${error.message}`);
     $('retryStartup').classList.remove('hidden');
   }
 }
-$('saveSetup').onclick = () => run($('saveSetup'), async () => {
-  await api('/setup', json('POST', {projects_root: $('projectsRoot').value.trim()}));
-  await enterWorkspace();
-}, $('setupError'));
 $('retryStartup').onclick = initializeWorkspace;
 initializeWorkspace();
