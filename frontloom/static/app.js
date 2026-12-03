@@ -255,7 +255,9 @@ function openProject(data) {
 function renderWorkspace() {
   if (!project) return;
   $('sourceStatus').classList.remove('hidden');
-  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 扫描到 ${project.source.indexed_files} 个源码文件（盘点时按需读取片段）`, `Connected to ${project.name} · Found ${project.source.indexed_files} source files; excerpts are read as needed for analysis`);
+  const sourceCount = project.source.indexed_files >= 5000 ? '5,000+' : project.source.indexed_files.toLocaleString(language === 'zh' ? 'zh-CN' : 'en');
+  const scanLimit = project.source.indexed_files >= 5000 ? tr('（达到扫描上限）', ' (scan limit reached)') : '';
+  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 扫描到 ${sourceCount} 个源码文件${scanLimit}（盘点时按需读取片段）`, `Connected to ${project.name} · Found ${sourceCount} source files${scanLimit}; excerpts are read as needed for analysis`);
   $('analysisSummary').textContent = project.analysis?.summary || '';
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
   $('designLocked').classList.add('hidden');
