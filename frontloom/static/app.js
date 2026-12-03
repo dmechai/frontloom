@@ -48,12 +48,9 @@ async function run(control, action, errorArea = $('feedback')) {
   }
 }
 function renderAvailability() {
-  const label = config?.workspace_available === false
-    ? tr('公开入口 · 工作区仅在服务器本地开放', 'Public entry · workspace available locally')
-    : config?.ai_configured ? tr('模型已配置', 'Model configured') : tr('待配置模型 API Key', 'Model API key required');
-  $('modelStatus').textContent = label;
-  $('modelHelp').textContent = config?.workspace_available === false
-    ? tr('公网入口用于查看界面。通过本地端口或 SSH 转发使用项目；AI 功能需要在服务器配置 API Key。', 'This public entry displays the interface. Use the local port or SSH forwarding for projects and configure a server-side API key for AI features.')
+  $('modelStatus').textContent = config?.ai_configured ? tr('模型已配置', 'Model configured') : tr('待配置模型 API Key', 'Model API key required');
+  $('modelHelp').textContent = config?.isolated_workspace
+    ? tr('此工作区挂载了示例项目。可以手写功能文档、整理提示词、导入设计稿并导出 ZIP。站内 AI 需要服务端模型 API Key。', 'This workspace includes a sample repository. Write briefs, copy prompts, import designs, and export a ZIP. Built-in AI requires a server-side model API key.')
     : config?.ai_configured ? tr('02 使用文本模型。03 可使用图片模型，也可到无限画布手动生图。', 'Step 02 uses a text model. Step 03 can use the image model or Infinite Canvas.')
     : tr('在自部署服务的 .env 填写 MODEL_API_KEY、MODEL_BASE_URL、MODEL_NAME 和 IMAGE_MODEL，再重启。仍可手写功能文档、复制提示词到无限画布并导入图片。', 'Set MODEL_API_KEY, MODEL_BASE_URL, MODEL_NAME, and IMAGE_MODEL in the server .env and restart. Manual briefs, prompt copy, and image import still work.');
   $('analyzeBtn').disabled = !project || !config?.ai_configured;
@@ -61,6 +58,7 @@ function renderAvailability() {
   $('directionBtn').disabled = !project || !config?.ai_configured || $('designTarget').value !== 'direction';
   $('addPageBtn').disabled = !project;
   $('exportBtn').disabled = !project;
+  $('quickExportBtn').disabled = !project;
 }
 function translate() {
   document.documentElement.lang = tr('zh-CN', 'en');
@@ -79,10 +77,6 @@ function translate() {
 
 async function listProjects() {
   const area = $('projects');
-  if (config?.workspace_available === false) {
-    area.replaceChildren(node('p', tr('使用服务器本地工作区来选择代码目录。', 'Open the local workspace to choose a code directory.'), 'muted small'));
-    return;
-  }
   const saved = await api('/projects');
   const choose = button(tr('选择目录…', 'Choose directory…'), () => {
     folderStack = [];
@@ -90,6 +84,13 @@ async function listProjects() {
     return run(null, showFolders, $('folderError'));
   }, 'primary');
   area.replaceChildren(choose);
+  if (config?.isolated_workspace && !saved.length) {
+    const roots = await api('/directories');
+    for (const root of roots) area.append(button(tr('连接示例项目', 'Connect sample project'), async () => {
+      openProject(await api('/projects', json('POST', {path: root.path})));
+      await listProjects();
+    }));
+  }
   for (const item of saved) area.append(button(item.name, () => loadProject(item.id)));
 }
 async function showFolders(path = folderStack.at(-1)) {
@@ -289,7 +290,11 @@ $('importDesign').onchange = () => run($('importDesign'), async () => {
   const artifact = await api(`/designs/import/${enc(payload.project_id)}/${enc(payload.page_id)}?notes=${enc(payload.prompt.slice(0, 1000))}`, {method: 'POST', body: file});
   if (project.id === payload.project_id) { project.artifacts.push(artifact); renderArtifacts(); }
 });
-$('exportBtn').onclick = () => { if (project) location.href = `/api/export/${enc(project.id)}`; };
+function downloadExport() {
+  if (project) location.href = `/api/export/${enc(project.id)}`;
+}
+$('exportBtn').onclick = downloadExport;
+$('quickExportBtn').onclick = downloadExport;
 for (const close of document.querySelectorAll('[data-close]')) close.onclick = () => $(close.dataset.close).close();
 $('languageBtn').onclick = () => run(null, async () => {
   language = tr('en', 'zh');

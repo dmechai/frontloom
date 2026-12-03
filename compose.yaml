@@ -9,3 +9,16 @@ services:
       - ./data:/app/data
       # Least-privilege mount for the first local workspace.
       - /root/code/web3alpha:/workspace/web3alpha:ro
+  public-workspace:
+    profiles: [public]
+    build: .
+    restart: unless-stopped
+    environment:
+      ALLOWED_PROJECT_ROOTS: /workspace/sample-store
+      ISOLATE_BROWSER_WORKSPACES: "true"
+    ports:
+      - "127.0.0.1:8794:8080"
+    tmpfs:
+      - /app/data:size=256m
+    volumes:
+      - ./examples/sample-store:/workspace/sample-store:ro

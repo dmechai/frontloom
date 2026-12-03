@@ -5,7 +5,9 @@ import io
 import json
 import os
 import re
+import secrets
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -28,6 +30,7 @@ class Settings(BaseSettings):
     model_api_key: str = ""
     model_name: str = "gpt-4o-mini"
     image_model: str = "gpt-image-1"
+    isolate_browser_workspaces: bool = False
 
     @property
     def roots(self) -> list[Path]:
@@ -37,6 +40,29 @@ class Settings(BaseSettings):
 settings = Settings()
 settings.data_dir.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="Front Loom", version="0.1.0")
+browser_workspace: ContextVar[str | None] = ContextVar("browser_workspace", default=None)
+
+
+@app.middleware("http")
+async def scope_browser_workspace(request: Request, call_next):
+    if not settings.isolate_browser_workspaces or not request.url.path.startswith("/api/"):
+        return await call_next(request)
+    cookie = request.cookies.get("frontloom_workspace", "")
+    workspace = cookie if re.fullmatch(r"[a-f0-9]{64}", cookie) else secrets.token_hex(32)
+    token = browser_workspace.set(workspace)
+    try:
+        response = await call_next(request)
+        if workspace != cookie:
+            response.set_cookie("frontloom_workspace", workspace, httponly=True, secure=True, samesite="strict")
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    finally:
+        browser_workspace.reset(token)
+
+
+def workspace_data() -> Path:
+    workspace = browser_workspace.get()
+    return settings.data_dir / workspace if workspace else settings.data_dir
 
 
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
@@ -46,7 +72,7 @@ CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".c
 
 
 def projects_file() -> Path:
-    return settings.data_dir / "projects.json"
+    return workspace_data() / "projects.json"
 
 
 def load_projects() -> dict[str, Any]:
@@ -171,7 +197,11 @@ def home() -> FileResponse:
 
 @app.get("/api/config")
 def config() -> dict[str, Any]:
-    return {"ai_configured": bool(settings.model_api_key), "roots": [str(p) for p in settings.roots]}
+    return {
+        "ai_configured": bool(settings.model_api_key),
+        "isolated_workspace": settings.isolate_browser_workspaces,
+        "roots": [str(p) for p in settings.roots],
+    }
 
 
 @app.get("/api/projects")
@@ -364,7 +394,7 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
             pixels.save(normalized, format="PNG")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise HTTPException(422 if source == "import" else 502, "Expected a valid PNG, JPEG or WebP image.") from exc
-    project_dir = settings.data_dir / "projects" / project_id
+    project_dir = workspace_data() / "projects" / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
     artifact_id = uuid4().hex[:10]
     filename = f"{artifact_id}.png"
@@ -392,7 +422,8 @@ def approve_artifact(project_id: str, artifact_id: str) -> dict[str, bool]:
 def artifact(project_id: str, filename: str) -> FileResponse:
     if not re.fullmatch(r"[a-f0-9]{12}", project_id) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.png", filename):
         raise HTTPException(400, "Invalid filename")
-    path = settings.data_dir / "projects" / project_id / filename
+    project_record(project_id)
+    path = workspace_data() / "projects" / project_id / filename
     if not path.is_file():
         raise HTTPException(404, "Design not found")
     return FileResponse(path, media_type="image/png")
@@ -410,7 +441,7 @@ def export_project(project_id: str) -> StreamingResponse:
                 slug = re.sub(r"[^a-z0-9]+", "-", page.get("title", "page").lower()).strip("-") or page["id"]
                 bundle.writestr(f"docs/{slug}-{page['id']}.md", document)
         for artifact in project.get("artifacts", []):
-            image = settings.data_dir / "projects" / project_id / artifact["filename"]
+            image = workspace_data() / "projects" / project_id / artifact["filename"]
             if image.is_file():
                 bundle.write(image, f"designs/{artifact['filename']}")
     archive.seek(0)

@@ -38,7 +38,7 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 1. **连接代码项目**。只读挂载仓库，通过 `ALLOWED_PROJECT_ROOTS` 设置允许目录。点击「选择目录」浏览这些服务器目录。连接成功后显示实际读取到的一个源文件路径，文件内容不会发送到浏览器。
 2. **页面与功能文档**。让文本模型归纳代表性页面，或者手动添加。选中页面后，可调用 AI 起草或手写、修改并保存 Markdown。
 3. **生图与审稿**。先做一张视觉方向板，再为已保存功能文档的页面出图。复制提示词到无限画布，导回 PNG、JPEG 或 WebP 设计图（最多 10 MiB、2000 万像素），也可直接调用配置的图片模型。每个设计对象可确认一张图。后续页面提示词会引用已确认方向板的文字描述。
-4. **导出设计交付包**。下载包含 Markdown、各版图片及确认状态的 ZIP，交给后续实现工具使用。
+4. **导出设计交付包**。下载包含 Markdown、各版图片及确认状态的 ZIP。项目连接后，01 也提供同一个下载快捷入口。
 
 ## 模型与隐私 / Models and privacy
 
@@ -50,16 +50,17 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 | `MODEL_API_KEY` | 空 | 服务端模型密钥，不会发送给浏览器 |
 | `MODEL_NAME` | `gpt-4o-mini` | 文本模型 |
 | `IMAGE_MODEL` | `gpt-image-1` | 图片模型 |
+| `ISOLATE_BROWSER_WORKSPACES` | `false` | 开启后通过 HTTPS 会话 Cookie 区分各浏览器的工作区数据 |
 
 模型未配置时，界面会提示所需环境变量，手写文档、整理提示词、导入图片和导出仍可用。文本模型使用 `/chat/completions`，站内生图使用 `/images/generations`。
 
 源码不会整体上传；扫描忽略常见依赖/构建目录与疑似环境密钥文件，文本请求最多选取 80 个文件、每个最多 5,000 字符。**选中的源码片段、页面提示词和设计需求会发送给你配置的模型服务商**；请查看其数据策略。图片生成可能产生上游费用，所有生图均由用户显式触发。
 
-> **部署安全：应用本身没有登录页面或账户系统。** 不要把未受保护的实例直接暴露到公网。公开部署前必须在反向代理或 Cloudflare Access 等基础设施层加访问控制、HTTPS 和限流；在外部访问控制启用前，不要配置真实模型 Key。挂载的项目目录应只读并严格限制范围。
+> **部署安全：应用本身没有登录页面或账户系统。** 公开共享实例使用独立示例目录及数据，挂载的项目目录应只读。私有工作区和持有运营者模型 Key 的实例应有外部访问控制。
 
 Source is not uploaded wholesale, but selected excerpts and prompts are sent to your configured model provider. Review its policies. Image generation may incur charges and is always explicitly user-triggered.
 
-> **Deployment security:** Front Loom intentionally has no login screen or account system. Do not expose an unprotected instance to the public internet. Before public deployment, enforce access control, HTTPS, and rate limits at the reverse proxy or infrastructure layer (for example, Cloudflare Access). Do not configure a real model key until the external access gate is active. Mount only required project directories, read-only.
+> **Deployment security:** Front Loom has no login screen. Host the public sample with separate data and read-only sample code. Use external access controls for private projects and deployments using an operator-funded API key.
 
 ## Docker 自托管 / Docker self-hosting
 
@@ -75,6 +76,10 @@ docker compose up -d --build
 ```
 
 应用默认仅绑定 `127.0.0.1:8793`。远程使用可以通过 SSH 转发（`ssh -N -L 8793:127.0.0.1:8793 <服务器>`），然后打开 `http://127.0.0.1:8793`。使用公网反向代理时，需要限制谁有权访问工作区 API。持久化数据保存在 `./data`。
+
+## 公网示例工作区 / Public sample workspace
+
+使用 `docker compose --profile public up -d --build public-workspace` 启动独立的示例工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。它只读挂载仓库自带的 `examples/sample-store`，可在线选择目录、编辑页面文档、整理提示词、导入与确认图片、下载 ZIP。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。示例服务默认没有模型 API Key，运营者自托管的项目及其数据目录继续由自己的实例处理。
 
 ## Infinite Canvas / canvas.best
 
