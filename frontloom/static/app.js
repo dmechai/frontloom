@@ -864,30 +864,36 @@ $('batchDesign').onclick = () => run($('batchDesign'), async () => {
   if (project?.id === id) notice($('designFeedback'), failures.length ? failures.join(' / ') : tr('批量生成完成。请在总览画布审阅各页设计。', 'Batch complete. Review each design on the overview canvas.'), Boolean(failures.length));
 }, $('designFeedback'));
 
-$('planImplementation').onclick = () => run($('planImplementation'), async () => {
-  if (!confirm(tr('将确认稿、功能文档和相关源码发给当前文本模型，生成代码差异？', 'Send approved images, briefs and relevant source to the current text model to generate a diff?'))) return;
-  const id = project.id;
-  implementation = undefined;
-  renderHandoff();
+async function withImplementationProgress(message, action) {
   const progress = $('implementationProgress');
   const started = Date.now();
   const update = () => {
     const seconds = Math.floor((Date.now() - started) / 1000);
-    $('implementationProgressText').textContent = tr(`正在生成代码方案并检查语法…已等待 ${seconds} 秒。`, `Generating and checking code changes… ${seconds}s elapsed.`);
+    $('implementationProgressText').textContent = `${message} ${tr(`已等待 ${seconds} 秒。`, `${seconds}s elapsed.`)}`;
   };
-  progress.classList.remove('hidden');
-  update();
-  const timer = setInterval(update, 1000);
   implementationBusy = true;
   renderHandoff();
-  let result;
-  try { result = await api(`/implementation/${enc(id)}/plan`, {method: 'POST'}, 'text'); }
-  finally {
+  update();
+  progress.classList.remove('hidden');
+  const timer = setInterval(update, 1000);
+  try {
+    return await action();
+  } finally {
     clearInterval(timer);
     progress.classList.add('hidden');
     implementationBusy = false;
     renderHandoff();
   }
+}
+
+$('planImplementation').onclick = () => run($('planImplementation'), async () => {
+  if (!confirm(tr('将确认稿、功能文档和相关源码发给当前文本模型，生成代码差异？', 'Send approved images, briefs and relevant source to the current text model to generate a diff?'))) return;
+  const id = project.id;
+  implementation = undefined;
+  const result = await withImplementationProgress(
+    tr('正在生成代码方案并检查语法…', 'Generating and checking code changes…'),
+    () => api(`/implementation/${enc(id)}/plan`, {method: 'POST'}, 'text'),
+  );
   if (project?.id !== id) return;
   implementation = {projectId: id, ...result};
   renderHandoff();
@@ -895,12 +901,10 @@ $('planImplementation').onclick = () => run($('planImplementation'), async () =>
 $('applyImplementation').onclick = () => run($('applyImplementation'), async () => {
   const {projectId, token} = implementation;
   if (project?.id !== projectId || !confirm(tr(`将生成的改动写入 ${project.path}？`, `Write the generated changes to ${project.path}?`))) return;
-  implementationBusy = true;
-  renderHandoff();
-  let result;
-  try { result = await api(`/implementation/${enc(projectId)}/apply`, json('POST', {token})); }
-  finally { implementationBusy = false; renderHandoff(); }
-  const {files} = result;
+  const {files} = await withImplementationProgress(
+    tr('正在复查并写入项目文件…', 'Rechecking and writing project files…'),
+    () => api(`/implementation/${enc(projectId)}/apply`, json('POST', {token})),
+  );
   if (project?.id !== projectId) return;
   implementation = undefined;
   renderHandoff();
