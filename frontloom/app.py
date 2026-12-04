@@ -664,8 +664,42 @@ def primary_html_surfaces(root: Path, files: list[str]) -> list[dict[str, Any]]:
     return surfaces
 
 
+analysis_jobs: dict[str, asyncio.Task] = {}
+
+
+@app.post("/api/analyze/jobs", status_code=202)
+async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, str]:
+    project_record(payload.project_id)
+    task = asyncio.create_task(run_analysis_job(payload, request))
+    analysis_jobs[payload.project_id] = task
+    return {"status": "running"}
+
+
+async def run_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
+    try:
+        return {"status": "ready", "result": await analyze_project(payload, request)}
+    except HTTPException as exc:
+        return {"status": "failed", "detail": str(exc.detail)}
+    except Exception as exc:
+        logging.getLogger(__name__).exception("Page analysis job failed")
+        return {"status": "failed", "detail": f"分析任务内部错误：{exc.__class__.__name__}。请联系服务管理员查看日志。"}
+
+
+@app.get("/api/analyze/jobs/{project_id}")
+async def analysis_job_status(project_id: str) -> dict[str, Any]:
+    project_record(project_id)
+    task = analysis_jobs.get(project_id)
+    if task is None:
+        return {"status": "idle"}
+    return task.result() if task.done() else {"status": "running"}
+
+
 @app.post("/api/analyze")
 async def analyze(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
+    return await analyze_project(payload, request)
+
+
+async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
     root = project_path(payload.project_id)
     files, snippets = inventory(root)
     if not snippets:

@@ -90,7 +90,7 @@ async function api(path, options = {}, relayKind) {
       422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
       503: detail || tr('请在页面顶部的「模型设置」填写对应渠道。', 'Configure the corresponding channel in Model settings at the top of the page.'),
     };
-    throw new Error(errors[response.status] || detail || response.statusText);
+        throw new Error(errors[response.status] || detail || `${response.status} ${response.statusText}` || tr('服务器返回了空错误响应。', 'The server returned an empty error response.'));
   }
   return result;
 }
@@ -440,7 +440,17 @@ $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
     progressText.textContent = tr(`正在分析代表性页面…已等待 ${seconds} 秒，请稍候。`, `Analyzing representative pages… ${seconds}s elapsed. Please wait.`);
   }, 1000);
   try {
-    const result = await api('/analyze', json('POST', {project_id: id, scope: $('analysisScope').value, target_page: $('targetPage').value.trim(), instructions: $('analysisNotes').value, language}), 'text');
+    const payload = {project_id: id, scope: $('analysisScope').value, target_page: $('targetPage').value.trim(), instructions: $('analysisNotes').value, language};
+    await api('/analyze/jobs', json('POST', payload), 'text');
+    let result;
+    for (let attempt = 0; attempt < 300; attempt++) {
+      const job = await api(`/analyze/jobs/${enc(id)}`, {cache: 'no-store'});
+      if (job.status === 'ready') { result = job.result; break; }
+      if (job.status === 'failed') throw new Error(job.detail || tr('分析任务失败，服务端未返回错误详情。', 'Analysis failed without server error details.'));
+      if (job.status === 'idle') throw new Error(tr('分析任务已中断。请重新开始；若服务刚重启，这是预期现象。', 'The analysis task was interrupted. Start again; a server restart can interrupt an active task.'));
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    if (!result) throw new Error(tr('等待分析结果超时。任务可能仍在运行，请稍后检查或重新打开项目。', 'Timed out waiting for analysis. The job may still be running; check again shortly or reopen the project.'));
     if (project.id === id) {
       await loadProject(id);
       const count = Array.isArray(result.pages) ? result.pages.length : 0;

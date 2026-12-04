@@ -124,6 +124,21 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 504)
                 self.assertIn("中继连续超时", response.json()["detail"])
 
+    def test_analysis_job_returns_failure_detail_after_request_is_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Home</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), patch.object(module, "chat", new_callable=AsyncMock, side_effect=module.HTTPException(504, "中继连续超时")), TestClient(module.app) as client:
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                started = client.post("/api/analyze/jobs", json={"project_id": project})
+                self.assertEqual(started.status_code, 202)
+                for _ in range(100):
+                    result = client.get(f"/api/analyze/jobs/{project}").json()
+                    if result["status"] != "running":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(result, {"status": "failed", "detail": "中继连续超时"})
+
     def test_analysis_wraps_unexpected_failure_without_leaking_exception_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
