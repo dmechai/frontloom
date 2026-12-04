@@ -3,13 +3,15 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      WRITABLE_PROJECT_ROOTS: ${FRONTLOOM_WRITABLE_ROOTS:-/workspace/projects:/workspace/web3alpha}
     ports:
       - "127.0.0.1:8793:8080"
     volumes:
       - ./data:/app/data
       # Least-privilege mount for the first local workspace.
-      - /root/code/web3alpha:/workspace/web3alpha:ro
-      - ${FRONTLOOM_PROJECTS_DIR:-./projects}:/workspace/projects:ro
+      - /root/code/web3alpha:/workspace/web3alpha
+      - ${FRONTLOOM_PROJECTS_DIR:-./projects}:/workspace/projects
   public-workspace:
     profiles: [public]
     build:

@@ -102,3 +102,8 @@ button:disabled { opacity: .55; cursor: default; }
   .page-card { grid-template-columns: 22px minmax(0, 1fr); }
   .page-card > button, .brief-editor { grid-column: 2; }
 }
+
+#generationProgress:not(.hidden) { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 13px; }
+#generationProgress progress { width: 100px; accent-color: #83a874; }
+#generationProgress.complete progress { display: none; }
+#implementationDiff { max-height: 480px; overflow: auto; white-space: pre; }

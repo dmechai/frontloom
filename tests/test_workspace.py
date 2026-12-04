@@ -188,6 +188,48 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertIn(f"designs/{original['filename']}", bundle.namelist())
                     self.assertIn(f"designs/{revision['filename']}", bundle.namelist())
 
+    def test_approved_design_proposal_writes_only_after_review_and_rejects_stale_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "index.html"
+            original = "<main>Demo</main>\n"
+            source.write_text(original)
+            reply = AsyncMock(return_value=json.dumps({"edits": [
+                {"path": "index.html", "old": "<main>Demo</main>", "new": "<main class=\"hero\">Demo</main>"},
+            ]}))
+            with (
+                patch.object(module.settings, "allowed_project_roots", tmp),
+                patch.object(module.settings, "writable_project_roots", tmp),
+                patch.object(module.settings, "data_dir", root / "data"),
+                patch.object(module, "chat", reply),
+            ):
+                client = TestClient(module.app)
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                plan_url = f"/api/implementation/{project}/plan"
+                apply_url = f"/api/implementation/{project}/apply"
+                self.assertEqual(client.post(plan_url).status_code, 403)
+                self.assertEqual(client.post("/api/projects", json={"path": tmp, "writable": True}).status_code, 200)
+                page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
+                client.patch(f"/api/pages/{project}/{page}", json={"document": "# Homepage"})
+                image = io.BytesIO()
+                Image.new("RGB", (8, 8)).save(image, format="PNG")
+                artifact = client.post(f"/api/designs/import/{project}/{page}", content=image.getvalue()).json()
+                self.assertEqual(client.post(plan_url).status_code, 409)
+                self.assertEqual(client.post(f"/api/artifacts/{project}/{artifact['id']}/approve").status_code, 200)
+                response = client.post(plan_url)
+                self.assertEqual(response.status_code, 200, response.text)
+                proposal = response.json()
+                self.assertTrue(reply.await_args.kwargs["images"])
+                self.assertIn('+<main class="hero">Demo</main>', proposal["diff"])
+                self.assertEqual(source.read_text(), original)
+                source.write_text("Changed externally")
+                self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
+                self.assertEqual(source.read_text(), "Changed externally")
+                source.write_text(original)
+                self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).json(), {"files": ["index.html"]})
+                self.assertEqual(source.read_text(), '<main class="hero">Demo</main>\n')
+                self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
+
     def test_relay_channel_routes_text_and_image_through_browser_headers(self):
         public = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
         private = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]

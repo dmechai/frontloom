@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=20"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=21"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -39,12 +39,13 @@
   </section>
   <section class="panel">
     <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
-    <p class="muted small" data-en="Design each selected page separately. The shared product brief and design-system analysis are applied as consistency context automatically; there is no separate visual-style placeholder in the page selector.">选中的页面需逐页生成设计。全局产品说明和设计系统会自动作为统一调性的参考，不需要在设计内容里另选一个空的视觉风格占位项。</p>
+    <p class="muted small" data-en="Generate selected pages as a batch and review them together. Select a single page to refine it.">可批量生成所选页面的设计并在同一画布审阅。选择单页可继续细修。</p>
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
   <p id="imageModelHint" class="muted small hidden"></p>
       <label for="designTarget" data-en="Design content">设计内容</label>
       <select id="designTarget"></select>
+      <button class="quiet" id="batchDesign" disabled data-en="Generate missing designs for selected pages">批量生成所选页面缺少的设计</button>
       <div class="active-models">
         <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
       </div>
@@ -77,14 +78,19 @@
     </div>
   </section>
   <section class="panel" id="handoff">
-    <div class="panel-title"><div><span class="step">04</span><h3 data-en="Implementation references">实现参考</h3></div></div>
-    <p id="handoffIntro" class="muted small" data-en="Review approved designs with their current briefs here. Export a handoff package from the optional ZIP controls.">在这里查看已确认的设计稿及其当前功能文档。需要交付时，可通过 ZIP 选项打包。</p>
+    <div class="panel-title"><div><span class="step">04</span><h3 data-en="Implement designs">实现代码</h3></div></div>
+    <p id="handoffIntro" class="muted small" data-en="Connect a project to implement approved designs.">连接项目后可按确认稿实现代码。</p>
     <div id="handoffGrid"></div>
+    <div class="button-row actions-left">
+      <button class="primary" id="planImplementation" disabled data-en="Generate frontend code changes">按确认稿生成前端代码改动</button>
+      <button class="quiet" id="applyImplementation" disabled data-en="Apply reviewed changes">确认并写入项目</button>
+    </div>
+    <p id="implementationFeedback" role="status" class="hidden"></p>
+    <pre id="implementationDiff" class="prompt hidden" tabindex="0"></pre>
     <div class="button-row actions-left export-actions">
-      <button class="quiet" id="exportBtn" disabled data-en="Need the design handoff files? Download package" title="包含已确认设计稿与功能文档，不会修改代码">需要设计交付文件？下载设计包 ⓘ</button>
+      <button class="quiet" id="exportBtn" disabled data-en="Need the design handoff files? Download package" title="包含已确认设计稿与功能文档">需要设计交付文件？下载设计包 ⓘ</button>
       <button class="quiet" id="exportAllBtn" disabled data-en="Download all design versions">下载全部设计版本</button>
     </div>
-    <p class="muted small" data-en="The package contains confirmed designs and briefs for implementation reference. It does not automatically modify source code.">下载包包含已确认设计稿和功能文档，供开发实现时参考；不会自动修改源码。</p>
   </section>
 </div><aside class="side-column">
   <p id="feedback" class="analysis-summary hidden" role="status"></p>
@@ -95,6 +101,7 @@
   <nav id="folderBreadcrumbs" class="folder-breadcrumbs" aria-label="目录路径"></nav>
   <div id="folderItems" class="folder-items" role="list"></div>
   <div class="actions"><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" disabled data-en="Connect this directory">连接此目录</button></div>
+  <label><input type="checkbox" id="projectWritable"> <span data-en="Allow writing reviewed changes to this project">允许将审阅后的改动写入此项目</span></label>
   <p id="folderSelection" class="muted small" role="status" data-en="No folder selected">选择一列中的文件夹作为项目</p>
   <p id="folderError" class="error" role="status"></p>
 </dialog>
@@ -144,5 +151,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=38" defer></script>
+<script src="/static/app.js?v=39" defer></script>
 </body></html>
