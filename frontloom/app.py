@@ -26,7 +26,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
@@ -453,8 +453,17 @@ def store(project_id: str, record: dict[str, Any]) -> None:
 
 
 @app.get("/")
-def home() -> FileResponse:
-    return FileResponse(Path(__file__).parent / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+def home() -> HTMLResponse:
+    static = Path(__file__).parent / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+
+    def version(match: re.Match[str]) -> str:
+        asset = match[1]
+        digest = sha256((static / asset).read_bytes()).hexdigest()[:12]
+        return f"/static/{asset}?v={digest}"
+
+    html = re.sub(r"/static/((?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.(?:css|js))\?v=[a-zA-Z0-9]+", version, html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 class SetupInput(BaseModel):
