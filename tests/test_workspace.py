@@ -46,6 +46,33 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 module.settings.allowed_project_roots, module.settings.data_dir = old_roots, old_data
 
+    def test_project_load_clears_retired_sample_page_and_stale_analysis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Current project</main>")
+            with (
+                patch.object(module.settings, "allowed_project_roots", tmp),
+                patch.object(module.settings, "data_dir", root / "data"),
+            ):
+                client = TestClient(module.app)
+                created = client.post("/api/projects", json={"path": tmp}).json()
+                project_id = created["id"]
+                projects = module.load_projects()
+                projects[project_id]["pages"] = [
+                    {"id": "keep", "title": "Current page", "path": "/", "selected": True},
+                    {"id": "retired", "title": "示例：植物店单页", "path": "examples/sample-store/index.html"},
+                ]
+                projects[project_id]["artifacts"] = [{"id": "old", "page_id": "retired"}]
+                projects[project_id]["analysis"] = {"summary": "旧样例分析", "pages": [{"path": "examples/sample-store/index.html"}]}
+                module.save_projects(projects)
+
+                response = client.get(f"/api/projects/{project_id}")
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual([page["id"] for page in data["pages"]], ["keep"])
+                self.assertEqual(data["artifacts"], [])
+                self.assertEqual(data["analysis"], {})
+
     def test_brief_canvas_import_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -515,6 +515,18 @@ def page_view(page: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict[str, Any]:
     project = project_record(project_id)
+    retired_ids = {
+        page["id"] for page in project.get("pages", [])
+        if page.get("path") == "examples/sample-store/index.html"
+    }
+    if retired_ids:
+        changes = {
+            "pages": [page for page in project.get("pages", []) if page.get("id") not in retired_ids],
+            "artifacts": [item for item in project.get("artifacts", []) if item.get("page_id") not in retired_ids],
+            "analysis": {},
+        }
+        store(project_id, changes)
+        project = project_record(project_id)
     path = permitted_path(project["path"])
     return {
         "id": project_id, **project,
@@ -542,11 +554,11 @@ async def analyze(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("pages"), list):
         raise HTTPException(502, "The text model did not return a valid page inventory.")
     project = project_record(payload.project_id)
-    existing = {p.get("path"): p for p in project.get("pages", [])}
+    existing = {p.get("path"): p for p in project.get("pages", []) if p.get("priority") == "manual" or p.get("confidence") == "user-defined"}
     for page in data["pages"]:
         if not isinstance(page, dict) or not isinstance(page.get("title"), str) or not isinstance(page.get("path"), str):
             continue
-        previous = existing.get(page["path"], {})
+        previous = next((item for item in project.get("pages", []) if item.get("path") == page["path"]), {})
         item = {key: page[key] for key in ("title", "path", "purpose", "features", "interactions", "states", "priority", "confidence", "evidence") if key in page}
         item.update(id=previous.get("id", uuid4().hex[:10]), document=previous.get("document", ""), selected=previous.get("selected", False))
         existing[item["path"]] = item
