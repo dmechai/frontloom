@@ -353,8 +353,32 @@ async function savePage(page, changes) {
 $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
   if (!confirm(tr('将筛选出的源码路径与代码片段发送给已配置的文本模型进行页面和用户流程分析？', 'Send selected source paths and code excerpts to the configured text provider for page and user-journey analysis?'))) return;
   const id = project.id;
-  await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}), 'text');
-  if (project.id === id) await loadProject(id);
+  const progress = $('analysisProgress');
+  const progressText = $('analysisProgressText');
+  const started = Date.now();
+  progress.classList.remove('hidden', 'complete');
+  progressText.textContent = tr('正在读取源码片段并分析代表性页面… 已等待 0 秒。', 'Reading source excerpts and analyzing representative pages… 0s elapsed.');
+  const timer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    progressText.textContent = tr(`正在分析代表性页面…已等待 ${seconds} 秒，请稍候。`, `Analyzing representative pages… ${seconds}s elapsed. Please wait.`);
+  }, 1000);
+  try {
+    const result = await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}), 'text');
+    if (project.id === id) {
+      await loadProject(id);
+      const count = Array.isArray(result.pages) ? result.pages.length : 0;
+      progress.classList.add('complete');
+      progressText.textContent = tr(`分析完成：找到 ${count} 个候选页面类型。请检查并勾选要设计的页面。`, `Analysis complete: ${count} candidate page types found. Review and select the ones to design.`);
+      setTimeout(() => progress.classList.add('hidden'), 8000);
+    }
+  } catch (error) {
+    progress.classList.add('complete');
+    progressText.textContent = tr('分析未完成，请查看上方错误提示后重试。', 'Analysis did not complete. Check the error message above and try again.');
+    setTimeout(() => progress.classList.add('hidden'), 8000);
+    throw error;
+  } finally {
+    clearInterval(timer);
+  }
 });
 $('addPageBtn').onclick = () => $('pageDialog').showModal();
 $('addPageForm').onsubmit = event => {
