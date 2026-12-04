@@ -74,6 +74,19 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(data["artifacts"], [])
                 self.assertEqual(data["analysis"], {})
 
+    def test_streamed_code_proposal_text(self):
+        events = [
+            {"choices": [{"delta": {"content": '{"edits":'}}]},
+            {"choices": [{"delta": {"content": '[]}'}}]},
+            {"choices": []},
+        ]
+        response = module.httpx.Response(200, text="\n\n".join(f"data: {json.dumps(event)}" for event in events) + "\n\ndata: [DONE]\n")
+        self.assertEqual(module.streamed_text(response, "openai"), '{"edits":[]}')
+        with self.assertRaises(module.HTTPException) as error:
+            module.check_relay_response(module.httpx.Response(524))
+        self.assertEqual(error.exception.status_code, 504)
+        self.assertIn("超时", error.exception.detail)
+
     def test_single_page_analysis_focus_and_full_scope_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

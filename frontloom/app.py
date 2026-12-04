@@ -276,6 +276,8 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
 
 
 def check_relay_response(response: httpx.Response) -> None:
+    if response.status_code in {504, 524}:
+        raise HTTPException(504, f"模型中继等待上游响应超时（HTTP {response.status_code}）。请重试，或在模型设置中换用响应更快的兼容模型。")
     if not response.is_success:
         status = 422 if 400 <= response.status_code < 500 else 502
         raise HTTPException(status, f"The upstream relay returned HTTP {response.status_code}. Check the API Key, endpoint and protocol.")
@@ -331,6 +333,33 @@ def needs_responses_endpoint(response: httpx.Response) -> bool:
     return "/responses" in message and any(term in message for term in ("use", "supported", "only", "require"))
 
 
+def streamed_text(response: httpx.Response, protocol: str) -> str:
+    chunks = []
+    for line in response.iter_lines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        event = json.loads(data)
+        if event.get("error") or event.get("type") in {"error", "response.failed", "response.incomplete"}:
+            raise HTTPException(502, "The upstream relay interrupted model generation.")
+        if protocol == "responses" and event.get("type") == "response.output_text.delta":
+            chunks.append(event["delta"])
+        elif protocol == "anthropic" and event.get("type") == "content_block_delta":
+            delta = event["delta"]
+            if delta.get("type") == "text_delta":
+                chunks.append(delta["text"])
+        elif protocol == "gemini":
+            for candidate in event.get("candidates", [])[:1]:
+                chunks.extend(part["text"] for part in candidate.get("content", {}).get("parts", [])
+                              if "text" in part and not part.get("thought"))
+        elif protocol == "openai":
+            for choice in event.get("choices", [])[:1]:
+                chunks.append(choice.get("delta", {}).get("content") or "")
+    return "".join(chunks)
+
+
 async def chat(messages: list[dict[str, str]], request: Request | None = None, *, images: tuple[str, ...] = ()) -> str:
     base, api_key, model, protocol = channel(request, "text")
     if not api_key:
@@ -373,14 +402,23 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
                 {"type": "text", "text": text},
                 *[{"type": "image_url", "image_url": {"url": url}} for url in urls],
             ]}]
+    if images:
+        if protocol == "gemini":
+            url = url.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
+        else:
+            payload["stream"] = True
     response = await relay_request("POST", url, 180, headers=headers, json=payload, check_status=protocol != "openai")
     if protocol == "openai":
         if needs_responses_endpoint(response):
             protocol = "responses"
-            response = await relay_request("POST", f"{base_v1}/responses", 180, headers=headers, json={"model": model, "input": responses_input})
+            response = await relay_request("POST", f"{base_v1}/responses", 180, headers=headers, json={"model": model, "input": responses_input, **({"stream": True} if images else {})})
         else:
             check_relay_response(response)
     try:
+        if "text/event-stream" in response.headers.get("content-type", ""):
+            text = streamed_text(response, protocol)
+            if text.strip():
+                return text
         result = response.json()
         if protocol == "gemini":
             parts = result["candidates"][0]["content"]["parts"]
