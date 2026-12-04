@@ -267,9 +267,9 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.request(method, url, **kwargs)
     except httpx.TimeoutException as exc:
-        raise HTTPException(504, "The upstream relay timed out.") from exc
+        raise HTTPException(504, "连接模型中继超时。") from exc
     except httpx.RequestError as exc:
-        raise HTTPException(502, "Could not connect to the upstream relay.") from exc
+        raise HTTPException(504, "模型中继连接失败，请检查网络和服务状态。") from exc
     if check_status:
         check_relay_response(response)
     return response
@@ -370,13 +370,17 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
             if protocol != "openai":
                 check_relay_response(response)
             return response
+        except httpx.TimeoutException:
+            last_error = HTTPException(504, "上游请求等待超时")
+        except httpx.RequestError as exc:
+            last_error = HTTPException(504, f"网络连接错误：{exc.__class__.__name__}")
         except HTTPException as exc:
             if exc.status_code not in {502, 503, 504}:
                 raise
             last_error = exc
             if attempt < 2:
                 await asyncio.sleep(1.5 * (attempt + 1))
-    raise HTTPException(504, f"模型中继连续 3 次未能完成请求。最后错误：{last_error.detail if last_error else '上游超时'}")
+    raise HTTPException(504, f"模型中继连续 3 次请求失败。最后错误：{last_error.detail if last_error else '上游超时'}。请检查 endpoint、网络和服务状态后重新生成。")
 
 
 async def chat(messages: list[dict[str, str]], request: Request | None = None, *, images: tuple[str, ...] = ()) -> str:
@@ -1116,6 +1120,25 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
     return {"token": token, "diff": diff, "validation": validation}
 
 
+def implementation_error_advice(detail: str) -> str:
+    lowered = detail.lower()
+    if any(term in lowered for term in ("changed since", "source changed", "过期", "源码已变化")):
+        return "解决办法：重新打开项目并重新生成方案；生成期间不要编辑这些源码文件。"
+    if any(term in lowered for term in ("writable_project_roots", "read-only", "目录未开放写入")):
+        return "解决办法：在可信项目目录中重新连接，并明确勾选写入权限；不要开放整个服务器目录。"
+    if any(term in lowered for term in ("relay", "upstream", "524", "503", "502", "timeout", "超时", "连接模型")):
+        return "解决办法：检查模型设置中的 endpoint、协议和模型状态；若上游持续超时，换用可用且支持读图的模型后重试。"
+    if any(term in lowered for term in ("permission", "权限", "directory")):
+        return "解决办法：确认目标文件可写，且项目位于已配置的可写根目录内。"
+    if any(term in lowered for term in ("confirmed designs changed", "approve a current design", "确认稿发生变化")):
+        return "解决办法：检查功能文档与确认稿；如有更新，请重新确认设计并生成新方案。"
+    if any(term in lowered for term in ("syntax", "syntaxerror", "语法")):
+        return "解决办法：检查提示中的文件和语法错误，然后重新生成方案；也可先修复源码中的现存错误。"
+    if any(term in lowered for term in ("无法匹配源码", "could not be matched", "old text", "path is not in supplied")):
+        return "解决办法：确认源码未在生成期间变化后重试；若重复发生，检查模型是否支持精确代码编辑。"
+    return "解决办法：按错误详情检查项目路径、写入权限、确认稿和模型设置。修正后重新尝试；失败操作不会写入文件。"
+
+
 # Keep active tasks and their latest result scoped to the browser workspace.
 implementation_jobs: dict[Path, asyncio.Task] = {}
 
@@ -1134,7 +1157,8 @@ async def run_implementation_job(project_id: str, request: Request) -> dict[str,
     try:
         return {"status": "ready", "proposal": await plan_implementation(project_id, request)}
     except HTTPException as exc:
-        return {"status": "failed", "detail": exc.detail}
+        detail = str(exc.detail)
+        return {"status": "failed", "detail": f"{detail}\n\n{implementation_error_advice(detail)}"}
     except Exception:
         logging.getLogger(__name__).exception("Implementation generation failed")
         return {"status": "failed", "detail": "The server could not generate a code proposal."}

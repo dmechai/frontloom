@@ -98,6 +98,14 @@ class WorkspaceTests(unittest.TestCase):
                 result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertIs(result, ok)
                 self.assertEqual(relay.await_count, 3)
+            with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[module.httpx.ConnectError("refused"), ok]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
+                result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
+                self.assertIs(result, ok)
+                self.assertEqual(relay.await_count, 2)
+            with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[module.httpx.ReadTimeout("read timed out"), ok]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
+                result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
+                self.assertIs(result, ok)
+                self.assertEqual(relay.await_count, 2)
             with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=module.HTTPException(504, "timeout")) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
                 with self.assertRaises(module.HTTPException) as error:
                     await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
@@ -105,6 +113,19 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("3 次", error.exception.detail)
                 self.assertEqual(relay.await_count, 3)
         module.asyncio.run(exercise())
+
+    def test_implementation_error_advice(self):
+        cases = [
+            ("Source changed since proposal", "重新打开项目"),
+            ("Project is outside WRITABLE_PROJECT_ROOTS or read-only.", "勾选写入权限"),
+            ("The upstream relay timed out.", "endpoint"),
+            ("The proposal or confirmed designs changed.", "重新确认设计"),
+            ("app.js: SyntaxError", "语法错误"),
+            ("The model returned edits that could not be matched to the source.", "精确代码编辑"),
+        ]
+        for detail, expected in cases:
+            with self.subTest(detail=detail):
+                self.assertIn(expected, module.implementation_error_advice(detail))
 
     def test_single_page_analysis_focus_and_full_scope_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
