@@ -126,12 +126,13 @@
     <select id="analysisScope"><option value="full" data-en="Redesign the whole frontend">重新设计整个前端</option><option value="single" data-en="Redesign one page">只设计/修改一个页面</option></select>
     <label id="targetPageLabel" class="hidden" for="targetPage" data-en="Which page or area do you want to change?">想修改哪个页面或区域？</label>
     <input id="targetPage" class="hidden" data-placeholder-en="For example: product details page, /products/:id, or checkout error state" placeholder="例如：商品详情页、/products/:id，或结账错误状态">
-    <h5 data-en="Analysis instructions (optional)">分析要求（可选）</h5>
-      <p class="muted small" data-en="Describe a user goal or journey for AI to consider when finding representative pages.">描述希望 AI 在查找代表性页面时考虑的用户目标或流程。</p>
+    <h5 id="analysisNotesLabel" data-en="Analysis instructions (optional)">分析要求（可选）</h5>
+      <p id="analysisNotesHelp" class="muted small" data-en="Describe a user goal or journey for AI to consider when finding representative pages.">描述希望 AI 在查找代表性页面时考虑的用户目标或流程。</p>
       <textarea id="analysisNotes" rows="3" data-placeholder-en="For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple pages." placeholder="例如：检查用户能否跨页面完成查找商品、加入购物车，并从错误状态恢复。"></textarea>
     <p class="muted small" data-en="For a single-page redesign, describe the target above. AI will inspect other pages for shared style and navigation context; it will not propose redesigning the whole site.">只设计单页时，请在上方写明目标。AI 仍会参考其他页面和共享风格，但不会把它们都列为本次改版对象。</p>
     <p class="muted small" data-en="Whole-frontend mode selects the AI's proposed page types by default; single-page mode selects the closest match when identified. Review or change selections, then draft or edit and save each page brief. For a single-page redesign, other pages and the shared visual direction remain consistency references.">整体重设计时，AI 会建议首轮优先设计的代表页面（通常 3–5 个），并默认只勾选这些页面；页面清单和流程分析仍保留完整。每个勾选页面在 03 对应一张设计稿，不需要为每个功能、弹窗或流程步骤重复出图。请检查勾选、编辑功能文档后再批量生成。单页模式会优先勾选 AI 识别出的目标页面。</p>
-    <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 查找页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
+    <p class="muted small" data-en="Manual page creation is for a missing route or a proposed screen that the source scan cannot find; the page can still get an AI brief and design.">仅在源码扫描遗漏路由，或你要补充一个尚未实现的页面方案时手动添加；添加后仍可让 AI 起草功能文档并设计。</p>
+    <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 查找页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add a page missed by analysis">补充遗漏页面</button></div>
     <div id="analysisProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="AI page analysis in progress"></progress><span id="analysisProgressText"></span></div>
     <p id="textModelHint" class="muted small hidden"></p>
     <p id="analysisSummary" class="analysis-summary hidden"></p>

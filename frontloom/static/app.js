@@ -132,6 +132,9 @@ function updateAnalysisScope() {
   $('targetPageLabel').classList.toggle('hidden', !single);
   $('targetPage').classList.toggle('hidden', !single);
   $('targetPage').required = single;
+  $('analysisNotesLabel').textContent = single ? tr('这页具体想怎么改？（可选）', 'What would you like changed on this page? (optional)') : tr('分析要求（可选）', 'Analysis instructions (optional)');
+  $('analysisNotesHelp').textContent = single ? tr('写明这一个页面的专属目标、要改的组件或状态；AI 会以此作为修改要求，并参考其他页面保持整体一致。', 'Describe the goals, components, or states specific to this page. AI will treat this as the requested change and use other pages only for consistency.') : tr('描述希望 AI 在查找代表性页面时考虑的用户目标或流程。', 'Describe a user goal or journey for AI to consider when finding representative pages.');
+  $('analysisNotes').placeholder = single ? tr('例如：只调整商品详情页；突出价格和规格选择，把加入购物车按钮固定在移动端底部。', 'Example: Change only product details; emphasize price and options, and pin Add to cart to the bottom on mobile.') : tr('例如：检查用户能否跨页面完成查找商品、加入购物车，并从错误状态恢复。', 'For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple pages.');
 }
 $('analysisScope').onchange = updateAnalysisScope;
 updateAnalysisScope();
