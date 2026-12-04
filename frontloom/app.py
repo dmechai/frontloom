@@ -342,8 +342,14 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
         if not data or data == "[DONE]":
             continue
         event = json.loads(data)
-        if event.get("error") or event.get("type") in {"error", "response.failed", "response.incomplete"}:
-            raise HTTPException(502, "The upstream relay interrupted model generation.")
+        event_error = event.get("error")
+        if event.get("type") in {"response.failed", "response.incomplete"}:
+            event_error = event_error or event.get("response", {}).get("error") or event.get("response", {}).get("incomplete_details")
+        if event_error or event.get("type") == "error":
+            detail = event_error.get("message") if isinstance(event_error, dict) else str(event_error or event.get("message") or "unknown upstream error")
+            code = event_error.get("code") if isinstance(event_error, dict) else None
+            suffix = f" ({code})" if code else ""
+            raise HTTPException(502, f"上游中继中断了模型生成：{detail[:500]}{suffix}")
         if protocol == "responses" and event.get("type") == "response.output_text.delta":
             chunks.append(event["delta"])
         elif protocol == "anthropic" and event.get("type") == "content_block_delta":
@@ -430,33 +436,40 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
                 {"type": "text", "text": text},
                 *[{"type": "image_url", "image_url": {"url": url}} for url in urls],
             ]}]
-    response = await relay_chat_with_retries(url, headers, payload, protocol)
-    if protocol == "openai":
-        if needs_responses_endpoint(response):
-            protocol = "responses"
-            response = await relay_chat_with_retries(f"{base_v1}/responses", headers, {"model": model, "input": responses_input, "stream": True}, "responses")
-        else:
-            check_relay_response(response)
-    try:
-        if "text/event-stream" in response.headers.get("content-type", ""):
-            text = streamed_text(response, protocol)
-            if text.strip():
+    for stream_attempt in range(3):
+        response = await relay_chat_with_retries(url, headers, payload, protocol)
+        response_protocol = protocol
+        if protocol == "openai":
+            if needs_responses_endpoint(response):
+                response_protocol = "responses"
+                response = await relay_chat_with_retries(f"{base_v1}/responses", headers, {"model": model, "input": responses_input, "stream": True}, "responses")
+            else:
+                check_relay_response(response)
+        try:
+            if "text/event-stream" in response.headers.get("content-type", ""):
+                text = streamed_text(response, response_protocol)
+                if text.strip():
+                    return text
+            result = response.json()
+            if response_protocol == "gemini":
+                parts = result["candidates"][0]["content"]["parts"]
+                text = "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))
+            elif response_protocol == "anthropic":
+                text = "".join(part["text"] for part in result["content"] if part.get("type") == "text")
+            elif response_protocol == "responses":
+                text = "".join(part["text"] for item in result["output"] if item.get("type") == "message" for part in item["content"] if part.get("type") == "output_text")
+            else:
+                text = result["choices"][0]["message"]["content"]
+            if isinstance(text, str) and text.strip():
                 return text
-        result = response.json()
-        if protocol == "gemini":
-            parts = result["candidates"][0]["content"]["parts"]
-            text = "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))
-        elif protocol == "anthropic":
-            text = "".join(part["text"] for part in result["content"] if part.get("type") == "text")
-        elif protocol == "responses":
-            text = "".join(part["text"] for item in result["output"] if item.get("type") == "message" for part in item["content"] if part.get("type") == "output_text")
-        else:
-            text = result["choices"][0]["message"]["content"]
-        if isinstance(text, str) and text.strip():
-            return text
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-        pass
-    raise HTTPException(502, "Text relay returned no usable text.")
+            raise HTTPException(502, "Text relay returned no usable text.")
+        except HTTPException as exc:
+            if "上游中继中断了模型生成" not in str(exc.detail) or stream_attempt == 2:
+                raise
+            await asyncio.sleep(stream_attempt + 1)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise HTTPException(502, "Text relay returned no usable text.")
+    raise HTTPException(502, "The upstream relay repeatedly interrupted model generation.")
 
 
 def project_record(project_id: str) -> dict[str, Any]:
@@ -1175,6 +1188,8 @@ def implementation_error_advice(detail: str) -> str:
         return "解决办法：重新打开项目并重新生成方案；生成期间不要编辑这些源码文件。"
     if any(term in lowered for term in ("writable_project_roots", "read-only", "目录未开放写入")):
         return "解决办法：在可信项目目录中重新连接，并明确勾选写入权限；不要开放整个服务器目录。"
+    if any(term in lowered for term in ("upstream relay interrupted", "中断了模型生成", "capacity exhausted", "overloaded", "rate limit")):
+        return "解决办法：这是上游模型/中继中断生成，不是项目源码错误。等待服务商恢复，或切换到支持流式输出且当前可用的模型；若重复发生，请将错误中的上游原因发给中继服务商排查。"
     if any(term in lowered for term in ("relay", "upstream", "524", "503", "502", "timeout", "超时", "连接模型")):
         return "解决办法：检查模型设置中的 endpoint、协议和模型状态；若上游持续超时，换用可用且支持读图的模型后重试。"
     if any(term in lowered for term in ("permission", "权限", "directory")):

@@ -87,6 +87,17 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 504)
         self.assertIn("超时", error.exception.detail)
 
+    def test_streamed_relay_error_preserves_upstream_reason(self):
+        response = module.httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text='data: {"error":{"message":"model gateway: capacity exhausted","code":"overloaded"}}\n\n',
+        )
+        with self.assertRaises(module.HTTPException) as caught:
+            module.streamed_text(response, "openai")
+        self.assertIn("capacity exhausted", caught.exception.detail)
+        self.assertIn("overloaded", caught.exception.detail)
+
     def test_retries_transient_model_relay_failures(self):
         async def exercise():
             ok = module.httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
@@ -162,6 +173,8 @@ class WorkspaceTests(unittest.TestCase):
         for detail, expected in cases:
             with self.subTest(detail=detail):
                 self.assertIn(expected, module.implementation_error_advice(detail))
+        self.assertIn("中继", module.implementation_error_advice("上游中继中断了模型生成：capacity exhausted"))
+        self.assertIn("换用", module.implementation_error_advice("模型中继等待上游响应超时（HTTP 524）"))
 
     def test_full_analysis_keeps_inventory_but_selects_only_recommended_design_pages(self):
         with tempfile.TemporaryDirectory() as tmp:
