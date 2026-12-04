@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("./data")
     allowed_project_roots: str = "/workspace"
     writable_project_roots: str = ""
-    deployment_project: str = ""
+    deployment_projects: str = ""
     deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
@@ -875,6 +875,14 @@ def implementation_file(root: Path, relative: str) -> Path:
     return path
 
 
+def deployment_recipe(root: Path) -> str | None:
+    for entry in settings.deployment_projects.split(":"):
+        path, _, recipe = entry.partition("=")
+        if path == str(root) and re.fullmatch(r"[a-z][a-z0-9-]*", recipe):
+            return recipe
+    return None
+
+
 def implementation_plan_file(project_id: str) -> Path:
     return workspace_data() / "projects" / project_id / "implementation.json"
 
@@ -1022,7 +1030,7 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
                     temporary.unlink(missing_ok=True)
     files = list(plan["files"])
     receipt = {"files": files, "at": datetime.now(timezone.utc).isoformat()}
-    if settings.deployment_project and root == Path(settings.deployment_project):
+    if deployment_recipe(root):
         receipt["deployment_token"] = uuid4().hex
     store(project_id, {"write_receipt": receipt})
     return receipt
@@ -1031,8 +1039,8 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
 @app.post("/api/implementation/{project_id}/deploy", status_code=202)
 def request_deployment(project_id: str, payload: ApplyImplementationInput) -> dict[str, str]:
     project = project_record(project_id)
-    if (not settings.deployment_project or not project.get("writable")
-            or project_path(project_id) != Path(settings.deployment_project)
+    recipe = deployment_recipe(project_path(project_id))
+    if (not recipe or not project.get("writable")
             or project.get("write_receipt", {}).get("deployment_token") != payload.token):
         raise HTTPException(403, "Deployment is available after a successful write to the configured project.")
     queue = settings.deployment_queue
@@ -1043,7 +1051,7 @@ def request_deployment(project_id: str, payload: ApplyImplementationInput) -> di
         try:
             (queue / job).write_text("queued", encoding="ascii")
             temporary = queue / f"{job}.request"
-            temporary.write_text(job, encoding="ascii")
+            temporary.write_text(f"{job} {recipe}\n", encoding="ascii")
             os.link(temporary, queue / "pending")
             temporary.unlink()
         except FileExistsError as exc:
@@ -1055,7 +1063,7 @@ def request_deployment(project_id: str, payload: ApplyImplementationInput) -> di
 
 @app.get("/api/deployments/{job}")
 def deployment_status(job: str) -> dict[str, str]:
-    if not settings.deployment_project or not re.fullmatch(r"[0-9a-f]{32}", job):
+    if not settings.deployment_projects or not re.fullmatch(r"[0-9a-f]{32}", job):
         raise HTTPException(404, "Deployment not found.")
     try:
         return {"status": (settings.deployment_queue / job).read_text(encoding="ascii").strip()}

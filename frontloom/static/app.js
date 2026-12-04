@@ -616,6 +616,7 @@ function renderHandoff() {
     const {files, at} = implementationReceipt;
     const date = new Date(at).toLocaleString(language === 'zh' ? 'zh-CN' : 'en');
     receipt.textContent = tr(`上次写入成功 · ${date} · ${files.length} 个文件\n${files.join('、')}`, `Last write succeeded · ${date} · ${files.length} files\n${files.join(', ')}`);
+    if (!implementationReceipt.deployment_token) receipt.textContent += '\n' + tr('此项目尚无已配置的部署任务。', 'No deployment task is configured for this project.');
   } else {
     receipt.textContent = '';
   }
@@ -933,7 +934,7 @@ $('applyImplementation').onclick = () => run($('applyImplementation'), async () 
   renderHandoff();
 }, $('implementationFeedback'));
 $('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
-  if (deploymentJob || !confirm(tr('用刚写入的源码重新构建并更新域名服务？', 'Rebuild and deploy the site from the updated source?'))) return;
+  if (deploymentJob || !confirm(tr(`重新部署当前项目「${project.name}」？`, `Redeploy the current project “${project.name}”?`))) return;
   const id = project.id;
   const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: implementationReceipt.deployment_token}));
   deploymentJob = job;
@@ -944,7 +945,7 @@ $('deployImplementation').onclick = () => run($('deployImplementation'), async (
       const result = await api(`/deployments/${enc(job)}`).catch(() => null);
       if (project?.id !== id) return;
       if (result?.status === 'succeeded') {
-        notice(feedback, tr('部署成功。刷新页面即可查看新版。', 'Deployment succeeded. Refresh to view the new version.'));
+        notice(feedback, tr('当前项目部署成功。请刷新该项目的访问页面验证效果。', 'Project deployment succeeded. Refresh the project site to verify the result.'));
         return;
       }
       if (result?.status === 'failed') throw new Error(tr('部署失败。请查看部署服务日志。', 'Deployment failed. Check the deployment service logs.'));

@@ -202,7 +202,7 @@ class WorkspaceTests(unittest.TestCase):
             with (
                 patch.object(module.settings, "allowed_project_roots", tmp),
                 patch.object(module.settings, "writable_project_roots", tmp),
-                patch.object(module.settings, "deployment_project", tmp),
+                patch.object(module.settings, "deployment_projects", f"{tmp}=fixture"),
                 patch.object(module.settings, "deployment_queue", queue),
                 patch.object(module.settings, "data_dir", root / "data"),
                 patch.object(module, "chat", reply),
@@ -237,7 +237,7 @@ class WorkspaceTests(unittest.TestCase):
                 deployment = client.post(deployment_url, json={"token": receipt["deployment_token"]})
                 self.assertEqual(deployment.status_code, 202)
                 job = deployment.json()["job"]
-                self.assertEqual((queue / "pending").read_text(), job)
+                self.assertEqual((queue / "pending").read_text(), f"{job} fixture\n")
                 self.assertEqual(client.get(f"/api/deployments/{job}").json(), {"status": "queued"})
                 self.assertEqual(source.read_text(), '<main class="hero">Demo</main>\n')
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)

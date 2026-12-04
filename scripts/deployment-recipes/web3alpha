@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /root/code/web3alpha
+docker compose up -d --no-deps --build web
+curl -fsS --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8769/healthz > /dev/null

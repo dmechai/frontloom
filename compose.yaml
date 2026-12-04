@@ -22,7 +22,7 @@ services:
     environment:
       ALLOWED_PROJECT_ROOTS: /host
       WRITABLE_PROJECT_ROOTS: /host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host/root/code/web3alpha:/host/root/code/frontloom
-      DEPLOYMENT_PROJECT: ${FRONTLOOM_DEPLOYMENT_PROJECT:-}
+      DEPLOYMENT_PROJECTS: ${FRONTLOOM_DEPLOYMENT_PROJECTS:-}
       ISOLATE_BROWSER_WORKSPACES: "true"
       ALLOW_BROWSER_CHANNEL: "true"
     ports:

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /root/code/frontloom
+compose=(docker compose --profile public)
+"${compose[@]}" build public-workspace
+backup=$(mktemp /tmp/frontloom-workspaces.XXXXXX)
+echo "Workspace backup: $backup"
+"${compose[@]}" exec -T public-workspace tar -C /app/data -cf - . > "$backup"
+"${compose[@]}" up -d --no-deps --no-build public-workspace
+"${compose[@]}" exec -T public-workspace tar -C /app/data -xf - < "$backup"
+curl -fsS --retry 10 --retry-delay 2 --retry-all-errors http://127.0.0.1:8794/api/config > /dev/null
+rm -f -- "$backup"
