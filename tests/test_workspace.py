@@ -198,7 +198,8 @@ class WorkspaceTests(unittest.TestCase):
             queue = root / "deploy"
             queue.mkdir()
             source = root / "index.html"
-            original = "<main>Demo</main>\n"
+            (root / "style.css").write_text(".hero { color: red; }")
+            original = '<link rel="stylesheet" href="style.css"><main>Demo</main>\n'
             source.write_text(original)
             reply = AsyncMock(return_value=json.dumps({"edits": [
                 {"path": "index.html", "old": "<main>Demo</main>", "new": "<main class=\"hero\">Demo</main>"},
@@ -235,7 +236,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertTrue(reply.await_args.kwargs["images"])
-                self.assertIn('+<main class="hero">Demo</main>', proposal["diff"])
+                self.assertIn('<main class="hero">Demo</main>', proposal["diff"])
+                preview = client.get(f"/api/implementation/{project}/preview", params={"token": proposal["token"], "page_id": page})
+                self.assertEqual(preview.status_code, 200, preview.text)
+                self.assertIn('<main class="hero">Demo</main>', preview.json()["html"])
+                self.assertIn('<style>.hero { color: red; }</style>', preview.json()["html"])
                 self.assertEqual(source.read_text(), original)
                 source.write_text("Changed externally")
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
@@ -250,7 +255,7 @@ class WorkspaceTests(unittest.TestCase):
                 job = deployment.json()["job"]
                 self.assertEqual((queue / "pending").read_text(), f"{job} fixture\n")
                 self.assertEqual(client.get(f"/api/deployments/{job}").json(), {"status": "queued"})
-                self.assertEqual(source.read_text(), '<main class="hero">Demo</main>\n')
+                self.assertEqual(source.read_text(), '<link rel="stylesheet" href="style.css"><main class="hero">Demo</main>\n')
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
 
     def test_relay_channel_routes_text_and_image_through_browser_headers(self):

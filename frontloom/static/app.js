@@ -607,6 +607,48 @@ function updateImplementationControls() {
   $('applyImplementation').disabled = implementationBusy || !proposal || !project.writable || Boolean(remaining.length);
   return proposal;
 }
+async function showImplementationPreview(holder, proposal, page, artifact) {
+  const id = project.id;
+  holder.textContent = tr('正在加载待写入效果…', 'Loading proposed appearance…');
+  try {
+    const query = new URLSearchParams({token: proposal.token, page_id: page.id});
+    const {html} = await api(`/implementation/${enc(id)}/preview?${query}`, {cache: 'no-store'});
+    if (!html) {
+      holder.textContent = tr('此页面需要项目运行环境，无法在这里预览。', 'This page requires the project runtime to render.');
+      return;
+    }
+    const frame = node('iframe');
+    frame.setAttribute('sandbox', '');
+    frame.title = tr('待写入的页面效果', 'Proposed page appearance');
+    frame.style.cssText = 'width:100%;height:550px;border:1px solid var(--line);background:white';
+    frame.srcdoc = html;
+    const markup = document.createElement('template');
+    markup.innerHTML = html;
+    const dialogs = [...markup.content.querySelectorAll('dialog')];
+    holder.replaceChildren(node('p', tr('待写入效果 · 静态预览，交互和外部资源需在项目里验证。', 'Proposed appearance · Static preview. Verify interactions and external assets in the running project.'), 'muted small'));
+    if (dialogs.length) {
+      const select = node('select');
+      select.setAttribute('aria-label', tr('预览区域', 'Preview area'));
+      select.add(new Option(tr('主界面', 'Main interface'), ''));
+      dialogs.forEach((dialog, index) => {
+        const title = dialog.querySelector('h1,h2,h3,h4')?.textContent.trim();
+        if (title) select.add(new Option(title, String(index)));
+      });
+      select.onchange = () => {
+        dialogs.forEach((dialog, index) => dialog.toggleAttribute('open', String(index) === select.value));
+        frame.srcdoc = '<!doctype html>' + markup.innerHTML;
+      };
+      holder.append(select);
+    }
+    const comparison = node('div');
+    comparison.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:12px;align-items:start';
+    comparison.append(imageButton(artifact, page.title), frame);
+    holder.append(comparison);
+  } catch (error) {
+    holder.textContent = error.message;
+  }
+}
+
 function renderHandoff() {
   const proposal = updateImplementationControls();
   const receipt = $('implementationReceipt');
@@ -651,6 +693,10 @@ function renderHandoff() {
       }));
     }
     card.append(heading, imageButton(artifact, title));
+    if (proposal && page?.selected && isCurrentApproval(artifact)) {
+      const preview = node('div');
+      card.append(button(tr('对照确认图查看待写入效果', 'Compare proposed appearance with approved design'), () => showImplementationPreview(preview, proposal, page, artifact)), preview);
+    }
     if (page) {
       const brief = node('details', '', 'handoff-brief');
       brief.open = true;
@@ -958,7 +1004,7 @@ $('planImplementation').onclick = () => run($('planImplementation'), async () =>
 }, $('implementationFeedback'));
 $('applyImplementation').onclick = () => run($('applyImplementation'), async () => {
   const {projectId, token} = implementation;
-  if (project?.id !== projectId || !confirm(tr(`将生成的改动写入 ${project.path}？`, `Write the generated changes to ${project.path}?`))) return;
+  if (project?.id !== projectId || !confirm(tr(`确认待写入效果符合确认稿，并写入 ${project.path}？`, `Confirm the proposed appearance matches the approved design and write to ${project.path}?`))) return;
   const receipt = await withImplementationProgress(
     tr('正在复查并写入项目文件…', 'Rechecking and writing project files…'),
     () => api(`/implementation/${enc(projectId)}/apply`, json('POST', {token})),
