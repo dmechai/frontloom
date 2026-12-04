@@ -136,6 +136,7 @@
     <div id="analysisProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="AI page analysis in progress"></progress><span id="analysisProgressText"></span></div>
     <p id="textModelHint" class="muted small hidden"></p>
     <p id="analysisSummary" class="analysis-summary hidden"></p>
+    <p id="briefQueueStatus" class="analysis-summary hidden" role="status" aria-live="polite"></p>
     <div id="pageList" class="page-list"></div>
   </section>
   <section class="panel" id="designPanel">
@@ -144,9 +145,10 @@
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
   <p id="imageModelHint" class="muted small hidden"></p>
-      <label for="designTarget" data-en="Design content">设计内容</label>
+      <label for="designTarget" data-en="Single-page editing target">单页细修目标</label>
       <select id="designTarget"></select>
-      <button class="quiet" id="batchDesign" disabled data-en="Queue missing designs for selected pages">将所选页面加入生图队列</button>
+      <fieldset class="design-queue-picker"><legend data-en="Select multiple pages to queue">多选要加入生图队列的页面</legend><div id="designQueueTargets"></div></fieldset>
+      <button class="quiet" id="batchDesign" disabled data-en="Queue selected pages for design">将所选页面加入生图队列</button>
       <div class="active-models">
         <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
       </div>

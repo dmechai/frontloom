@@ -1,6 +1,10 @@
 const $ = id => document.getElementById(id);
 let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
 let project, config, folderStack = [], selectedFolder;
+let briefDraftQueue = Promise.resolve();
+let briefDraftPending = 0;
+let designQueuePageIds = new Set();
+let designQueueKnownPageIds = new Set();
 let referenceId;
 let generating = false;
 let overview = false;
@@ -184,8 +188,7 @@ function renderAvailability() {
   $('canvasEmpty').textContent = imageOk
     ? tr('生图或导入图片后，设计稿会显示在这里。', 'Generate or import an image to add it to the canvas.')
     : tr('配置图片中转后可生图，也可以直接导入图片。', 'Configure the image relay to generate a design, or import an image.');
-  const draft = $('draftBrief');
-  if (draft) draft.disabled = !textOk;
+  for (const draft of document.querySelectorAll('[data-draft-brief]')) draft.disabled = !textOk;
   const canGenerate = imageOk;
   const aiReady = Boolean(project) && textOk;
   $('analyzeBtn').disabled = !aiReady;
@@ -310,6 +313,8 @@ async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`));
 function openProject(data) {
   if (project?.id !== data.id) {
     overview = false;
+    designQueuePageIds = new Set((data.pages || []).filter(page => page.selected).map(page => page.id));
+    designQueueKnownPageIds = new Set(designQueuePageIds);
     implementation = undefined;
     implementationReceipt = data.write_receipt;
     deploymentJob = undefined;
@@ -361,8 +366,12 @@ function renderPages() {
     if (Array.isArray(page.flows)) info.append(node('small', page.flows.filter(flow => typeof flow === 'string').join(' → ')));
     if (Array.isArray(page.evidence)) info.append(node('small', page.evidence.join(' · ')));
     choice.onchange = () => run(choice, async () => {
-      try { await savePage(page, {selected: choice.checked}); }
-      finally { choice.checked = page.selected; }
+      try {
+        await savePage(page, {selected: choice.checked});
+        if (choice.checked) designQueuePageIds.add(page.id);
+        else designQueuePageIds.delete(page.id);
+        designQueueKnownPageIds.add(page.id);
+      } finally { choice.checked = page.selected; }
       renderWorkspace();
     });
     card.append(choice, info);
@@ -372,44 +381,79 @@ function renderPages() {
 }
 function briefEditor(page) {
   const editor = node('div', '', 'brief-editor');
+  const details = document.createElement('details');
+  details.open = page.briefOpen === true;
+  const summary = node('summary', page.document?.trim() ? tr('查看/编辑 Markdown 功能文档', 'View/edit Markdown functional brief') : tr('展开功能文档文本框（可选）', 'Open the functional brief editor (optional)'));
+  details.append(summary);
   const text = node('textarea', page.document || '');
   text.rows = 8;
   text.setAttribute('aria-label', tr('Markdown 功能文档', 'Markdown functional brief'));
+  details.append(text);
+  details.addEventListener('toggle', () => { page.briefOpen = details.open; });
   const actions = node('div', '', 'button-row actions-left');
-  const draft = button(tr('AI 写功能文档', 'Draft brief with AI'), async () => {
-    if (text.value.trim() && !confirm(tr('用 AI 生成的文档替换当前内容？', 'Replace the current brief with an AI draft?'))) return;
-    const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}), 'text');
-    Object.assign(page, result);
-    text.value = result.document;
-    onBriefSaved(page);
-    renderWorkspace();
-  });
-  draft.id = 'draftBrief';
-  draft.disabled = !(config?.ai_configured || relayReady('text'));
+  const saveHint = node('small', page.document?.trim() ? tr('文档已保存。', 'Brief saved.') : tr('先用 AI 起草或展开文本框手动填写，再保存。', 'Draft with AI or open the editor to write a brief, then save.'), 'muted small');
+  const savedHint = saveHint.textContent;
   const save = button(tr('保存 Markdown', 'Save Markdown'), async () => {
     await savePage(page, {document: text.value});
+    page.briefOpen = true;
     onBriefSaved(page);
+    saveHint.textContent = tr('文档已保存。', 'Brief saved.');
     renderWorkspace();
   });
   save.disabled = true;
-  const saveHint = node('small', page.document?.trim() ? tr('文档已保存。下一步可点「打开该页设计」，或直接到 03 选择它并生成设计图。', 'Brief saved. Click “Open this page in design” or select it in step 03 to generate a design.') : tr('先填写或用 AI 起草文档，再保存。', 'Write or draft a brief, then save it.'), 'muted small');
   text.oninput = () => {
+    page.briefOpen = true;
+    details.open = true;
     save.disabled = text.value === (page.document || '');
     saveHint.textContent = save.disabled ? savedHint : tr('文档有未保存的修改，请保存。', 'Save the changes to this brief.');
   };
-  const savedHint = saveHint.textContent;
-  actions.append(draft, save, button(tr('打开该页设计', 'Open this page in design'), () => {
+  const draft = button(tr('AI 写功能文档', 'Draft brief with AI'), async () => {
+    if (text.value.trim() && !confirm(tr('用 AI 生成的文档替换当前内容？', 'Replace the current brief with an AI draft?'))) return;
+    await enqueueBriefDraft(page, async () => {
+      const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}), 'text');
+      Object.assign(page, result);
+      page.briefOpen = true;
+      details.open = true;
+      text.value = result.document;
+      save.disabled = true;
+      saveHint.textContent = tr('AI 文档已生成并保存，可展开检查或修改。', 'AI brief drafted and saved. Expand it to review or edit.');
+      onBriefSaved(page);
+    });
+  });
+  draft.dataset.draftBrief = 'true';
+  draft.disabled = !(config?.ai_configured || relayReady('text'));
+  const openDesign = button(tr('打开该页设计', 'Open this page in design'), () => {
     if (!page.document?.trim()) {
-      notice($('feedback'), tr('请先保存功能文档，再打开该页的设计工作区。', 'Save the functional brief before opening this page in the design workspace.'));
+      notice($('feedback'), tr('请先生成或保存功能文档，再打开该页的设计工作区。', 'Draft or save the functional brief before opening this page in the design workspace.'));
       return;
     }
     selectDesignTarget(page.id);
     $('feedback').classList.add('hidden');
     document.querySelector('#designTools').scrollIntoView({behavior: 'smooth', block: 'start'});
     $('designTarget').focus();
-  }));
-  editor.append(text, actions, saveHint);
+  });
+  actions.append(draft, save, openDesign);
+  editor.append(details, actions, saveHint);
   return editor;
+}
+async function enqueueBriefDraft(page, action) {
+  const projectId = project.id;
+  briefDraftPending++;
+  const status = $('briefQueueStatus');
+  status.classList.remove('hidden');
+  status.textContent = tr(`文档任务已排队：${briefDraftPending} 项。将逐页顺序生成。`, `Brief tasks queued: ${briefDraftPending}. They will run one page at a time.`);
+  const task = briefDraftQueue.then(async () => {
+    if (project?.id !== projectId) throw new Error(tr('项目已切换，已取消此文档任务。', 'Project changed; this brief task was cancelled.'));
+    status.textContent = tr(`正在为「${page.title}」生成文档；队列剩余 ${briefDraftPending - 1} 项。`, `Drafting “${page.title}”; ${briefDraftPending - 1} task(s) remain in queue.`);
+    await action();
+  });
+  briefDraftQueue = task.catch(() => {});
+  try { await task; }
+  finally {
+    briefDraftPending--;
+    status.textContent = briefDraftPending ? tr(`文档任务队列剩余 ${briefDraftPending} 项。`, `${briefDraftPending} brief task(s) remain in queue.`) : '';
+    status.classList.toggle('hidden', briefDraftPending === 0);
+  }
 }
 function onBriefSaved(page) {
   renderDesignTargets();
@@ -476,6 +520,8 @@ $('addPageForm').onsubmit = event => {
   run(event.submitter, async () => {
     const page = await api('/pages', json('POST', {project_id: project.id, title: $('pageTitle').value.trim(), path: $('pagePath').value, description: $('pagePurpose').value}));
     project.pages.push(page);
+    designQueuePageIds.add(page.id);
+    designQueueKnownPageIds.add(page.id);
     $('pageDialog').close();
     $('addPageForm').reset();
     renderWorkspace();
@@ -492,6 +538,26 @@ function renderDesignTargets() {
   if (!picker.options.length) picker.add(new Option(tr('暂无已保存文档的页面', 'No pages with saved briefs'), ''));
   picker.disabled = !picker.value;
   if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
+  const queue = $('designQueueTargets');
+  queue.replaceChildren();
+  for (const page of project.pages.filter(item => item.selected)) {
+    if (!designQueueKnownPageIds.has(page.id)) {
+      designQueueKnownPageIds.add(page.id);
+      designQueuePageIds.add(page.id);
+    }
+    const label = node('label', '', 'design-queue-option');
+    const checkbox = node('input', '');
+    checkbox.type = 'checkbox';
+    checkbox.checked = designQueuePageIds.has(page.id);
+    checkbox.onchange = () => {
+      if (checkbox.checked) designQueuePageIds.add(page.id);
+      else designQueuePageIds.delete(page.id);
+      renderAvailability();
+    };
+    label.append(checkbox, node('span', page.title));
+    queue.append(label);
+  }
+  if (!queue.children.length) queue.append(node('span', tr('请先在 02 勾选设计页面。', 'Select design pages in step 02 first.'), 'muted small'));
   if (findArtifact(referenceId)?.page_id !== picker.value) referenceId = undefined;
   clearPrompt();
   renderArtifacts();
@@ -944,13 +1010,13 @@ function addDesignVersion(payload, artifact) {
   notice($('designFeedback'), tr('新版本已加入，可以放大预览或确认。', 'New version added. Preview or approve it above.'));
 }
 function pendingDesignPages() {
-  return project?.pages.filter(page => page.selected && !project.artifacts.some(item => item.page_id === page.id && item.brief_revision === page.brief_revision)) ?? [];
+  return project?.pages.filter(page => page.selected && designQueuePageIds.has(page.id) && !project.artifacts.some(item => item.page_id === page.id && item.brief_revision === page.brief_revision)) ?? [];
 }
 $('batchDesign').onclick = () => run($('batchDesign'), async () => {
   const pages = pendingDesignPages();
   if (!pages.length || !confirm(tr(`为 ${pages.length} 个页面生成设计？缺失的功能文档会先由文本模型起草，上游可能收费。`, `Generate designs for ${pages.length} pages? The text model will draft missing briefs first. Your providers may charge.`))) return;
   const id = project.id;
-  overview = project.pages.filter(page => page.selected).length > 1;
+  overview = pages.length > 1;
   referenceId = undefined;
   renderArtifacts();
   clearTimeout(generationNoticeTimer);

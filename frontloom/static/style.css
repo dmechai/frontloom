@@ -113,3 +113,12 @@ button:disabled { opacity: .55; cursor: default; }
 
 #implementationProgress:not(.hidden) { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 13px; }
 #implementationProgress progress { width: 100px; accent-color: #83a874; }
+
+.brief-editor details { margin: 6px 0 10px; }
+.brief-editor details summary { color: var(--soft); cursor: pointer; font-size: 11px; padding: 5px 0; }
+.brief-editor textarea { margin-top: 6px; }
+.design-queue-picker { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.design-queue-picker legend { padding: 0 5px; font-size: 12px; font-weight: 600; }
+#designQueueTargets { display: flex; flex-wrap: wrap; gap: 8px 14px; width: 100%; }
+.design-queue-option { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
+.design-queue-option input { width: 15px; height: 15px; margin: 0; accent-color: #66865a; }
