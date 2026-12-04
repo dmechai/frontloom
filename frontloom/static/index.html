@@ -1,15 +1,115 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=23"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=23">
+<style>
+  html { scroll-padding-top: 76px; }
+  body { background: #f3f6f5; }
+  body > main { max-width: none; margin: 0; padding: 0 0 32px; }
+  .workspace-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 24px; min-height:60px; padding:10px 26px; background:#fff; border-bottom:1px solid #e0e7e4; }
+  .workspace-brand, .workspace-nav { display:flex; align-items:center; gap:12px; }
+  .workspace-brand { color:#182522; text-decoration:none; font-size:20px; font-weight:750; white-space:nowrap; }
+  .workspace-brand span { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; background:#238844; color:#fff; font-size:18px; }
+  .workspace-nav { gap:24px; flex-wrap:wrap; }
+  .workspace-nav a { color:#263630; text-decoration:none; font-size:14px; font-weight:650; padding:7px 0; }
+  .workspace-nav a:first-child { border-bottom:2px solid #278c4b; }
+  .workspace-header .header-tools, .header-model-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .header-model-status span { border:1px solid #dfe7e4; border-radius:20px; padding:4px 9px; font-size:12px; color:#455650; }
+  .header-model-status span[data-ready="true"] { background:#e8f6ec; color:#176234; border-color:#d7ecde; }
+  .workspace-hero { position:relative; isolation:isolate; overflow:hidden; margin:34px auto 14px; padding:24px 26px 32px; max-width:1440px; background:#f8fbf9; border:1px solid #e1ebe5; border-radius:14px; }
+  .workspace-hero::before, .workspace-hero::after { content:''; position:absolute; z-index:-1; right:-2%; top:15%; width:31%; height:88%; border-radius:64% 36% 46% 54%; background:#b9e9c9; transform:rotate(-16deg); }
+  .workspace-hero::after { right:6%; top:30%; width:23%; height:58%; transform:none; border-radius:12px; border-top:20px solid #cddcd5; background:repeating-linear-gradient(#fff 0 15px,#f1f6f3 16px 23px); box-shadow:0 10px 28px #243d3325; }
+  .workspace-hero h1 { margin:0 0 10px; color:#15211c; font-size:clamp(26px,4vw,36px); line-height:1.2; }
+  .workspace-hero p { color:#42544b; max-width:60%; }
+  .workspace-hero a { display:inline-block; margin-top:8px; padding:8px 15px; border-radius:7px; background:#238844; color:#fff; text-decoration:none; }
+  .workspace-hero + .layout { margin-inline:auto; max-width:1440px; padding-inline:clamp(10px,2vw,26px); }
+  #modelSettings { box-sizing:border-box; width:min(942px,calc(100% - 28px)); max-width:none; max-height:calc(100% - 28px); padding:0; border:1px solid #e3e8eb; border-radius:12px; background:#fbfcfc; color:#151c20; box-shadow:0 14px 44px #17222d33; overflow:hidden; }
+  #modelSettings[open] { display:flex; flex-direction:column; }
+  #modelSettings::backdrop { background:rgba(43,54,76,.34); backdrop-filter:blur(1px); }
+  #modelSettings * { box-sizing:border-box; }
+  #modelSettings h2, #modelSettings h3, #modelSettings p { margin:0; }
+  #modelSettings h2 { font-size:22px; line-height:1.3; letter-spacing:0; }
+  #modelSettings h3 { font-size:16px; line-height:1.45; }
+  #modelSettings button { min-height:36px; border-radius:7px; font-size:13px; font-weight:650; }
+  #modelSettings .quiet { background:#f8fafb; color:#182125; border:1px solid #cdd7de; }
+  #modelSettings .primary { background:#238844; color:#fff; border:1px solid #238844; padding-inline:16px; }
+  #modelSettings :focus-visible, .workspace-header :focus-visible { outline:2px solid #2177b6; outline-offset:3px; }
+  .model-heading { position:relative; padding:24px 54px 20px 29px; flex:none; }
+  #modelSettings .model-heading p { margin-top:7px; color:#505c68; font-size:14px; line-height:1.5; }
+  #modelSettings .model-close { position:absolute; top:11px; right:12px; width:32px; min-height:32px; padding:0; border:0; background:transparent; color:#202930; font-size:24px; line-height:1; }
+  .model-body { min-height:0; overflow:auto; padding:0 23px 4px; overscroll-behavior:contain; }
+  .model-overview { display:grid; grid-template-columns:1fr 1.32fr; align-items:center; min-height:96px; padding:16px 18px; border-radius:9px; background:#f0f4f5; }
+  .model-capability { display:flex; align-items:center; gap:16px; min-width:0; }
+  .model-capability + .model-capability { border-left:1px solid #d8e1e5; padding-left:30px; }
+  .capability-icon { display:grid; flex:none; place-items:center; width:52px; height:52px; border-radius:50%; background:#daf0e2; color:#15533a; }
+  .capability-icon.image { background:#f8e9df; color:#a94b21; }
+  .capability-icon svg { width:26px; height:26px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .capability-copy { min-width:0; }
+  .capability-detail { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 6px; margin-top:5px; font-size:13px; }
+  .state-symbol, .model-note-icon { display:inline-grid; flex:none; place-items:center; width:17px; height:17px; border-radius:50%; background:#f7e7d1; color:#77470b; font-size:11px; font-weight:750; }
+  .state-symbol[data-ready="true"], .model-source .model-note-icon { background:#21843e; color:white; }
+  .model-pill { padding:2px 7px; border-radius:6px; background:#e1e8e8; color:#24332d; overflow-wrap:anywhere; }
+  .model-source, .model-notice { display:flex; align-items:flex-start; gap:11px; border-radius:8px; padding:9px 13px; font-size:13px; line-height:1.55; }
+  .model-source { margin-top:14px; background:#e7f5eb; color:#244538; }
+  .model-source .model-note-icon { margin-top:2px; }
+  .model-grid { display:grid; grid-template-columns:1fr 1fr; margin:17px 0 26px; }
+  .model-grid > * { min-width:0; padding:0 13px; }
+  .model-discovery { border-left:1px solid #e5ebed; padding-left:32px; }
+  .model-channel + .model-channel { border-top:1px solid #e5ebed; margin-top:17px; padding-top:16px; }
+  #modelSettings .channel-fields { display:grid; grid-template-columns:1fr; gap:7px; }
+  #modelSettings .model-control { display:grid; align-items:center; grid-template-columns:91px minmax(0,1fr); gap:10px; margin:8px 0 0; font-size:13px; }
+  #modelSettings .model-control :is(input,select) { width:100%; min-width:0; min-height:35px; margin:0; padding:6px 10px; border:1px solid #cfd8de; border-radius:7px; background:#fff; color:#172029; }
+  #modelSettings .check-line { display:flex; gap:7px; align-items:center; margin:8px 0; font-size:13px; }
+  #modelSettings input[type=checkbox] { accent-color:#238844; }
+  #modelSettings .model-help { margin:6px 0; color:#52616b; font-size:12px; }
+  .model-list-heading { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:7px; }
+  .model-list-group { padding:10px 0; border-bottom:1px solid #e5ebed; }
+  .model-list-group:last-child { border-bottom:0; }
+  .model-list-tools { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .model-list-tools strong, .model-list-group summary { font-size:13px; }
+  .model-list-group summary { cursor:pointer; padding:6px 5px; color:#29363e; }
+  .model-list-group summary::marker { color:#257b45; }
+  #modelSettings .model-lookup { margin:5px 0; font-size:13px; color:#425563; overflow-wrap:anywhere; }
+  #modelSettings .model-lookup[data-state="success"] { color:#176234; }
+  #modelSettings .model-lookup[data-state="error"] { color:#962b2b; }
+  #modelSettings .model-checklist { max-height:156px; overflow:auto; }
+  #modelSettings .model-checklist label { display:flex; gap:8px; align-items:baseline; margin:6px; font-size:13px; }
+  #modelSettings .model-checklist span, .model-shortlist li { min-width:0; overflow-wrap:anywhere; }
+  .model-shortlist { margin:4px 0; padding-inline-start:24px; font-size:13px; }
+  .model-current { margin-top:5px; padding:2px 7px 8px; border-radius:7px; background:#edf7f0; }
+  #modelSettings .model-current .model-control { grid-template-columns:minmax(0,1fr); gap:4px; padding-inline:5px; }
+  .model-notice { background:#e9f2fb; padding:12px 18px; }
+  .model-notice .model-note-icon { color:#245eb3; background:transparent; border:1px solid currentColor; margin-top:2px; }
+  #modelSettings .model-notice p { margin-top:3px; font-size:12px; color:#334451; }
+  .model-footer { display:flex; flex:none; justify-content:space-between; align-items:center; gap:12px; padding:17px 23px; background:#fbfcfc; }
+  #modelSettings .model-footer p { font-size:12px; color:#52616b; }
+  #modelSettings .model-footer button { margin-inline-start:auto; flex:none; }
+  #modelSettings .hidden { display:none; }
+  @media(max-width:700px) {
+    .workspace-header { padding-inline:14px; }
+    .workspace-nav { order:3; gap:14px; }
+    .model-heading { padding:18px 48px 14px 16px; }
+    .model-body { padding-inline:14px; }
+    .model-overview, .model-grid { grid-template-columns:1fr; }
+    .model-capability + .model-capability { padding:12px 0 0; margin-top:12px; border-left:0; border-top:1px solid #d8e1e5; }
+    .model-grid > * { padding-inline:0; }
+    .model-discovery { border-left:0; border-top:1px solid #e5ebed; margin-top:17px; padding-top:14px; }
+    .model-footer { padding:10px 14px; }
+  }
+</style></head>
 <body>
-<aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
-<main>
-<header>
-  <div><div class="eyebrow" data-en="FRONTEND DESIGN WORKSPACE">前端设计工作台</div><h1>Front Loom</h1></div>
-  <div class="header-tools"><div class="status" id="modelStatus" role="status"></div><button class="quiet hidden" id="modelSettingsBtn" type="button" aria-haspopup="dialog" data-en="Model settings">模型设置</button><button class="language" id="languageBtn" type="button">EN</button></div>
+<header class="workspace-header">
+  <a class="workspace-brand" href="/"><span aria-hidden="true">✳</span>Front Loom</a>
+  <nav class="workspace-nav"><a href="#workspace" data-en="Workspace">工作台</a><a href="#pagesPanel" data-en="Pages and briefs">页面与文档</a><a href="#designPanel" data-en="Designs">设计审稿</a><a href="#handoff" data-en="Implementation">实现参考</a></nav>
+  <div class="header-tools"><div class="header-model-status" role="status"><span id="textHeaderStatus"></span><span id="imageHeaderStatus"></span></div><button class="quiet" id="modelSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="modelSettings"><span aria-hidden="true">⚙</span> <span data-en="Model settings">模型设置</span></button><button class="language" id="languageBtn" type="button">EN</button></div>
 </header>
+<main id="workspace">
+<section class="workspace-hero">
+  <h1><span data-en="Welcome to">欢迎使用</span><br>Front Loom</h1>
+  <p data-en="From source to design, make frontend redesigns more efficient.">从源码到设计，让前端改版更高效。</p>
+  <a href="#connectPanel" data-en="Get started →">开始使用 →</a>
+</section>
 <div class="layout"><div class="main-column">
-  <section class="panel">
+  <section class="panel" id="connectPanel">
     <div class="panel-title"><div><span class="step">01</span><h3 data-en="Connect source code">连接代码项目</h3></div></div>
     <p class="muted small" data-en="Choose a repository mounted on the Front Loom server. No project upload is needed.">从 Front Loom 服务器已挂载的目录里选择项目，无需上传代码。</p>
     <div class="button-row projects"><div id="projects" class="button-row"></div></div>
@@ -18,9 +118,9 @@
     <noscript>请启用 JavaScript 以使用工作区。</noscript>
     <p id="sourceStatus" class="analysis-summary hidden" role="status"></p>
   </section>
-  <section class="panel">
+  <section class="panel" id="pagesPanel">
     <div class="panel-title"><div><span class="step">02</span><h3 data-en="Pages and functional briefs">页面与功能文档</h3></div></div>
-    <p class="muted small" data-en="AI groups routes and screens into representative page types from the connected source. It can also identify evidence-supported journeys spanning pages. Findings are suggestions, not a complete picture of runtime behavior.">AI 会根据源码把路由和页面归纳为有代表性的页面类型，也会尝试识别有源码证据支持的跨页流程。分析结果是建议，并不代表完整掌握运行时行为。</p>
+    <p class="muted small" data-en="AI groups routes and screens into representative page types from the connected source. It can also identify evidence-supported journeys spanning pages. Findings are suggestions, not a complete picture of runtime behavior.">AI 会把源码中的路由和页面整理成清单，并识别有证据支持的跨页流程。清单不等于出图任务：AI 会建议首轮的少量代表页面，通常 3–5 张；每个勾选页面对应一张设计稿，功能点、弹窗和流程步骤无需各画一张。所有分析发现仍会保留，你可调整勾选后再进入 03。</p>
     <label class="active-model hidden"><span data-en="Text model in use">当前文本模型</span><select id="activeTextModel"></select></label>
     <label for="analysisScope" data-en="Design scope">设计范围</label>
     <select id="analysisScope"><option value="full" data-en="Redesign the whole frontend">重新设计整个前端</option><option value="single" data-en="Redesign one page">只设计/修改一个页面</option></select>
@@ -30,14 +130,14 @@
       <p class="muted small" data-en="Describe a user goal or journey for AI to consider when finding representative pages.">描述希望 AI 在查找代表性页面时考虑的用户目标或流程。</p>
       <textarea id="analysisNotes" rows="3" data-placeholder-en="For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple pages." placeholder="例如：检查用户能否跨页面完成查找商品、加入购物车，并从错误状态恢复。"></textarea>
     <p class="muted small" data-en="For a single-page redesign, describe the target above. AI will inspect other pages for shared style and navigation context; it will not propose redesigning the whole site.">只设计单页时，请在上方写明目标。AI 仍会参考其他页面和共享风格，但不会把它们都列为本次改版对象。</p>
-    <p class="muted small" data-en="Whole-frontend mode selects the AI's proposed page types by default; single-page mode selects the closest match when identified. Review or change selections, then draft or edit and save each page brief. For a single-page redesign, other pages and the shared visual direction remain consistency references.">整体重设计默认勾选 AI 建议的页面类型；单页模式会优先勾选 AI 识别出的最匹配页面。请检查或调整选择，再逐页起草或编辑并保存功能文档。局部设计会参考其他页面和全站视觉风格以保持一致。</p>
+    <p class="muted small" data-en="Whole-frontend mode selects the AI's proposed page types by default; single-page mode selects the closest match when identified. Review or change selections, then draft or edit and save each page brief. For a single-page redesign, other pages and the shared visual direction remain consistency references.">整体重设计时，AI 会建议首轮优先设计的代表页面（通常 3–5 个），并默认只勾选这些页面；页面清单和流程分析仍保留完整。每个勾选页面在 03 对应一张设计稿，不需要为每个功能、弹窗或流程步骤重复出图。请检查勾选、编辑功能文档后再批量生成。单页模式会优先勾选 AI 识别出的目标页面。</p>
     <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 查找页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
     <div id="analysisProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="AI page analysis in progress"></progress><span id="analysisProgressText"></span></div>
     <p id="textModelHint" class="muted small hidden"></p>
     <p id="analysisSummary" class="analysis-summary hidden"></p>
     <div id="pageList" class="page-list"></div>
   </section>
-  <section class="panel">
+  <section class="panel" id="designPanel">
     <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
     <p class="muted small" data-en="Generate selected pages as a batch and review them together. Select a single page to refine it.">可批量生成所选页面的设计并在同一画布审阅。选择单页可继续细修。</p>
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
@@ -127,37 +227,73 @@
   <img id="largeImage" alt="">
   <div class="button-row actions-left"><a id="openImage" target="_blank" rel="noopener" data-en="Open full-size image ↗">打开原图 ↗</a></div>
 </dialog>
-<dialog id="modelSettings" aria-labelledby="modelSettingsTitle">
-  <h3 id="modelSettingsTitle" data-en="Model settings">模型设置</h3>
-  <p class="muted small" data-en="The text API analyzes source and drafts briefs. Image generation can use the same API key or a separate image API if needed.">文本 API 用于分析源码、起草功能文档。生图默认复用同一个 API Key；只有图片接口不同才需要单独配置。</p>
-  <p class="muted small" data-en="Settings stay in this browser. Front Loom forwards each key only for the corresponding model request.">配置保存在此浏览器。调用模型时，Front Loom 仅转发对应中转的密钥。</p>
-  <h5 data-en="Text model relay">文本模型接口</h5>
-  <div class="channel-fields">
-    <label for="relayTextBase"><span data-en="API endpoint">接口地址</span><input id="relayTextBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300"></label>
-    <label for="relayTextKey"><span data-en="API key">API Key</span><input id="relayTextKey" type="password" autocomplete="off" spellcheck="false" maxlength="500"></label>
-    <label><span data-en="Protocol">调用协议</span><select id="relayTextProtocol"><option value="openai">OpenAI</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini generateContent</option></select></label>
+<dialog id="modelSettings" aria-labelledby="modelSettingsTitle" aria-describedby="modelSettingsIntro">
+  <div class="model-heading">
+    <h2 id="modelSettingsTitle" data-en="Model status and settings">模型状态与设置</h2>
+    <p id="modelSettingsIntro" data-en="Check whether text analysis and image generation are ready, and configure channels, switch models, or resolve issues where this deployment allows it.">确认文本分析和图片生成是否就绪，并在部署允许的范围内配置渠道、切换模型或处理故障。</p>
+    <button class="model-close" id="modelSettingsClose" type="button" data-close="modelSettings" autofocus aria-label="关闭模型设置">×</button>
   </div>
-  <div class="channel-discovery">
-    <button type="button" class="quiet" id="fetchTextModels" data-en="Fetch upstream configuration">获取上游配置</button>
+  <div class="model-body">
+    <div class="model-overview" role="status">
+      <div class="model-capability">
+        <span class="capability-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v5H4zM4 13h12M4 17h9M4 21h6m7-4 2 2 3-4"/></svg></span>
+        <div class="capability-copy"><h3 data-en="Text analysis">文本分析</h3><div class="capability-detail"><span class="state-symbol" id="textStateSymbol" aria-hidden="true"></span><strong id="textState"></strong><span class="model-pill hidden" id="textModelPill"></span></div></div>
+      </div>
+      <div class="model-capability">
+        <span class="capability-icon image" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 19l5-7 4 4 4-6 5 9z" fill="currentColor"/><circle cx="7" cy="6" r="1.5"/><circle cx="18" cy="5" r="1.5"/></svg></span>
+        <div class="capability-copy"><h3 data-en="Image generation">图片生成</h3><div class="capability-detail"><span class="state-symbol" id="imageStateSymbol" aria-hidden="true"></span><strong id="imageState"></strong><span class="model-pill hidden" id="imageModelPill"></span></div></div>
+      </div>
+    </div>
+    <div class="model-source" role="status"><span class="model-note-icon" aria-hidden="true">i</span><p id="modelConfigSource"></p></div>
+    <div id="modelEditable" class="model-grid hidden">
+      <div>
+        <section class="model-channel" aria-labelledby="textChannelTitle">
+          <h3 id="textChannelTitle" data-en="Text channel and model">文本渠道与模型</h3>
+          <div class="channel-fields">
+            <label class="model-control"><span data-en="Protocol">渠道协议</span><select id="relayTextProtocol"><option value="openai">OpenAI</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini generateContent</option></select></label>
+            <label class="model-control" for="relayTextBase"><span data-en="API endpoint">接口地址</span><input id="relayTextBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300"></label>
+            <label class="model-control" for="relayTextKey"><span data-en="API key">API Key</span><input id="relayTextKey" type="password" autocomplete="off" spellcheck="false" maxlength="500"></label>
+          </div>
+          <label class="model-control"><span data-en="Text model">文本模型</span><select id="settingsTextModel"></select></label>
+        </section>
+        <section class="model-channel" aria-labelledby="imageChannelTitle">
+          <h3 id="imageChannelTitle" data-en="Image channel and model">图片渠道与模型</h3>
+          <label class="check-line"><input id="relayImageIndependent" type="checkbox" aria-describedby="imageChannelHelp"><span data-en="Use a separate image channel">单独配置图片渠道</span></label>
+          <p class="model-help" id="imageChannelHelp" data-en="By default, images reuse the text endpoint and key. The image model is selected separately.">默认复用文本渠道的接口地址和密钥；图片模型单独选择。</p>
+          <div id="relayImageIndependentFields" class="channel-fields hidden">
+            <label class="model-control"><span data-en="Protocol">渠道协议</span><select id="relayImageProtocol"><option value="openai">OpenAI Images</option><option value="gemini">Gemini generateContent</option></select></label>
+            <label class="model-control" for="relayImageBase"><span data-en="API endpoint">接口地址</span><input id="relayImageBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300"></label>
+            <label class="model-control" for="relayImageKey"><span data-en="API key">API Key</span><input id="relayImageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500"></label>
+          </div>
+          <label class="model-control"><span data-en="Image model">图片模型</span><select id="settingsImageModel"></select></label>
+        </section>
+      </div>
+      <section class="model-discovery" aria-labelledby="modelListTitle">
+        <div class="model-list-heading"><h3 id="modelListTitle" data-en="Get model lists">获取模型列表</h3></div>
+        <div class="model-list-group">
+          <div class="model-list-tools"><strong data-en="Text models">文本模型</strong><button type="button" class="quiet" id="fetchTextModels" aria-describedby="relayTextLookup" data-en="↻ Fetch text list">↻ 获取文本列表</button></div>
+          <p id="relayTextLookup" class="model-lookup" role="status"></p>
+          <details id="relayTextCandidates" class="hidden"><summary><span data-en="Available models (from provider)">可用模型（来自服务商）</span> <span id="relayTextCount"></span></summary><div id="relayTextModels" class="model-checklist"></div></details>
+          <details><summary><span data-en="Candidates (your shortlist)">候选模型（由你维护）</span> <span id="relayTextShortlistCount"></span></summary><ul id="relayTextShortlist" class="model-shortlist"></ul></details>
+          <details class="model-current"><summary><span data-en="Current selection">当前选用模型</span> <span class="model-pill" id="relayTextCurrent"></span></summary><label class="model-control"><span data-en="Current text model">当前文本模型</span><select id="listTextModel"></select></label></details>
+        </div>
+        <div class="model-list-group">
+          <div class="model-list-tools"><strong data-en="Image models">图片模型</strong><button type="button" class="quiet" id="fetchImageModels" aria-describedby="relayImageLookup" data-en="↻ Fetch image list">↻ 获取图片列表</button></div>
+          <p id="relayImageLookup" class="model-lookup" role="status"></p>
+          <details id="relayImageCandidates" class="hidden"><summary><span data-en="Available models (from provider)">可用模型（来自服务商）</span> <span id="relayImageCount"></span></summary><div id="relayImageModels" class="model-checklist"></div></details>
+          <details><summary><span data-en="Candidates (your shortlist)">候选模型（由你维护）</span> <span id="relayImageShortlistCount"></span></summary><ul id="relayImageShortlist" class="model-shortlist"></ul></details>
+          <details class="model-current"><summary><span data-en="Current selection">当前选用模型</span> <span class="model-pill" id="relayImageCurrent"></span></summary><label class="model-control"><span data-en="Current image model">当前图片模型</span><select id="listImageModel"></select></label></details>
+        </div>
+      </section>
+    </div>
+    <div class="model-notice" style="margin-top:16px"><span class="model-note-icon" aria-hidden="true">i</span><div>
+      <strong data-en="Important information">重要说明</strong>
+      <p data-en="Switching models does not start analysis or generation. When you call a model, selected source excerpts, prompts, and design requirements are sent to the configured provider. Revisions also send the selected reference image and revision instructions.">切换模型不会自动分析或出图。调用模型时，选中的源码片段、提示词和设计需求会发送给所配置的服务商；细修还会发送所选底稿和改稿要求。</p>
+      <p data-en="Image generation must be started explicitly and may incur provider charges. You can still write briefs, prepare prompts, import images, and export without a model.">出图须由用户明确触发，且可能产生上游费用。手写文档、整理提示词、导入图片和导出仍可使用。</p>
+    </div></div>
   </div>
-  <p id="relayTextLookup" class="muted small" role="status"></p>
-  <fieldset id="relayTextCandidates" class="model-candidates hidden"><legend data-en="Text model shortlist">备选文本模型</legend><div id="relayTextModels" class="model-checklist"></div></fieldset>
-  <h5 data-en="Image model">图片模型</h5>
-    <label class="check-line"><input id="relayImageIndependent" type="checkbox"><span data-en="Use a separate image API">单独配置图片 API</span></label>
-  <p class="muted small" data-en="When unchecked, image requests reuse the endpoint and API Key above. You can still choose a separate image model below.">不勾选时，生图复用上面的接口地址和 API Key；图片模型仍可单独选择。</p>
-  <div id="relayImageIndependentFields" class="channel-fields hidden">
-    <label for="relayImageBase"><span data-en="Image API endpoint">图片接口地址</span><input id="relayImageBase" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300"></label>
-    <label for="relayImageKey"><span data-en="API key">API Key</span><input id="relayImageKey" type="password" autocomplete="off" spellcheck="false" maxlength="500"></label>
-    <label><span data-en="Image protocol">图片调用协议</span><select id="relayImageProtocol"><option value="openai">OpenAI Images</option><option value="gemini">Gemini generateContent</option></select></label>
-  </div>
-  <div class="channel-discovery">
-    <button type="button" class="quiet" id="fetchImageModels" data-en="Fetch upstream configuration">获取上游配置</button>
-  </div>
-  <p id="relayImageLookup" class="muted small" role="status"></p>
-  <fieldset id="relayImageCandidates" class="model-candidates hidden"><legend data-en="Image model shortlist">备选图片模型</legend><div id="relayImageModels" class="model-checklist"></div></fieldset>
-  <p id="relayStatus" class="muted small" role="status"></p>
-  <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
+  <form method="dialog" class="model-footer"><p id="relayStatus" role="status" class="hidden"></p><button class="primary" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=48" defer></script>
+<script src="/static/app.js?v=49" defer></script>
 </body></html>

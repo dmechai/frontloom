@@ -335,7 +335,8 @@ function renderWorkspace() {
     ? tr(`本次局部设计目标：${project.analysis.target_page || ''}`, `Focused redesign target: ${project.analysis.target_page || ''}`)
     : project.analysis?.scope === 'full' ? tr('本次分析范围：整个前端', 'Analysis scope: full frontend') : '';
   const summary = project.analysis?.summary || '';
-  $('analysisSummary').textContent = [scopeNote, productBrief ? tr(`全局产品说明：\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, journeyDetails ? tr(`跨页面流程：\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
+  const designRecommendation = project.analysis?.scope === 'full' && project.analysis?.design_recommendation ? tr(`首轮出图建议（${project.analysis.recommended_design_count || 0} 张）：${project.analysis.design_recommendation}`, `First-pass design recommendation (${project.analysis.recommended_design_count || 0} images): ${project.analysis.design_recommendation}`) : '';
+  $('analysisSummary').textContent = [scopeNote, designRecommendation, productBrief ? tr(`全局产品说明:\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, journeyDetails ? tr(`跨页面流程:\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
   $('designLocked').classList.add('hidden');
   $('designTools').classList.remove('hidden');
@@ -354,7 +355,7 @@ function renderPages() {
     choice.checked = page.selected;
     choice.setAttribute('aria-label', tr(`选择 ${page.title}`, `Select ${page.title}`));
     const info = node('div', '');
-    info.append(node('strong', page.title), node('small', page.path || ''), node('small', page.purpose || ''));
+    info.append(node('strong', page.title), ...(page.recommended ? [node('span', tr('建议首轮设计', 'Recommended first pass'), 'current-tag')] : []), node('small', page.path || ''), node('small', page.purpose || ''));
     if (Array.isArray(page.flows)) info.append(node('small', page.flows.filter(flow => typeof flow === 'string').join(' → ')));
     if (Array.isArray(page.evidence)) info.append(node('small', page.evidence.join(' · ')));
     const edit = button(tr('编辑功能文档', 'Edit brief'), () => {

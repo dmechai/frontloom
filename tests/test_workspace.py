@@ -163,6 +163,24 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(detail=detail):
                 self.assertIn(expected, module.implementation_error_advice(detail))
 
+    def test_full_analysis_keeps_inventory_but_selects_only_recommended_design_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Home</main>")
+            inventory = {"summary": "Storefront", "recommended_design_count": 2, "design_recommendation": "Cover the main shop and checkout.", "pages": [
+                {"title": f"Screen {i}", "path": f"/screen-{i}", "recommended": i < 2, "features": ["Keep for analysis"]}
+                for i in range(6)
+            ]}
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), patch.object(module, "chat", new_callable=AsyncMock, return_value=json.dumps(inventory)), TestClient(module.app) as client:
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                response = client.post("/api/analyze", json={"project_id": project, "scope": "full"})
+                self.assertEqual(response.status_code, 200, response.text)
+                saved = client.get(f"/api/projects/{project}").json()
+                self.assertEqual(len(saved["pages"]), 6)
+                self.assertEqual(sum(page["selected"] for page in saved["pages"]), 2)
+                self.assertEqual(saved["analysis"]["recommended_design_count"], 2)
+                self.assertEqual(saved["pages"][5]["features"], ["Keep for analysis"])
+
     def test_single_page_analysis_focus_and_full_scope_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
