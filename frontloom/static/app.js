@@ -121,7 +121,12 @@ async function run(control, action, errorArea = $('feedback')) {
     renderAvailability();
   }
 }
-$('modelSettingsBtn').onclick = () => $('modelSettings').showModal();
+$('modelSettingsBtn').onclick = () => {
+  $('modelSettings').showModal();
+  $('modelSettingsClose').focus();
+};
+$('modelSettings').addEventListener('close', () => $('modelSettingsBtn').focus());
+const translateModelLists = [];
 function updateAnalysisScope() {
   const single = $('analysisScope').value === 'single';
   $('targetPageLabel').classList.toggle('hidden', !single);
@@ -136,18 +141,43 @@ function renderAvailability() {
   $('activeTextModel').parentElement.classList.toggle('hidden', !project || !relayReady('text'));
   $('activeImageModel').parentElement.classList.toggle('hidden', !relayReady('image'));
   const imageOk = Boolean(config?.ai_configured) || relayReady('image');
-  $('modelSettingsBtn').classList.toggle('hidden', !config?.channel_configurable);
-  $('modelStatus').textContent = textOk && imageOk ? tr('文本与图片已配置', 'Text and image configured')
-    : textOk ? tr('文本已配置', 'Text configured')
-    : imageOk ? tr('图片已配置', 'Image configured')
-    : tr('模型未配置', 'Models unconfigured');
-  $('textModelHint').classList.toggle('hidden', !project || textOk || !config?.channel_configurable);
-  $('textModelHint').textContent = tr('在页面顶部的「模型设置」配置文本渠道并选择模型，即可分析代码和起草功能文档。', 'Configure the text channel and select a model in Model settings to analyze source code and draft briefs.');
-  $('imageModelHint').classList.toggle('hidden', !project || imageOk || !config?.channel_configurable);
-  $('imageModelHint').textContent = tr('图片模型可复用上方的 API Key；在模型设置里获取并勾选支持生图的模型。若图片接口或密钥不同，再勾选「单独配置图片 API」。', 'Image generation can reuse the API key above. Fetch and select an image-capable model in Model settings. Enable “Use a separate image API” only if its endpoint or key differs.');
-  $('relayStatus').textContent = relayStorageAvailable
+  for (const [kind, title, ready] of [['text', tr('文本', 'Text'), textOk], ['image', tr('图片', 'Image'), imageOk]]) {
+    const state = !config ? tr('状态未知', 'Status unknown') : ready ? tr('已就绪', 'Ready') : !relayConnected(kind) ? tr('缺少渠道', 'Channel missing') : tr('未选模型', 'No model selected');
+    const model = relayReady(kind) ? relay[`${kind}Model`] : config?.ai_configured ? tr('服务端配置', 'Server configuration') : '';
+    const header = $(`${kind}HeaderStatus`);
+    const symbol = $(`${kind}StateSymbol`);
+    const pill = $(`${kind}ModelPill`);
+    const headerText = tr(`${title}：${state}`, `${title}: ${state}`);
+    if (header.textContent !== headerText) header.textContent = headerText;
+    if ($(`${kind}State`).textContent !== state) $(`${kind}State`).textContent = state;
+    if (pill.textContent !== model) pill.textContent = model;
+    pill.classList.toggle('hidden', !model);
+    header.dataset.ready = symbol.dataset.ready = String(ready);
+    const mark = ready ? '✓' : config ? '!' : '…';
+    if (symbol.textContent !== mark) symbol.textContent = mark;
+  }
+  $('modelEditable').classList.toggle('hidden', !config?.channel_configurable);
+  const source = !config
+    ? tr('尚未确认配置来源。请关闭对话框并检查工作台连接。', 'The configuration source is not yet known. Close this dialog and check the workspace connection.')
+    : !config.channel_configurable
+      ? tr('当前使用服务端配置。此部署不允许在浏览器中编辑渠道或获取模型列表；需要启用功能、切换模型或恢复连接时，请联系管理员。', 'This deployment uses server configuration. Browser editing and model discovery are disabled. Contact your administrator to enable a capability, switch models, or restore access.')
+      : config.ai_configured
+        ? tr('此部署允许在浏览器中配置渠道。未就绪的浏览器渠道将使用服务端配置。', 'This deployment allows browser configuration. Channels that are not ready in the browser fall back to server settings.')
+        : tr('此部署允许在浏览器中配置渠道。设置会自动保存；图片可复用文本渠道并使用不同的模型。', 'This deployment allows browser configuration. Changes save automatically, and images can reuse the text channel with a different model.');
+  if ($('modelConfigSource').textContent !== source) $('modelConfigSource').textContent = source;
+  $('textModelHint').classList.toggle('hidden', !project || textOk);
+  $('textModelHint').textContent = config?.channel_configurable
+    ? tr('文本分析和 AI 起草暂不可用，请在「模型设置」检查文本渠道和模型。仍可手动编辑文档。', 'Analysis and AI drafting are unavailable. Check the text channel and model in Model settings. You can still edit briefs manually.')
+    : tr('文本分析和 AI 起草暂不可用，请联系管理员。仍可手动编辑文档。', 'Analysis and AI drafting are unavailable. Contact your administrator. You can still edit briefs manually.');
+  $('imageModelHint').classList.toggle('hidden', !project || imageOk);
+  $('imageModelHint').textContent = config?.channel_configurable
+    ? tr('出图暂不可用，请在「模型设置」检查图片渠道和模型。仍可导入图片。', 'Generation is unavailable. Check the image channel and model in Model settings. You can still import images.')
+    : tr('出图暂不可用，请联系管理员。仍可导入图片。', 'Generation is unavailable. Contact your administrator. You can still import images.');
+  $('relayStatus').classList.toggle('hidden', !config?.channel_configurable);
+  const storage = relayStorageAvailable
     ? tr('配置已保存在此浏览器。清空输入框可删除对应配置。', 'Settings are saved in this browser. Clear a field to remove its saved value.')
     : tr('浏览器无法保存配置，当前页面仍可使用。', 'This browser could not save your settings. They still work on this page.');
+  if ($('relayStatus').textContent !== storage) $('relayStatus').textContent = storage;
   $('canvasEmpty').textContent = imageOk
     ? tr('生图或导入图片后，设计稿会显示在这里。', 'Generate or import an image to add it to the canvas.')
     : tr('配置图片中转后可生图，也可以直接导入图片。', 'Configure the image relay to generate a design, or import an image.');
@@ -187,6 +217,9 @@ function translate() {
   }
   $('targetPage').setAttribute('aria-label', tr('想修改哪个页面或区域？', 'Which page or area do you want to change?'));
   $('languageBtn').textContent = tr('EN', '中文');
+  $('languageBtn').setAttribute('aria-label', tr('Switch to English', '切换到简体中文'));
+  $('modelSettingsClose').setAttribute('aria-label', tr('关闭模型设置', 'Close model settings'));
+  for (const update of translateModelLists) update();
   renderAvailability();
 }
 
@@ -398,7 +431,9 @@ $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
   const progress = $('analysisProgress');
   const progressText = $('analysisProgressText');
   const started = Date.now();
-  progress.classList.remove('hidden', 'complete');
+  progress.classList.remove('hidden', 'complete', 'error');
+  progress.setAttribute('role', 'status');
+  progress.setAttribute('aria-live', 'polite');
   progressText.textContent = tr('正在读取源码片段并分析代表性页面… 已等待 0 秒。', 'Reading source excerpts and analyzing representative pages… 0s elapsed.');
   const timer = setInterval(() => {
     const seconds = Math.floor((Date.now() - started) / 1000);
@@ -410,13 +445,19 @@ $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
       await loadProject(id);
       const count = Array.isArray(result.pages) ? result.pages.length : 0;
       progress.classList.add('complete');
+      progress.classList.remove('error');
+      progress.setAttribute('role', 'status');
+      progress.setAttribute('aria-live', 'polite');
       progressText.textContent = tr(`分析完成：找到 ${count} 个候选页面类型。请检查并勾选要设计的页面。`, `Analysis complete: ${count} candidate page types found. Review and select the ones to design.`);
       setTimeout(() => progress.classList.add('hidden'), 8000);
     }
   } catch (error) {
-    progress.classList.add('complete');
-    progressText.textContent = tr('分析未完成，请查看上方错误提示后重试。', 'Analysis did not complete. Check the error message above and try again.');
-    setTimeout(() => progress.classList.add('hidden'), 8000);
+    progress.classList.add('error');
+    progress.classList.remove('complete');
+    progressText.textContent = tr(`分析未完成：${error.message}。可检查模型设置、服务状态后重试。`, `Analysis failed: ${error.message}. Check model settings/service status and retry.`);
+    progress.setAttribute('role', 'alert');
+    progress.setAttribute('aria-live', 'assertive');
+    progress.classList.remove('hidden');
     throw error;
   } finally {
     clearInterval(timer);
@@ -694,7 +735,9 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   const lookup = $(`${prefix}Lookup`);
   const shortlistPanel = $(`${prefix}Candidates`);
   const checklist = $(`${prefix}Models`);
-  const selectors = kind === 'text' ? [$('activeTextModel')] : [$('activeImageModel')];
+  const selectors = [$(`active${title}Model`), $(`settings${title}Model`), $(`list${title}Model`)];
+  const shortlistOutput = $(`${prefix}Shortlist`);
+  const currentOutput = $(`${prefix}Current`);
   const fetchButton = $(`fetch${title}Models`);
   const connectionFields = [$(`${prefix}Base`), $(`${prefix}Key`)];
   const lookupFields = [...connectionFields, $(`${prefix}Protocol`)];
@@ -702,18 +745,51 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   const listKey = `${kind}Models`;
   const shortlistKey = `${kind}Shortlist`;
   let lookupRevision = 0;
+  let lookupState = 'idle';
+  let lookupError = '';
+  let lookupTime;
+  function renderLookup() {
+    const count = (relay[listKey] || []).length;
+    const reason = lookupError instanceof TypeError ? tr('无法连接服务，请检查网络', 'network connection failed') : lookupError?.message || tr('服务未返回详细原因', 'the service gave no details');
+    const states = {
+      idle: tr('按需获取上游模型列表。', 'Fetch the upstream list when needed.'),
+      missing: tr('请先填写对应渠道的接口地址和 API Key。', 'Enter the channel endpoint and API key first.'),
+      loading: tr('正在获取模型…', 'Fetching models…'),
+      success: tr(`获取成功 · 共 ${count} 个模型。勾选以加入候选。`, `List fetched · ${count} models. Check models to add them to your shortlist.`),
+      empty: tr('上游未返回模型。请检查渠道和权限后重试。', 'The provider returned no models. Check the channel and permissions, then retry.'),
+      error: tr(`获取失败：${reason}。请检查渠道后重试；已有候选和选择未变更。`, `Could not fetch the list: ${reason}. Check the channel and retry. Your shortlist and selection are unchanged.`),
+    };
+    lookup.dataset.state = lookupState;
+    const lastUpdate = lookupState === 'success' && lookupTime ? lookupTime.toLocaleString(tr('zh-CN', 'en')) : '';
+    lookup.textContent = states[lookupState] + (lastUpdate ? tr(` 上次更新：${lastUpdate}`, ` Last updated: ${lastUpdate}`) : '');
+    const retry = ['error', 'empty'].includes(lookupState);
+    const fetchLabel = kind === 'text' ? tr('↻ 获取文本列表', '↻ Fetch text list') : tr('↻ 获取图片列表', '↻ Fetch image list');
+    fetchButton.textContent = retry ? tr('↻ 重试', '↻ Retry') : fetchLabel;
+    fetchButton.setAttribute('aria-label', retry ? (kind === 'text' ? tr('重新获取文本模型列表', 'Retry fetching text models') : tr('重新获取图片模型列表', 'Retry fetching image models')) : fetchLabel);
+  }
+  function renderSelection() {
+    currentOutput.textContent = relay[modelKey] || tr('未选择', 'None selected');
+  }
   function renderSelectors() {
     const shortlist = relay[shortlistKey] || [];
     if (!shortlist.includes(relay[modelKey])) relay[modelKey] = shortlist[0] || '';
     for (const select of selectors) {
-      select.replaceChildren(...shortlist.map(model => new Option(model, model)));
+      select.replaceChildren(...(shortlist.length ? shortlist.map(model => new Option(model, model)) : [new Option(tr('暂无候选模型', 'No candidate models'), '')]));
       select.value = relay[modelKey];
+      select.disabled = !shortlist.length;
     }
+    renderSelection();
+  }
+  function renderShortlist() {
+    const shortlist = relay[shortlistKey] || [];
+    $(`${prefix}ShortlistCount`).textContent = `(${shortlist.length})`;
+    shortlistOutput.replaceChildren(...(shortlist.length ? shortlist : [tr('暂无候选模型', 'No candidate models')]).map(model => node('li', model)));
   }
   function renderChecklist() {
     const models = relay[listKey] || [];
     const shortlist = new Set(relay[shortlistKey] || []);
     shortlistPanel.classList.toggle('hidden', !models.length);
+    $(`${prefix}Count`).textContent = `(${models.length})`;
     checklist.replaceChildren(...models.map(model => {
       const label = document.createElement('label');
       const checkbox = document.createElement('input');
@@ -726,35 +802,51 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   }
   renderSelectors();
   renderChecklist();
+  renderShortlist();
+  renderLookup();
+  translateModelLists.push(() => { renderSelectors(); renderShortlist(); renderLookup(); });
   checklist.onchange = () => {
     relay[shortlistKey] = Array.from(checklist.querySelectorAll('input:checked'), input => input.value);
     renderSelectors();
+    renderShortlist();
     saveRelay();
   };
   for (const select of selectors) select.onchange = () => {
     relay[modelKey] = select.value;
     for (const other of selectors) other.value = select.value;
+    renderSelection();
     saveRelay();
   };
-  for (const field of lookupFields) field.addEventListener('input', () => {
+  function invalidateLookup(clearModels) {
     lookupRevision++;
-    lookup.textContent = '';
-    if (connectionFields.includes(field)) {
+    lookupState = 'idle';
+    renderLookup();
+    if (clearModels) {
       relay[listKey] = [];
       relay[shortlistKey] = [];
       renderSelectors();
       renderChecklist();
+      renderShortlist();
       saveRelay();
     }
-  });
+  }
+  for (const field of lookupFields) field.addEventListener('input', () => invalidateLookup(connectionFields.includes(field)));
+  if (kind === 'image') {
+    for (const part of ['Base', 'Key', 'Protocol']) $(`relayText${part}`).addEventListener('input', () => {
+      if (!relay.imageIndependent) invalidateLookup(part !== 'Protocol');
+    });
+    $('relayImageIndependent').addEventListener('change', () => invalidateLookup(true));
+  }
   fetchButton.onclick = async () => {
     if (!relayConnected(kind)) {
-      lookup.textContent = tr('请先填写接口地址和 API Key。', 'Enter the relay endpoint and API Key first.');
+      lookupState = 'missing';
+      renderLookup();
       return;
     }
     const revision = lookupRevision;
     fetchButton.disabled = true;
-    lookup.textContent = tr('正在获取模型…', 'Fetching models…');
+    lookupState = 'loading';
+    renderLookup();
     try {
       const {models} = await api(`/models/${kind}`, {method: 'POST'}, kind);
       if (revision !== lookupRevision) return;
@@ -763,12 +855,19 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
       relay[shortlistKey] = (relay[shortlistKey] || []).filter(model => available.has(model));
       renderSelectors();
       renderChecklist();
+      renderShortlist();
+      if (models.length) shortlistPanel.open = true;
       saveRelay();
-      lookup.textContent = models.length ? tr(`已获取 ${models.length} 个模型。勾选要加入备选的模型。`, `Found ${models.length} models. Check the models to keep available.`) : tr('上游未返回模型。', 'The upstream returned no models.');
+      lookupTime = new Date();
+      lookupState = models.length ? 'success' : 'empty';
     } catch (error) {
-      if (revision === lookupRevision) lookup.textContent = error.message;
+      if (revision === lookupRevision) {
+        lookupState = 'error';
+        lookupError = error;
+      }
     } finally {
       fetchButton.disabled = false;
+      renderLookup();
     }
   };
 }
@@ -843,7 +942,7 @@ function pendingDesignPages() {
 }
 $('batchDesign').onclick = () => run($('batchDesign'), async () => {
   const pages = pendingDesignPages();
-  if (!pages.length || !confirm(tr(`为 ${pages.length} 个页面生成设计？缺失的功能文档会先由文本模型起草。`, `Generate designs for ${pages.length} pages? The text model will draft missing briefs first.`))) return;
+  if (!pages.length || !confirm(tr(`为 ${pages.length} 个页面生成设计？缺失的功能文档会先由文本模型起草，上游可能收费。`, `Generate designs for ${pages.length} pages? The text model will draft missing briefs first. Your providers may charge.`))) return;
   const id = project.id;
   overview = project.pages.filter(page => page.selected).length > 1;
   referenceId = undefined;

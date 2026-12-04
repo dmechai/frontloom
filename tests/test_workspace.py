@@ -114,6 +114,27 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(relay.await_count, 3)
         module.asyncio.run(exercise())
 
+    def test_analysis_surfaces_relay_failure_detail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Home</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), patch.object(module, "chat", new_callable=AsyncMock, side_effect=module.HTTPException(504, "中继连续超时")), TestClient(module.app) as client:
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                response = client.post("/api/analyze", json={"project_id": project})
+                self.assertEqual(response.status_code, 504)
+                self.assertIn("中继连续超时", response.json()["detail"])
+
+    def test_analysis_wraps_unexpected_failure_without_leaking_exception_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Home</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), patch.object(module, "chat", new_callable=AsyncMock, side_effect=RuntimeError("private trace")), TestClient(module.app) as client:
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                response = client.post("/api/analyze", json={"project_id": project})
+                self.assertEqual(response.status_code, 502)
+                self.assertIn("RuntimeError", response.json()["detail"])
+                self.assertNotIn("private trace", response.json()["detail"])
+
     def test_implementation_error_advice(self):
         cases = [
             ("Source changed since proposal", "重新打开项目"),
