@@ -969,6 +969,12 @@ $('applyImplementation').onclick = () => run($('applyImplementation'), async () 
   implementation = undefined;
   implementationReceipt = receipt;
   renderHandoff();
+  const message = receipt.deployment_token
+    ? tr('写入成功。源码已更新，点击「重新部署当前项目」即可让新版生效。', 'Write succeeded. Redeploy the current project to put the changes live.')
+    : tr('写入成功。源码已更新。', 'Write succeeded. The source files were updated.');
+  const feedback = $('implementationFeedback');
+  notice(feedback, message);
+  feedback.focus({preventScroll: true});
 }, $('implementationFeedback'));
 $('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
   if (deploymentJob || !confirm(tr(`重新部署当前项目「${project.name}」？`, `Redeploy the current project “${project.name}”?`))) return;

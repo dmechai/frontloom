@@ -88,7 +88,7 @@
       <button class="primary hidden" id="deployImplementation" data-en="Redeploy current project">重新部署当前项目</button>
       <button class="primary hidden" id="applyImplementation" disabled data-en="Write to project">写入项目</button>
     </div>
-    <p id="implementationFeedback" role="status" class="hidden"></p>
+    <p id="implementationFeedback" role="status" tabindex="-1" class="analysis-summary hidden"></p>
     <div id="implementationProgress" class="hidden" role="status"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText"></span></div>
     <p id="implementationValidation" class="muted small hidden"></p>
     <details id="implementationReview" class="hidden">
@@ -159,5 +159,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=46" defer></script>
+<script src="/static/app.js?v=47" defer></script>
 </body></html>
