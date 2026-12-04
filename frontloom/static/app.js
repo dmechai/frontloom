@@ -7,6 +7,7 @@ let overview = false;
 let implementation;
 let implementationBusy = false;
 let implementationReceipt;
+let deploymentJob;
 let generationNoticeTimer;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
 const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayTextProtocol: 'textProtocol', relayImageProtocol: 'imageProtocol'};
@@ -275,8 +276,9 @@ function openProject(data) {
     activeBrief = undefined;
     overview = false;
     implementation = undefined;
-    implementationReceipt = undefined;
-    try { implementationReceipt = JSON.parse(localStorage.getItem(`frontloom-write:${data.id}`)); }
+    implementationReceipt = data.write_receipt;
+    deploymentJob = undefined;
+    try { implementationReceipt ??= JSON.parse(localStorage.getItem(`frontloom-write:${data.id}`)); }
     catch { /* The receipt stays available during this session. */ }
     $('implementationFeedback').classList.add('hidden');
     referenceId = undefined;
@@ -607,6 +609,8 @@ function updateImplementationControls() {
 function renderHandoff() {
   const proposal = updateImplementationControls();
   const receipt = $('implementationReceipt');
+  $('deployImplementation').classList.toggle('hidden', !implementationReceipt?.deployment_token);
+  $('deployImplementation').disabled = Boolean(deploymentJob);
   receipt.classList.toggle('hidden', !implementationReceipt);
   if (implementationReceipt) {
     const {files, at} = implementationReceipt;
@@ -917,17 +921,41 @@ $('planImplementation').onclick = () => run($('planImplementation'), async () =>
 $('applyImplementation').onclick = () => run($('applyImplementation'), async () => {
   const {projectId, token} = implementation;
   if (project?.id !== projectId || !confirm(tr(`将生成的改动写入 ${project.path}？`, `Write the generated changes to ${project.path}?`))) return;
-  const {files} = await withImplementationProgress(
+  const receipt = await withImplementationProgress(
     tr('正在复查并写入项目文件…', 'Rechecking and writing project files…'),
     () => api(`/implementation/${enc(projectId)}/apply`, json('POST', {token})),
   );
-  const receipt = {files, at: new Date().toISOString()};
   try { localStorage.setItem(`frontloom-write:${projectId}`, JSON.stringify(receipt)); }
   catch { /* The receipt stays available during this session. */ }
   if (project?.id !== projectId) return;
   implementation = undefined;
   implementationReceipt = receipt;
   renderHandoff();
+}, $('implementationFeedback'));
+$('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
+  if (deploymentJob || !confirm(tr('用刚写入的源码重新构建并更新域名服务？', 'Rebuild and deploy the site from the updated source?'))) return;
+  const id = project.id;
+  const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: implementationReceipt.deployment_token}));
+  deploymentJob = job;
+  const feedback = $('implementationFeedback');
+  try {
+    for (let attempt = 0; attempt < 300 && project?.id === id; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const result = await api(`/deployments/${enc(job)}`).catch(() => null);
+      if (project?.id !== id) return;
+      if (result?.status === 'succeeded') {
+        notice(feedback, tr('部署成功。刷新页面即可查看新版。', 'Deployment succeeded. Refresh to view the new version.'));
+        return;
+      }
+      if (result?.status === 'failed') throw new Error(tr('部署失败。请查看部署服务日志。', 'Deployment failed. Check the deployment service logs.'));
+      notice(feedback, result?.status === 'building'
+        ? tr('正在构建新版…', 'Building the new version…')
+        : tr('部署处理中，服务重启时可能短暂断开…', 'Deploying. The service may briefly disconnect during restart…'));
+    }
+    if (project?.id === id) notice(feedback, tr('部署仍未返回结果，请查看部署服务日志。', 'Deployment status timed out. Check the deployment service logs.'));
+  } finally {
+    if (deploymentJob === job) deploymentJob = undefined;
+  }
 }, $('implementationFeedback'));
 function downloadExport(approvedOnly) {
   if (project) location.href = `/api/export/${enc(project.id)}?approved_only=${approvedOnly}`;

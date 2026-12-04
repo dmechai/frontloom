@@ -128,3 +128,9 @@ python3 -m unittest discover -s tests -v
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+### 从 Front Loom 重新部署域名实例
+
+域名实例可为一个固定项目开启「重新构建并部署」。将 `FRONTLOOM_DEPLOYMENT_PROJECT` 设为与项目连接时相同的容器路径，将 `FRONTLOOM_DEPLOYMENT_QUEUE` 设为宿主机的专用队列目录。Front Loom 自身的部署可使用 `/host/root/code/frontloom`。管理员应安装一份 `scripts/deploy-domain.sh` 到项目外的受控位置，并通过 systemd 定时调用，参数依次为宿主机仓库目录和队列目录。该脚本只构建和重启 Compose 的 `public-workspace` 服务，备份并恢复工作区数据，然后检查服务是否响应。应用容器无需访问 Docker socket。该入口仅应向有权部署这个站点的受信任用户开放。
+
+在 04 成功写入配置的项目后，可以点「重新构建并部署」并等待结果。部署失败时检查宿主机部署服务日志，其中会记录排查信息和工作区归档路径。

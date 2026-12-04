@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import zipfile
+from datetime import datetime, timezone
 from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
@@ -36,6 +37,8 @@ class Settings(BaseSettings):
     data_dir: Path = Path("./data")
     allowed_project_roots: str = "/workspace"
     writable_project_roots: str = ""
+    deployment_project: str = ""
+    deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
     model_name: str = "gpt-4o-mini"
@@ -1017,7 +1020,48 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
             for _, pair in staged:
                 for temporary in pair:
                     temporary.unlink(missing_ok=True)
-    return {"files": list(plan["files"])}
+    files = list(plan["files"])
+    receipt = {"files": files, "at": datetime.now(timezone.utc).isoformat()}
+    if settings.deployment_project and root == Path(settings.deployment_project):
+        receipt["deployment_token"] = uuid4().hex
+    store(project_id, {"write_receipt": receipt})
+    return receipt
+
+
+@app.post("/api/implementation/{project_id}/deploy", status_code=202)
+def request_deployment(project_id: str, payload: ApplyImplementationInput) -> dict[str, str]:
+    project = project_record(project_id)
+    if (not settings.deployment_project or not project.get("writable")
+            or project_path(project_id) != Path(settings.deployment_project)
+            or project.get("write_receipt", {}).get("deployment_token") != payload.token):
+        raise HTTPException(403, "Deployment is available after a successful write to the configured project.")
+    queue = settings.deployment_queue
+    job = uuid4().hex
+    with implementation_lock:
+        if (queue / "pending").exists():
+            raise HTTPException(409, "A deployment is already queued or running.")
+        try:
+            (queue / job).write_text("queued", encoding="ascii")
+            temporary = queue / f"{job}.request"
+            temporary.write_text(job, encoding="ascii")
+            os.link(temporary, queue / "pending")
+            temporary.unlink()
+        except FileExistsError as exc:
+            raise HTTPException(409, "A deployment is already queued or running.") from exc
+        except OSError as exc:
+            raise HTTPException(503, "The deployment worker is unavailable.") from exc
+    return {"job": job}
+
+
+@app.get("/api/deployments/{job}")
+def deployment_status(job: str) -> dict[str, str]:
+    if not settings.deployment_project or not re.fullmatch(r"[0-9a-f]{32}", job):
+        raise HTTPException(404, "Deployment not found.")
+    try:
+        return {"status": (settings.deployment_queue / job).read_text(encoding="ascii").strip()}
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Deployment not found.") from exc
+
 
 
 @app.get("/api/export/{project_id}")

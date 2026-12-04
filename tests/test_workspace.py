@@ -191,6 +191,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_approved_design_proposal_writes_only_after_review_and_rejects_stale_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            queue = root / "deploy"
+            queue.mkdir()
             source = root / "index.html"
             original = "<main>Demo</main>\n"
             source.write_text(original)
@@ -200,6 +202,8 @@ class WorkspaceTests(unittest.TestCase):
             with (
                 patch.object(module.settings, "allowed_project_roots", tmp),
                 patch.object(module.settings, "writable_project_roots", tmp),
+                patch.object(module.settings, "deployment_project", tmp),
+                patch.object(module.settings, "deployment_queue", queue),
                 patch.object(module.settings, "data_dir", root / "data"),
                 patch.object(module, "chat", reply),
             ):
@@ -226,7 +230,15 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
                 self.assertEqual(source.read_text(), "Changed externally")
                 source.write_text(original)
-                self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).json(), {"files": ["index.html"]})
+                deployment_url = f"/api/implementation/{project}/deploy"
+                self.assertEqual(client.post(deployment_url, json={"token": "unverified"}).status_code, 403)
+                receipt = client.post(apply_url, json={"token": proposal["token"]}).json()
+                self.assertEqual(receipt["files"], ["index.html"])
+                deployment = client.post(deployment_url, json={"token": receipt["deployment_token"]})
+                self.assertEqual(deployment.status_code, 202)
+                job = deployment.json()["job"]
+                self.assertEqual((queue / "pending").read_text(), job)
+                self.assertEqual(client.get(f"/api/deployments/{job}").json(), {"status": "queued"})
                 self.assertEqual(source.read_text(), '<main class="hero">Demo</main>\n')
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
 
