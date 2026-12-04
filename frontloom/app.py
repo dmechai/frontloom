@@ -697,7 +697,7 @@ def review_is_current(project: dict[str, Any], artifact: dict[str, Any]) -> bool
     if artifact["page_id"] == "direction":
         return True
     page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
-    return bool(page and page.get("document", "").strip() and artifact.get("reviewed_revision") == brief_revision(page))
+    return bool(page and page.get("document", "").strip() and (artifact.get("reviewed_revision") or artifact.get("brief_revision")) == brief_revision(page))
 
 
 def design_request(payload: GenerateInput) -> tuple[str, dict[str, Any], Path | None]:

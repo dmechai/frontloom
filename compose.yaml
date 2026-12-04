@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
     environment:
       ALLOWED_PROJECT_ROOTS: /host
-      WRITABLE_PROJECT_ROOTS: /host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host/root/code/web3alpha
+      WRITABLE_PROJECT_ROOTS: /host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host/root/code/web3alpha:/host/root/code/frontloom
       ISOLATE_BROWSER_WORKSPACES: "true"
       ALLOW_BROWSER_CHANNEL: "true"
     ports:
@@ -32,3 +32,4 @@ services:
       - /:/host:ro
       - ${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}
       - /root/code/web3alpha:/host/root/code/web3alpha
+      - /root/code/frontloom:/host/root/code/frontloom

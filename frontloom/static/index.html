@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=21"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=22"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -54,6 +54,7 @@
         <div class="canvas-toolbar">
           <span class="muted" data-en="Drag the background to pan. Drag a title to move a design.">拖动空白处平移，拖动稿件标题移动图片。</span>
           <div class="canvas-controls">
+            <button id="canvasOverview" class="quiet hidden" type="button" aria-pressed="false">多页总览</button>
             <button id="canvasZoomOut" class="quiet" type="button" data-en="Zoom out">缩小</button>
             <output id="canvasZoom">100%</output>
             <button id="canvasZoomIn" class="quiet" type="button" data-en="Zoom in">放大</button>
@@ -100,8 +101,8 @@
   <h3 data-en="Choose a server directory">选择服务器目录</h3>
   <nav id="folderBreadcrumbs" class="folder-breadcrumbs" aria-label="目录路径"></nav>
   <div id="folderItems" class="folder-items" role="list"></div>
+  <label class="folder-write-option"><input type="checkbox" id="projectWritable"><span data-en="Allow reviewed changes">允许写入审阅后的改动</span></label>
   <div class="actions"><button class="quiet" data-close="folderDialog" data-en="Cancel">取消</button><button class="primary" id="connectFolder" disabled data-en="Connect this directory">连接此目录</button></div>
-  <label><input type="checkbox" id="projectWritable"> <span data-en="Allow writing reviewed changes to this project">允许将审阅后的改动写入此项目</span></label>
   <p id="folderSelection" class="muted small" role="status" data-en="No folder selected">选择一列中的文件夹作为项目</p>
   <p id="folderError" class="error" role="status"></p>
 </dialog>
@@ -151,5 +152,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=39" defer></script>
+<script src="/static/app.js?v=40" defer></script>
 </body></html>

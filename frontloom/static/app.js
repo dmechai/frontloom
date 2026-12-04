@@ -3,6 +3,7 @@ let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
 let project, config, folderStack = [], selectedFolder, activeBrief;
 let referenceId;
 let generating = false;
+let overview = false;
 let implementation;
 let implementationBusy = false;
 let generationNoticeTimer;
@@ -81,9 +82,9 @@ async function api(path, options = {}, relayKind) {
   if (!response.ok) {
     const detail = typeof result.detail === 'string' ? result.detail : Array.isArray(result.detail) ? result.detail.map(item => item.msg).join(' ') : '';
     const errors = {
-      403: tr('此入口无法访问服务器工作区。', 'This entry point cannot access the server workspace.'),
+      403: detail === 'Project is outside WRITABLE_PROJECT_ROOTS or read-only.' ? tr('该项目目录未开放写入。可取消勾选后以只读方式连接。', 'This project directory is not writable. Uncheck write access to connect read-only.') : detail,
       413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
-      409: tr('文档已更新。请重新打开项目，核对最新版后再确认。', 'The brief changed. Reopen the project and review its latest version.'),
+      409: detail,
       422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
       503: detail || tr('请在页面顶部的「模型设置」填写对应渠道。', 'Configure the corresponding channel in Model settings at the top of the page.'),
     };
@@ -156,7 +157,7 @@ function renderAvailability() {
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
   $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求重新生成', 'Generate revision') : tr('生成设计图', 'Generate design');
   const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
-  const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  const hasTarget = !overview && Boolean(selectedPage?.selected && selectedPage.document?.trim());
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !hasTarget;
   $('importDesign').disabled = !project || missingNotes || !hasTarget;
   $('randomDesignBtn').classList.toggle('hidden', !hasTarget);
@@ -271,6 +272,7 @@ async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`));
 function openProject(data) {
   if (project?.id !== data.id) {
     activeBrief = undefined;
+    overview = false;
     implementation = undefined;
     $('implementationFeedback').classList.add('hidden');
     referenceId = undefined;
@@ -429,16 +431,19 @@ $('addPageForm').onsubmit = event => {
 function renderDesignTargets() {
   const picker = $('designTarget');
   const previous = picker.value;
-  picker.replaceChildren(new Option(tr('全部页面总览', 'All pages overview'), ''));
+  picker.replaceChildren();
   for (const page of project.pages) {
     if (page.selected && page.document?.trim()) picker.add(new Option(page.title, page.id));
   }
+  if (!picker.options.length) picker.add(new Option(tr('暂无已保存文档的页面', 'No pages with saved briefs'), ''));
+  picker.disabled = !picker.value;
   if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
   if (findArtifact(referenceId)?.page_id !== picker.value) referenceId = undefined;
   clearPrompt();
   renderArtifacts();
 }
 function selectDesignTarget(id) {
+  overview = false;
   $('designTarget').value = id;
   referenceId = undefined;
   $('designNotes').value = '';
@@ -460,7 +465,7 @@ function isCurrentApproval(artifact) {
   if (!artifact.approved) return false;
   if (artifact.page_id === 'direction') return true;
   const page = designPage(artifact);
-  return Boolean(page?.document?.trim() && artifact.reviewed_revision === page.brief_revision);
+  return Boolean(page?.document?.trim() && (artifact.reviewed_revision ?? artifact.brief_revision) === page.brief_revision);
 }
 function imageURL(artifact) {
   return `/api/artifacts/${enc(project.id)}/${enc(artifact.filename)}`;
@@ -484,7 +489,7 @@ function imageButton(artifact, title) {
 }
 function chooseReference(id) {
   const artifact = findArtifact(id);
-  if (artifact && $('designTarget').value !== artifact.page_id) selectDesignTarget(artifact.page_id);
+  if (artifact && (overview || $('designTarget').value !== artifact.page_id)) selectDesignTarget(artifact.page_id);
   referenceId = id;
   clearPrompt();
   renderArtifacts();
@@ -508,7 +513,13 @@ async function confirmDesign(artifact) {
 }
 function renderArtifacts() {
   const cards = [];
-  const target = $('designTarget').value;
+  const isMultiPage = project.pages.filter(page => page.selected).length > 1;
+  if (!isMultiPage) overview = false;
+  const toggle = $('canvasOverview');
+  toggle.classList.toggle('hidden', !isMultiPage);
+  toggle.setAttribute('aria-pressed', String(overview));
+  toggle.textContent = overview ? tr('返回单页', 'Back to page') : tr('多页总览', 'Multi-page overview');
+  const target = overview ? '' : $('designTarget').value;
   const versions = target ? project.artifacts.filter(item => item.page_id === target) : project.pages.filter(page => page.selected).flatMap(page => {
     const items = project.artifacts.filter(item => item.page_id === page.id);
     return [items.find(isCurrentApproval) || items.at(-1)].filter(Boolean);
@@ -562,17 +573,23 @@ function renderArtifacts() {
     card.append(status, imageButton(artifact, title), meta);
     cards.push(card);
   }
-  designCanvas.render(`${project.id}:${$('designTarget').value}`, cards);
+  designCanvas.render(`${project.id}:${target}`, cards);
 }
 function updateImplementationControls() {
   const selected = project.pages.filter(page => page.selected);
   const remaining = selected.filter(page => !project.artifacts.some(item => item.page_id === page.id && isCurrentApproval(item)));
   const proposal = implementation?.projectId === project.id ? implementation : undefined;
-  $('handoffIntro').textContent = !project.writable
-    ? tr('要写回代码，请重新连接项目并勾选写入权限。', 'Reconnect with write permission to apply code changes.')
-    : !selected.length ? tr('请先在 02 选择本次要设计的页面。', 'Select the pages in step 02 first.')
-    : remaining.length ? tr(`还需在 03 确认 ${remaining.length} 个页面的最新版设计。`, `Approve current designs for ${remaining.length} more pages in step 03.`)
-    : tr('根据已确认的设计图和功能文档生成代码差异。核对后即可写入项目。', 'Generate a source diff from the approved designs and briefs. Review it before applying.');
+  const blockers = [];
+  if (!project.writable) blockers.push(tr('请重新连接项目并勾选写入权限。', 'Reconnect the project with write permission.'));
+  if (!selected.length) blockers.push(tr('请在 02 勾选要实现的页面。', 'Select pages in step 02.'));
+  if (remaining.length) {
+    const titles = remaining.map(page => page.title).join('、');
+    blockers.push(tr(`请在 03 确认这些页面的稿件：${titles}。旧稿仍可复审确认。`, `Approve designs in step 03 for: ${titles}. You can review and reuse existing designs.`));
+  }
+  if (!(config?.ai_configured || relayReady('text'))) blockers.push(tr('请在「模型设置」选择支持图片输入的文本模型。', 'Select a vision-capable text model in Model settings.'));
+  $('handoffIntro').textContent = blockers.join(' ') || (proposal
+    ? tr('核对下方代码差异后，可点击「确认并写入项目」。', 'Review the diff below, then apply it to the project.')
+    : tr('请先按确认稿生成代码差异，审阅后即可写入。', 'Generate and review a diff before applying it.'));
   $('planImplementation').disabled = implementationBusy || !project.writable || !selected.length || Boolean(remaining.length) || !(config?.ai_configured || relayReady('text'));
   $('applyImplementation').disabled = implementationBusy || !proposal || !project.writable || Boolean(remaining.length);
   return proposal;
@@ -609,6 +626,12 @@ function renderHandoff() {
     area.append(card);
   }
 }
+$('canvasOverview').onclick = () => {
+  overview = !overview;
+  referenceId = undefined;
+  renderArtifacts();
+  renderAvailability();
+};
 $('designTarget').onchange = () => selectDesignTarget($('designTarget').value);
 $('designNotes').oninput = () => { clearPrompt(); renderAvailability(); };
 function clearPrompt() {
@@ -777,7 +800,7 @@ $('importDesign').onchange = () => run($('importDesign'), async () => {
 function addDesignVersion(payload, artifact) {
   if (project.id !== payload.project_id) return;
   project.artifacts.push(artifact);
-  if ($('designTarget').value && $('designTarget').value !== payload.page_id) return;
+  if (!overview && $('designTarget').value !== payload.page_id) return;
   renderArtifacts();
   notice($('designFeedback'), tr('新版本已加入，可以放大预览或确认。', 'New version added. Preview or approve it above.'));
 }
@@ -788,7 +811,9 @@ $('batchDesign').onclick = () => run($('batchDesign'), async () => {
   const pages = pendingDesignPages();
   if (!pages.length || !confirm(tr(`为 ${pages.length} 个页面生成设计？缺失的功能文档会先由文本模型起草。`, `Generate designs for ${pages.length} pages? The text model will draft missing briefs first.`))) return;
   const id = project.id;
-  selectDesignTarget('');
+  overview = project.pages.filter(page => page.selected).length > 1;
+  referenceId = undefined;
+  renderArtifacts();
   clearTimeout(generationNoticeTimer);
   const progress = $('generationProgress');
   progress.classList.remove('hidden', 'complete');

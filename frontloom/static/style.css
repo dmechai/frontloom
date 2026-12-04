@@ -107,3 +107,6 @@ button:disabled { opacity: .55; cursor: default; }
 #generationProgress progress { width: 100px; accent-color: #83a874; }
 #generationProgress.complete progress { display: none; }
 #implementationDiff { max-height: 480px; overflow: auto; white-space: pre; }
+
+#folderDialog .folder-write-option { display: flex; align-items: center; gap: 7px; margin: 6px 0; font-size: 12px; font-weight: normal; }
+#folderDialog .folder-write-option input { width: 14px; height: 14px; margin: 0; }
