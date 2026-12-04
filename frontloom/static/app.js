@@ -1,8 +1,6 @@
 const $ = id => document.getElementById(id);
 let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
 let project, config, folderStack = [], selectedFolder;
-let briefDraftQueue = Promise.resolve();
-let briefDraftPending = 0;
 let designQueuePageIds = new Set();
 let designQueueKnownPageIds = new Set();
 let referenceId;
@@ -195,6 +193,7 @@ function renderAvailability() {
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
   $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求重新生成', 'Generate revision') : tr('生成设计图', 'Generate design');
   const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
+  $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
   const hasTarget = !overview && Boolean(selectedPage?.selected && selectedPage.document?.trim());
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !hasTarget;
   $('importDesign').disabled = !project || missingNotes || !hasTarget;
@@ -409,16 +408,14 @@ function briefEditor(page) {
   };
   const draft = button(tr('AI 写功能文档', 'Draft brief with AI'), async () => {
     if (text.value.trim() && !confirm(tr('用 AI 生成的文档替换当前内容？', 'Replace the current brief with an AI draft?'))) return;
-    await enqueueBriefDraft(page, async () => {
-      const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}), 'text');
-      Object.assign(page, result);
-      page.briefOpen = true;
-      details.open = true;
-      text.value = result.document;
-      save.disabled = true;
-      saveHint.textContent = tr('AI 文档已生成并保存，可展开检查或修改。', 'AI brief drafted and saved. Expand it to review or edit.');
-      onBriefSaved(page);
-    });
+    const result = await api(`/pages/${enc(project.id)}/${enc(page.id)}/document`, json('POST', {language}), 'text');
+    Object.assign(page, result);
+    page.briefOpen = true;
+    details.open = true;
+    text.value = result.document;
+    save.disabled = true;
+    saveHint.textContent = tr('AI 文档已生成并保存，可展开检查或修改。', 'AI brief drafted and saved. Expand it to review or edit.');
+    onBriefSaved(page);
   });
   draft.dataset.draftBrief = 'true';
   draft.disabled = !(config?.ai_configured || relayReady('text'));
@@ -435,25 +432,6 @@ function briefEditor(page) {
   actions.append(draft, save, openDesign);
   editor.append(details, actions, saveHint);
   return editor;
-}
-async function enqueueBriefDraft(page, action) {
-  const projectId = project.id;
-  briefDraftPending++;
-  const status = $('briefQueueStatus');
-  status.classList.remove('hidden');
-  status.textContent = tr(`文档任务已排队：${briefDraftPending} 项。将逐页顺序生成。`, `Brief tasks queued: ${briefDraftPending}. They will run one page at a time.`);
-  const task = briefDraftQueue.then(async () => {
-    if (project?.id !== projectId) throw new Error(tr('项目已切换，已取消此文档任务。', 'Project changed; this brief task was cancelled.'));
-    status.textContent = tr(`正在为「${page.title}」生成文档；队列剩余 ${briefDraftPending - 1} 项。`, `Drafting “${page.title}”; ${briefDraftPending - 1} task(s) remain in queue.`);
-    await action();
-  });
-  briefDraftQueue = task.catch(() => {});
-  try { await task; }
-  finally {
-    briefDraftPending--;
-    status.textContent = briefDraftPending ? tr(`文档任务队列剩余 ${briefDraftPending} 项。`, `${briefDraftPending} brief task(s) remain in queue.`) : '';
-    status.classList.toggle('hidden', briefDraftPending === 0);
-  }
 }
 function onBriefSaved(page) {
   renderDesignTargets();
@@ -538,6 +516,7 @@ function renderDesignTargets() {
   if (!picker.options.length) picker.add(new Option(tr('暂无已保存文档的页面', 'No pages with saved briefs'), ''));
   picker.disabled = !picker.value;
   if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
+  if (!previous && picker.value) $('designNotes').value = project.pages.find(page => page.id === picker.value)?.design_notes || '';
   const queue = $('designQueueTargets');
   queue.replaceChildren();
   for (const page of project.pages.filter(item => item.selected)) {
@@ -565,8 +544,9 @@ function renderDesignTargets() {
 function selectDesignTarget(id) {
   overview = false;
   $('designTarget').value = id;
+  $('designNotes').value = project.pages.find(page => page.id === id)?.design_notes || '';
+  $('canvasSettings').open = true;
   referenceId = undefined;
-  $('designNotes').value = '';
   $('designFeedback').classList.add('hidden');
   clearPrompt();
   renderArtifacts();
@@ -614,6 +594,7 @@ function chooseReference(id) {
   clearPrompt();
   renderArtifacts();
   renderAvailability();
+  $('canvasSettings').open = true;
   $('designNotes').focus();
 }
 async function confirmDesign(artifact) {
@@ -681,8 +662,14 @@ function renderArtifacts() {
     radio.checked = artifact === reference;
     radio.setAttribute('aria-label', tr(`选第 ${index + 1} 版细修`, `Select version ${index + 1} to edit`));
     radio.onchange = () => chooseReference(artifact.id);
-    select.append(radio, node('span', tr('选作底稿', 'Select for editing')));
+    select.append(radio, node('span', tr('选作细修底稿', 'Select as revision base')));
     meta.append(select);
+    if (artifact.page_id !== 'direction') {
+      meta.append(button(tr('打开此页设置', 'Open page settings'), () => {
+        selectDesignTarget(artifact.page_id);
+        $('designNotes').focus();
+      }));
+    }
     if (artifact.prompt) meta.append(button(tr('查看生成说明', 'View generation prompt'), () => showPrompt(artifact.prompt)));
     if (!current) {
       const approve = button(artifact.approved ? tr('复审并确认', 'Review and confirm') : tr('确认此稿', 'Approve design'), () => confirmDesign(artifact), 'approve');
@@ -781,6 +768,13 @@ $('canvasOverview').onclick = () => {
 };
 $('designTarget').onchange = () => selectDesignTarget($('designTarget').value);
 $('designNotes').oninput = () => { clearPrompt(); renderAvailability(); };
+$('saveDesignNotes').onclick = () => run($('saveDesignNotes'), async () => {
+  const page = project.pages.find(item => item.id === $('designTarget').value);
+  if (!page) return;
+  await savePage(page, {design_notes: $('designNotes').value});
+  notice($('designFeedback'), tr('本页设计要求已保存。', 'Page design notes saved.'));
+  renderAvailability();
+}, $('designFeedback'));
 function clearPrompt() {
   // Prompt preview UI was removed; keep legacy design event handlers safe.
 }
@@ -963,6 +957,8 @@ async function generateDesign() {
     ? tr('将选中的底稿和改稿要求发给图片模型？上游可能收费。', 'Send the selected image and revision notes to the image model? Your provider may charge.')
     : tr('调用图片模型生成一张图？上游可能收费。', 'Generate one image? Your provider may charge.');
   if (!confirm(message)) return;
+  const selectedPage = project.pages.find(page => page.id === payload.page_id);
+  if (selectedPage && selectedPage.design_notes !== payload.prompt) await savePage(selectedPage, {design_notes: payload.prompt});
   clearTimeout(generationNoticeTimer);
   $('generationProgress').classList.remove('complete');
   const progressText = $('generationProgressText');
@@ -1042,7 +1038,9 @@ $('batchDesign').onclick = () => run($('batchDesign'), async () => {
       try {
         if (!page.document?.trim()) Object.assign(page, await api(`/pages/${enc(id)}/${enc(page.id)}/document`, json('POST', {language}), 'text'));
         if (project?.id !== id) break;
-        const payload = {project_id: id, page_id: page.id, prompt: ''};
+        const notes = page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '');
+        if (page.design_notes !== notes) await savePage(page, {design_notes: notes});
+        const payload = {project_id: id, page_id: page.id, prompt: notes};
         addDesignVersion(payload, await api('/designs/generate', json('POST', payload), 'image'));
       } catch (error) {
         failures.push(`${page.title} · ${error.message}`);

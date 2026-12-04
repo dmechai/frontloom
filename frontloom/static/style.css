@@ -122,3 +122,8 @@ button:disabled { opacity: .55; cursor: default; }
 #designQueueTargets { display: flex; flex-wrap: wrap; gap: 8px 14px; width: 100%; }
 .design-queue-option { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
 .design-queue-option input { width: 15px; height: 15px; margin: 0; accent-color: #66865a; }
+
+.canvas-settings { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; }
+.canvas-settings > summary { cursor: pointer; font-size: 12px; font-weight: 600; padding: 3px 0; }
+.canvas-settings[open] > summary { margin-bottom: 10px; }
+.canvas-settings textarea { margin: 6px 0 10px; }

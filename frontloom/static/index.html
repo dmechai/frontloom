@@ -136,7 +136,6 @@
     <div id="analysisProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="AI page analysis in progress"></progress><span id="analysisProgressText"></span></div>
     <p id="textModelHint" class="muted small hidden"></p>
     <p id="analysisSummary" class="analysis-summary hidden"></p>
-    <p id="briefQueueStatus" class="analysis-summary hidden" role="status" aria-live="polite"></p>
     <div id="pageList" class="page-list"></div>
   </section>
   <section class="panel" id="designPanel">
@@ -145,10 +144,9 @@
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
   <p id="imageModelHint" class="muted small hidden"></p>
-      <label for="designTarget" data-en="Single-page editing target">单页细修目标</label>
-      <select id="designTarget"></select>
       <fieldset class="design-queue-picker"><legend data-en="Select multiple pages to queue">多选要加入生图队列的页面</legend><div id="designQueueTargets"></div></fieldset>
-      <button class="quiet" id="batchDesign" disabled data-en="Queue selected pages for design">将所选页面加入生图队列</button>
+      <button class="quiet" id="batchDesign" disabled data-en="Generate designs for selected pages">为所选页面批量生图</button>
+      <p class="muted small" data-en="This generates one image for each selected page without a current design. Missing briefs are drafted with the text model first.">将为所选且缺少当前设计稿的页面逐页生成，每页一张；缺失的功能文档会先由文本模型起草。</p>
       <div class="active-models">
         <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
       </div>
@@ -165,14 +163,21 @@
           </div>
         </div>
         <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designHint"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p></div>
-      </div>
-      <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
-      <p class="muted small" data-en="Describe the goal for this page; leave blank to follow its functional brief.">描述当前页面的具体目标；留空时按功能文档设计。</p>
-      <label for="designNotes" id="designNotesLabel" data-en="Visual instructions or revision notes">视觉方向或改稿要求</label>
-      <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
-      <div class="button-row actions-left">
-        <button class="quiet hidden" id="randomDesignBtn" data-en="Try another visual style">换一种风格再生成</button>
-        <button class="primary" id="generateBtn" type="button">生成设计图</button>
+        <details id="canvasSettings" class="canvas-settings">
+          <summary data-en="Current page settings and revision">当前页面设置与改稿要求</summary>
+          <label for="designTarget" data-en="Page to generate or refine">生图或细修的页面</label>
+          <select id="designTarget"></select>
+          <p class="muted small" data-en="Select a page in the canvas or choose it here. Notes are saved per page and used for new designs or revisions.">可在画布卡片中打开对应页面设置，要求按页面保存，并用于该页新图或细修。</p>
+          <label for="designNotes" id="designNotesLabel" data-en="Visual direction or revision notes for this page">本页视觉方向或改稿要求</label>
+          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
+          <div class="button-row actions-left">
+            <button class="quiet" id="saveDesignNotes" type="button" data-en="Save page requirements">保存本页要求</button>
+            <button class="quiet hidden" id="randomDesignBtn" data-en="Try another visual style">换一种风格再生成</button>
+            <button class="primary" id="generateBtn" type="button" data-en="Generate or refine one design">生成/细修当前页面（1张）</button>
+          </div>
+          <p class="muted small" data-en="This button affects only the current page. Select a base image above to send it to the image model for a revision.">此按钮只生成当前页面一张；选好画布中的底稿后，会连同本页要求一起发送给图片模型细修。</p>
+          <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
+        </details>
       </div>
       <div id="generationProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="Design generation in progress"></progress><span id="generationProgressText"></span></div>
       <div class="button-row actions-left">

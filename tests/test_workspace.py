@@ -343,6 +343,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/projects", json={"path": tmp, "writable": True}).status_code, 200)
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
                 client.patch(f"/api/pages/{project}/{page}", json={"document": "# Homepage"})
+                notes_response = client.patch(f"/api/pages/{project}/{page}", json={"design_notes": "Use a compact header"})
+                self.assertEqual(notes_response.json()["design_notes"], "Use a compact header")
                 image = io.BytesIO()
                 Image.new("RGB", (8, 8)).save(image, format="PNG")
                 artifact = client.post(f"/api/designs/import/{project}/{page}", content=image.getvalue()).json()
@@ -359,6 +361,9 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual(reply.await_count, 2)
+                implementation_instructions = reply.await_args_list[0].args[0][0]["content"]
+                self.assertIn("analyze the entire set together", implementation_instructions)
+                self.assertIn("existing source code as authoritative", implementation_instructions)
                 self.assertIn("上次生成的改动未通过检查", reply.await_args.args[0][-1]["content"])
                 self.assertTrue(reply.await_args.kwargs["images"])
                 self.assertIn('<main class="hero">Demo</main>', proposal["diff"])
