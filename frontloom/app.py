@@ -1082,25 +1082,30 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
     ]
     changes = None
     last_error = "invalid JSON"
-    for attempt in range(2):
+    max_attempts = 4
+    for attempt in range(max_attempts):
         result = await chat(messages, request, images=tuple(images))
         try:
             changes = apply_model_edits(result, source)
             if not changes:
                 raise ValueError("model proposed no source changes")
+            validation = validate_implementation({name: {"after": text} for name, text in changes.items()})
             break
+        except HTTPException as exc:
+            if exc.status_code not in {409, 422, 502}:
+                raise
+            last_error = str(exc.detail)
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             last_error = str(exc)
-            if attempt:
-                raise HTTPException(502, "模型连续两次返回无法匹配源码的改动，未写入任何文件。请重试；若重复发生，请检查模型输出是否支持精确代码编辑。") from exc
-            messages.extend([
-                {"role": "assistant", "content": result[:30_000]},
-                {"role": "user", "content": f"上次编辑无法应用：{last_error}。请重新生成完整 edits JSON。只能使用提供源码中的精确 path 和唯一 old 原文；不要输出说明或省略号。"},
-            ])
+        if attempt + 1 == max_attempts:
+            raise HTTPException(502, f"模型经过 {max_attempts} 次生成和修复仍未能提供可应用且通过语法检查的方案。最后错误：{last_error}。未写入任何文件。")
+        messages.extend([
+            {"role": "assistant", "content": result[:30_000]},
+            {"role": "user", "content": f"上次生成的改动未通过检查：{last_error}。请现在修复并返回完整 JSON。每个 path 必须精确对应已提供文件，每个 old 必须是该文件中唯一的原始片段；确保修改后的文件通过语法检查。不要输出说明或省略号。"},
+        ])
     assert changes is not None
     files = {name: {"before": sha256(source[name].encode()).hexdigest(), "after": text}
              for name, text in changes.items()}
-    validation = validate_implementation(files)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         source[name].splitlines(keepends=True), changes[name].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     token = uuid4().hex

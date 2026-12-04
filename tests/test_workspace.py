@@ -271,7 +271,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual(reply.await_count, 2)
-                self.assertIn("上次编辑无法应用", reply.await_args.args[0][-1]["content"])
+                self.assertIn("上次生成的改动未通过检查", reply.await_args.args[0][-1]["content"])
                 self.assertTrue(reply.await_args.kwargs["images"])
                 self.assertIn('<main class="hero">Demo</main>', proposal["diff"])
                 self.assertEqual(source.read_text(), original)
