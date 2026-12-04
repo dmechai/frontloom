@@ -6,6 +6,7 @@ let generating = false;
 let overview = false;
 let implementation;
 let implementationBusy = false;
+let implementationReceipt;
 let generationNoticeTimer;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
 const relayFields = {relayTextBase: 'textBase', relayTextKey: 'textKey', relayImageBase: 'imageBase', relayImageKey: 'imageKey', relayTextProtocol: 'textProtocol', relayImageProtocol: 'imageProtocol'};
@@ -274,6 +275,9 @@ function openProject(data) {
     activeBrief = undefined;
     overview = false;
     implementation = undefined;
+    implementationReceipt = undefined;
+    try { implementationReceipt = JSON.parse(localStorage.getItem(`frontloom-write:${data.id}`)); }
+    catch { /* The receipt stays available during this session. */ }
     $('implementationFeedback').classList.add('hidden');
     referenceId = undefined;
     $('designTarget').value = '';
@@ -591,14 +595,26 @@ function updateImplementationControls() {
     ? tr('方案已就绪，可直接写入项目，也可展开查看代码差异。', 'The proposal is ready. Apply it now or expand the code diff.')
     : tr('先按确认稿生成代码方案，完成检查后即可写入。', 'Generate a proposal and wait for validation before applying it.'));
   $('planImplementation').disabled = implementationBusy || !project.writable || !selected.length || Boolean(remaining.length) || !(config?.ai_configured || relayReady('text'));
-  $('planImplementation').classList.toggle('primary', !proposal);
-  $('planImplementation').classList.toggle('quiet', Boolean(proposal));
+  const planButton = $('planImplementation');
+  planButton.classList.toggle('hidden', Boolean(proposal));
+  planButton.classList.toggle('primary', !implementationReceipt);
+  planButton.classList.toggle('quiet', Boolean(implementationReceipt));
+  planButton.textContent = implementationReceipt ? tr('生成下一次改动', 'Generate another change') : tr('按确认稿生成前端代码改动', 'Generate frontend code changes');
   $('applyImplementation').classList.toggle('hidden', !proposal);
   $('applyImplementation').disabled = implementationBusy || !proposal || !project.writable || Boolean(remaining.length);
   return proposal;
 }
 function renderHandoff() {
   const proposal = updateImplementationControls();
+  const receipt = $('implementationReceipt');
+  receipt.classList.toggle('hidden', !implementationReceipt);
+  if (implementationReceipt) {
+    const {files, at} = implementationReceipt;
+    const date = new Date(at).toLocaleString(language === 'zh' ? 'zh-CN' : 'en');
+    receipt.textContent = tr(`上次写入成功 · ${date} · ${files.length} 个文件\n${files.join('、')}`, `Last write succeeded · ${date} · ${files.length} files\n${files.join(', ')}`);
+  } else {
+    receipt.textContent = '';
+  }
   $('implementationDiff').textContent = proposal?.diff || '';
   const review = $('implementationReview');
   review.classList.toggle('hidden', !proposal);
@@ -905,10 +921,13 @@ $('applyImplementation').onclick = () => run($('applyImplementation'), async () 
     tr('正在复查并写入项目文件…', 'Rechecking and writing project files…'),
     () => api(`/implementation/${enc(projectId)}/apply`, json('POST', {token})),
   );
+  const receipt = {files, at: new Date().toISOString()};
+  try { localStorage.setItem(`frontloom-write:${projectId}`, JSON.stringify(receipt)); }
+  catch { /* The receipt stays available during this session. */ }
   if (project?.id !== projectId) return;
   implementation = undefined;
+  implementationReceipt = receipt;
   renderHandoff();
-  notice($('implementationFeedback'), tr(`已写入 ${files.length} 个文件：${files.join('、')}`, `Updated ${files.length} files: ${files.join(', ')}`));
 }, $('implementationFeedback'));
 function downloadExport(approvedOnly) {
   if (project) location.href = `/api/export/${enc(project.id)}?approved_only=${approvedOnly}`;
