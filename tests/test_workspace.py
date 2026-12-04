@@ -77,7 +77,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_single_page_analysis_focus_and_full_scope_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "index.html").write_text("<main>Account</main>")
+            (root / "index.html").write_text("<main><h1>Account</h1><h2>Overview</h2></main><dialog><h2>Settings</h2></dialog>")
             mock_chat = AsyncMock(return_value=json.dumps({
                 "summary": "Account workflow", "product_brief": "A customer portal.",
                 "pages": [{"title": "Account", "path": "/index.html", "focus": True}],
@@ -109,9 +109,12 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("green", prompt)
                 self.assertIn("Home", prompt)
                 self.assertIn("Use blue accents", prompt)
+                mock_chat.return_value = json.dumps({"pages": [{"title": "Settings dialog", "path": "/"}]})
                 full = client.post("/api/analyze", json={"project_id": project_id, "scope": "full"})
                 self.assertEqual(full.status_code, 200, full.text)
                 self.assertIn("Plan a full frontend redesign", mock_chat.await_args.args[0][1]["content"])
+                self.assertEqual(full.json()["pages"][0]["features"], ["Overview"])
+                self.assertEqual(full.json()["pages"][1]["title"], "Settings dialog")
                 self.assertTrue(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
 
     def test_brief_canvas_import_and_export(self):
