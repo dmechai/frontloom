@@ -233,9 +233,12 @@ class WorkspaceTests(unittest.TestCase):
             (root / "style.css").write_text(".hero { color: red; }")
             original = '<link rel="stylesheet" href="style.css"><main>Demo</main>\n'
             source.write_text(original)
-            reply = AsyncMock(return_value=json.dumps({"edits": [
-                {"path": "index.html", "old": "<main>Demo</main>", "new": "<main class=\"hero\">Demo</main>"},
-            ]}))
+            reply = AsyncMock(side_effect=[
+                json.dumps({"edits": [{"path": "missing.css", "old": "stale", "new": "wrong"}]}),
+                json.dumps({"edits": [
+                    {"path": "index.html", "old": '<main>Demo</main>', "new": '<main class="hero">Demo</main>'},
+                ]}),
+            ])
             with (
                 patch.object(module.settings, "allowed_project_roots", tmp),
                 patch.object(module.settings, "writable_project_roots", tmp),
@@ -267,6 +270,8 @@ class WorkspaceTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
+                self.assertEqual(reply.await_count, 2)
+                self.assertIn("上次编辑无法应用", reply.await_args.args[0][-1]["content"])
                 self.assertTrue(reply.await_args.kwargs["images"])
                 self.assertIn('<main class="hero">Demo</main>', proposal["diff"])
                 self.assertEqual(source.read_text(), original)
