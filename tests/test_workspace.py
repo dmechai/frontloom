@@ -1,5 +1,6 @@
 import base64
 import io
+import time
 import json
 import tempfile
 import unittest
@@ -206,8 +207,8 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(module.settings, "deployment_queue", queue),
                 patch.object(module.settings, "data_dir", root / "data"),
                 patch.object(module, "chat", reply),
+                TestClient(module.app) as client,
             ):
-                client = TestClient(module.app)
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
                 plan_url = f"/api/implementation/{project}/plan"
                 apply_url = f"/api/implementation/{project}/apply"
@@ -220,9 +221,16 @@ class WorkspaceTests(unittest.TestCase):
                 artifact = client.post(f"/api/designs/import/{project}/{page}", content=image.getvalue()).json()
                 self.assertEqual(client.post(plan_url).status_code, 409)
                 self.assertEqual(client.post(f"/api/artifacts/{project}/{artifact['id']}/approve").status_code, 200)
-                response = client.post(plan_url)
-                self.assertEqual(response.status_code, 200, response.text)
-                proposal = response.json()
+                jobs_url = f"/api/implementation/{project}/jobs"
+                response = client.post(jobs_url)
+                self.assertEqual(response.status_code, 202, response.text)
+                for _ in range(100):
+                    result = client.get(jobs_url).json()
+                    if result["status"] != "running":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(result["status"], "ready", result)
+                proposal = result["proposal"]
                 self.assertTrue(reply.await_args.kwargs["images"])
                 self.assertIn('+<main class="hero">Demo</main>', proposal["diff"])
                 self.assertEqual(source.read_text(), original)

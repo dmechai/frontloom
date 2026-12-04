@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import base64
 import difflib
 import tempfile
@@ -985,6 +987,39 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
     return {"token": token, "diff": diff, "validation": validation}
 
 
+# Keep active tasks and their latest result scoped to the browser workspace.
+implementation_jobs: dict[Path, asyncio.Task] = {}
+
+
+@app.post("/api/implementation/{project_id}/jobs", status_code=202)
+async def start_implementation_job(project_id: str, request: Request) -> dict[str, str]:
+    implementation_project(project_id)
+    key = implementation_plan_file(project_id)
+    previous = implementation_jobs.get(key)
+    if previous is None or previous.done():
+        implementation_jobs[key] = asyncio.create_task(run_implementation_job(project_id, request))
+    return {"status": "running"}
+
+
+async def run_implementation_job(project_id: str, request: Request) -> dict[str, Any]:
+    try:
+        return {"status": "ready", "proposal": await plan_implementation(project_id, request)}
+    except HTTPException as exc:
+        return {"status": "failed", "detail": exc.detail}
+    except Exception:
+        logging.getLogger(__name__).exception("Implementation generation failed")
+        return {"status": "failed", "detail": "The server could not generate a code proposal."}
+
+
+@app.get("/api/implementation/{project_id}/jobs")
+async def implementation_job_status(project_id: str) -> dict[str, Any]:
+    project_record(project_id)
+    task = implementation_jobs.get(implementation_plan_file(project_id))
+    if task is None:
+        return {"status": "idle"}
+    return task.result() if task.done() else {"status": "running"}
+
+
 class ApplyImplementationInput(BaseModel):
     token: str
 
@@ -1028,6 +1063,7 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
             for _, pair in staged:
                 for temporary in pair:
                     temporary.unlink(missing_ok=True)
+    implementation_jobs.pop(plan_path, None)
     files = list(plan["files"])
     receipt = {"files": files, "at": datetime.now(timezone.utc).isoformat()}
     if deployment_recipe(root):

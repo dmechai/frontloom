@@ -288,6 +288,7 @@ function openProject(data) {
   }
   project = data;
   renderWorkspace();
+  if (!implementationBusy && project.writable && !implementation) restoreImplementation(data.id);
 }
 function renderWorkspace() {
   if (!project) return;
@@ -907,13 +908,49 @@ async function withImplementationProgress(message, action) {
   }
 }
 
+async function waitForImplementation(id) {
+  const endpoint = `/implementation/${enc(id)}/jobs`;
+  for (let attempt = 0; attempt < 180; attempt++) {
+    if (project?.id !== id) return;
+    const result = await api(endpoint, {cache: 'no-store'}).catch(() => null);
+    if (result?.status === 'ready') return result.proposal;
+    if (result?.status === 'failed') throw new Error(result.detail);
+    if (result?.status === 'idle') throw new Error(tr('生成任务已中断，请重新生成。', 'The generation job was interrupted. Start a new one.'));
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  throw new Error(tr('暂时无法取得生成结果，可以重新打开项目查看。', 'The result is unavailable. Reopen the project to check again.'));
+}
+
+async function restoreImplementation(id) {
+  try {
+    const result = await api(`/implementation/${enc(id)}/jobs`, {cache: 'no-store'});
+    if (project?.id !== id || implementationBusy) return;
+    if (result.status === 'failed') {
+      notice($('implementationFeedback'), result.detail);
+      return;
+    }
+    if (!['ready', 'running'].includes(result.status)) return;
+    const proposal = result.proposal ?? await withImplementationProgress(
+      tr('正在生成代码方案并检查语法…', 'Generating and checking code changes…'), () => waitForImplementation(id),
+    );
+    if (project?.id !== id || !proposal) return;
+    implementation = {projectId: id, ...proposal};
+    renderHandoff();
+  } catch (error) {
+    if (project?.id === id) notice($('implementationFeedback'), error.message);
+  }
+}
+
 $('planImplementation').onclick = () => run($('planImplementation'), async () => {
   if (!confirm(tr('将确认稿、功能文档和相关源码发给当前文本模型，生成代码差异？', 'Send approved images, briefs and relevant source to the current text model to generate a diff?'))) return;
   const id = project.id;
   implementation = undefined;
   const result = await withImplementationProgress(
     tr('正在生成代码方案并检查语法…', 'Generating and checking code changes…'),
-    () => api(`/implementation/${enc(id)}/plan`, {method: 'POST'}, 'text'),
+    async () => {
+      await api(`/implementation/${enc(id)}/jobs`, {method: 'POST'}, 'text');
+      return waitForImplementation(id);
+    },
   );
   if (project?.id !== id) return;
   implementation = {projectId: id, ...result};
