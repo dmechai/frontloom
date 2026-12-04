@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
-let project, config, folderStack = [], selectedFolder, activeBrief;
+let project, config, folderStack = [], selectedFolder;
 let referenceId;
 let generating = false;
 let overview = false;
@@ -309,7 +309,6 @@ $('folderDialog').addEventListener('close', () => {
 async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
 function openProject(data) {
   if (project?.id !== data.id) {
-    activeBrief = undefined;
     overview = false;
     implementation = undefined;
     implementationReceipt = data.write_receipt;
@@ -361,19 +360,13 @@ function renderPages() {
     info.append(node('strong', page.title), ...(page.recommended ? [node('span', tr('建议首轮设计', 'Recommended first pass'), 'current-tag')] : []), node('small', page.path || ''), node('small', page.purpose || ''));
     if (Array.isArray(page.flows)) info.append(node('small', page.flows.filter(flow => typeof flow === 'string').join(' → ')));
     if (Array.isArray(page.evidence)) info.append(node('small', page.evidence.join(' · ')));
-    const edit = button(tr('编辑功能文档', 'Edit brief'), () => {
-      activeBrief = activeBrief === page.id ? undefined : page.id;
-      renderPages();
-    });
-    edit.disabled = !page.selected;
     choice.onchange = () => run(choice, async () => {
       try { await savePage(page, {selected: choice.checked}); }
       finally { choice.checked = page.selected; }
-      activeBrief = page.selected ? page.id : undefined;
       renderWorkspace();
     });
-    card.append(choice, info, edit);
-    if (page.selected && activeBrief === page.id) card.append(briefEditor(page));
+    card.append(choice, info);
+    if (page.selected) card.append(briefEditor(page));
     area.append(card);
   }
 }
@@ -483,7 +476,6 @@ $('addPageForm').onsubmit = event => {
   run(event.submitter, async () => {
     const page = await api('/pages', json('POST', {project_id: project.id, title: $('pageTitle').value.trim(), path: $('pagePath').value, description: $('pagePurpose').value}));
     project.pages.push(page);
-    activeBrief = page.id;
     $('pageDialog').close();
     $('addPageForm').reset();
     renderWorkspace();
@@ -970,9 +962,10 @@ $('batchDesign').onclick = () => run($('batchDesign'), async () => {
   let completed = 0;
   const failures = [];
   let title = '';
+  const queue = pages.map(page => page.title).join(' → ');
   const update = () => {
     const seconds = Math.floor((Date.now() - started) / 1000);
-    $('generationProgressText').textContent = tr(`已处理 ${completed}/${pages.length} · ${title} · ${seconds} 秒`, `${completed}/${pages.length} processed · ${title} · ${seconds}s`);
+    $('generationProgressText').textContent = tr(`队列：${queue} · 已处理 ${completed}/${pages.length} · 正在处理：${title} · ${seconds} 秒`, `Queue: ${queue} · ${completed}/${pages.length} done · Processing: ${title} · ${seconds}s`);
   };
   const timer = setInterval(update, 1000);
   try {

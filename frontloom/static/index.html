@@ -140,20 +140,20 @@
   </section>
   <section class="panel" id="designPanel">
     <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
-    <p class="muted small" data-en="Generate selected pages as a batch and review them together. Select a single page to refine it.">可批量生成所选页面的设计并在同一画布审阅。选择单页可继续细修。</p>
+    <p class="muted small" data-en="Selected pages are queued in order and added to one pannable, zoomable canvas as they finish. Review, move, zoom, and refine pages individually. Each selected page gets one design; features and steps stay in its brief.">02 中勾选的页面会按顺序排队生成，完成一页就加入同一张可平移、缩放的画布。可在总览中移动和审阅各页，再选中单页继续细修；每个页面生成一张设计稿，功能和流程步骤写在对应文档中。</p>
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
   <p id="imageModelHint" class="muted small hidden"></p>
       <label for="designTarget" data-en="Design content">设计内容</label>
       <select id="designTarget"></select>
-      <button class="quiet" id="batchDesign" disabled data-en="Generate missing designs for selected pages">批量生成所选页面缺少的设计</button>
+      <button class="quiet" id="batchDesign" disabled data-en="Queue missing designs for selected pages">将所选页面加入生图队列</button>
       <div class="active-models">
         <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
       </div>
       <p class="muted small" id="designHint"></p>
       <div id="canvasPanel" class="canvas-panel">
         <div class="canvas-toolbar">
-          <span class="muted" data-en="Drag the background to pan. Drag a title to move a design.">拖动空白处平移，拖动稿件标题移动图片。</span>
+          <span class="muted" data-en="Drag the blank canvas to pan. Drag a card title to move that page. Click a design to preview; select it as a base to refine that page alone.">拖动空白处平移，拖动稿件标题移动图片。点击设计可放大；选作底稿后可单独细修该页。</span>
           <div class="canvas-controls">
             <button id="canvasOverview" class="quiet hidden" type="button" aria-pressed="false">多页总览</button>
             <button id="canvasZoomOut" class="quiet" type="button" data-en="Zoom out">缩小</button>
