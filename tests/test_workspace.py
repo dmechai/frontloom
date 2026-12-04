@@ -73,6 +73,46 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(data["artifacts"], [])
                 self.assertEqual(data["analysis"], {})
 
+    def test_single_page_analysis_focus_and_full_scope_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Account</main>")
+            mock_chat = AsyncMock(return_value=json.dumps({
+                "summary": "Account workflow", "product_brief": "A customer portal.",
+                "pages": [{"title": "Account", "path": "/index.html", "focus": True}],
+                "journeys": [], "design_system": {"colors": "green"},
+            }))
+            with (
+                patch.object(module.settings, "allowed_project_roots", tmp),
+                patch.object(module.settings, "data_dir", root / "data"),
+                patch.object(module, "chat", mock_chat),
+            ):
+                client = TestClient(module.app)
+                project_id = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                missing_target = client.post("/api/analyze", json={"project_id": project_id, "scope": "single"})
+                self.assertEqual(missing_target.status_code, 422)
+                result = client.post("/api/analyze", json={"project_id": project_id, "scope": "single", "target_page": "account settings"})
+                self.assertEqual(result.status_code, 200, result.text)
+                prompt = mock_chat.await_args.args[0][1]["content"]
+                self.assertIn("focused redesign", prompt)
+                self.assertIn("account settings", prompt)
+                saved = client.get(f"/api/projects/{project_id}").json()
+                self.assertTrue(saved["pages"][0]["selected"])
+                self.assertEqual(saved["analysis"]["scope"], "single")
+                self.assertEqual(saved["analysis"]["target_page"], "account settings")
+                saved["pages"][0]["document"] = "Account profile details."
+                saved["pages"].append({"id": "other", "title": "Home", "path": "/home", "document": "Overview."})
+                saved["artifacts"] = [{"id": "approved-home", "page_id": "other", "approved": True, "prompt": "Use blue accents and compact cards."}]
+                prompt = module.design_prompt(saved, saved["pages"][0]["id"], "")
+                self.assertIn("A customer portal.", prompt)
+                self.assertIn("green", prompt)
+                self.assertIn("Home", prompt)
+                self.assertIn("Use blue accents", prompt)
+                full = client.post("/api/analyze", json={"project_id": project_id, "scope": "full"})
+                self.assertEqual(full.status_code, 200, full.text)
+                self.assertIn("Plan a full frontend redesign", mock_chat.await_args.args[0][1]["content"])
+                self.assertTrue(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
+
     def test_brief_canvas_import_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

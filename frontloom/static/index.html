@@ -22,10 +22,15 @@
     <div class="panel-title"><div><span class="step">02</span><h3 data-en="Pages and functional briefs">页面与功能文档</h3></div></div>
     <p class="muted small" data-en="AI groups routes and screens into representative page types from the connected source. It can also identify evidence-supported journeys spanning pages. Findings are suggestions, not a complete picture of runtime behavior.">AI 会根据源码把路由和页面归纳为有代表性的页面类型，也会尝试识别有源码证据支持的跨页流程。分析结果是建议，并不代表完整掌握运行时行为。</p>
     <label class="active-model hidden"><span data-en="Text model in use">当前文本模型</span><select id="activeTextModel"></select></label>
-      <h5 data-en="Analysis instructions (optional)">分析要求（可选）</h5>
+    <label for="analysisScope" data-en="Design scope">设计范围</label>
+    <select id="analysisScope"><option value="full" data-en="Redesign the whole frontend">重新设计整个前端</option><option value="single" data-en="Redesign one page">只设计/修改一个页面</option></select>
+    <label id="targetPageLabel" class="hidden" for="targetPage" data-en="Which page or area do you want to change?">想修改哪个页面或区域？</label>
+    <input id="targetPage" class="hidden" data-placeholder-en="For example: product details page, /products/:id, or checkout error state" placeholder="例如：商品详情页、/products/:id，或结账错误状态">
+    <h5 data-en="Analysis instructions (optional)">分析要求（可选）</h5>
       <p class="muted small" data-en="Describe a user goal or journey for AI to consider when finding representative pages.">描述希望 AI 在查找代表性页面时考虑的用户目标或流程。</p>
       <textarea id="analysisNotes" rows="3" data-placeholder-en="For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple pages." placeholder="例如：检查用户能否跨页面完成查找商品、加入购物车，并从错误状态恢复。"></textarea>
-    <p class="muted small" data-en="After analysis: select the page types you want, open Edit brief and generate or write a brief for each, save it, then choose that page in step 03 and generate a design. Selecting a page does not generate a brief or image.">分析后：勾选要设计的页面，展开「编辑功能文档」并为每页起草或填写文档、保存；再到 03 选择该页面并生成设计。勾选本身不会自动写文档或出图。</p>
+    <p class="muted small" data-en="For a single-page redesign, describe the target above. AI will inspect other pages for shared style and navigation context; it will not propose redesigning the whole site.">只设计单页时，请在上方写明目标。AI 仍会参考其他页面和共享风格，但不会把它们都列为本次改版对象。</p>
+    <p class="muted small" data-en="Whole-frontend mode selects the AI's proposed page types by default; single-page mode selects the closest match when identified. Review or change selections, then draft or edit and save each page brief. For a single-page redesign, other pages and the shared visual direction remain consistency references.">整体重设计默认勾选 AI 建议的页面类型；单页模式会优先勾选 AI 识别出的最匹配页面。请检查或调整选择，再逐页起草或编辑并保存功能文档。局部设计会参考其他页面和全站视觉风格以保持一致。</p>
     <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 查找页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
     <div id="analysisProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="AI page analysis in progress"></progress><span id="analysisProgressText"></span></div>
     <p id="textModelHint" class="muted small hidden"></p>
@@ -34,7 +39,7 @@
   </section>
   <section class="panel">
     <div class="panel-title"><div><span class="step">03</span><h3 data-en="Generate and review designs">生图与审稿</h3></div></div>
-    <p class="muted small" data-en="First create a shared visual style if helpful, then design individual pages. The shared style helps keep pages consistent.">可以先生成一张全站共用的视觉风格参考，再逐页设计；也可以直接开始设计页面。</p>
+    <p class="muted small" data-en="For a coordinated redesign, establish and approve the shared visual direction first. Then design pages one by one; each page prompt also receives the shared product/design-system context and other approved page concepts. For a quick local change, you can rely on the existing approved direction.">需要统一设计多页时，建议先生成并确认「整体视觉风格」，再逐页设计；每页提示词也会带上全局产品/设计系统信息和其他已确认页面的设计要点。局部微调可沿用已有视觉风格。</p>
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
   <p id="imageModelHint" class="muted small hidden"></p>
@@ -141,5 +146,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=35" defer></script>
+<script src="/static/app.js?v=36" defer></script>
 </body></html>

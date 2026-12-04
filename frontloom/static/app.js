@@ -116,6 +116,14 @@ async function run(control, action, errorArea = $('feedback')) {
   }
 }
 $('modelSettingsBtn').onclick = () => $('modelSettings').showModal();
+function updateAnalysisScope() {
+  const single = $('analysisScope').value === 'single';
+  $('targetPageLabel').classList.toggle('hidden', !single);
+  $('targetPage').classList.toggle('hidden', !single);
+  $('targetPage').required = single;
+}
+$('analysisScope').onchange = updateAnalysisScope;
+updateAnalysisScope();
 
 function renderAvailability() {
   const textOk = Boolean(config?.ai_configured) || relayReady('text');
@@ -166,6 +174,7 @@ function translate() {
     el.dataset.placeholderZh ??= el.placeholder;
     el.placeholder = tr(el.dataset.placeholderZh, el.dataset.placeholderEn);
   }
+  $('targetPage').setAttribute('aria-label', tr('想修改哪个页面或区域？', 'Which page or area do you want to change?'));
   $('languageBtn').textContent = tr('EN', '中文');
   renderAvailability();
 }
@@ -267,8 +276,12 @@ function renderWorkspace() {
   const scanLimit = project.source.indexed_files >= 5000 ? tr('（达到扫描上限）', ' (scan limit reached)') : '';
   $('sourceStatus').textContent = tr(`已连接 ${project.name} · 共发现 ${sourceCount} 个源码文件${scanLimit}（分析时按需读取片段）`, `Connected to ${project.name} · Found ${sourceCount} source files${scanLimit}; excerpts are read as needed for analysis`);
   const journeyDetails = Array.isArray(project.analysis?.journeys) ? project.analysis.journeys.map(journey => `${journey.title || ''}: ${Array.isArray(journey.steps) ? journey.steps.map(step => `${step.page || ''} — ${step.action || ''}`).join(' → ') : ''}`).filter(Boolean).join('\n') : '';
+  const productBrief = typeof project.analysis?.product_brief === 'string' ? project.analysis.product_brief : project.analysis?.product_brief ? JSON.stringify(project.analysis.product_brief, null, 2) : '';
+  const scopeNote = project.analysis?.scope === 'single'
+    ? tr(`本次局部设计目标：${project.analysis.target_page || ''}`, `Focused redesign target: ${project.analysis.target_page || ''}`)
+    : project.analysis?.scope === 'full' ? tr('本次分析范围：整个前端', 'Analysis scope: full frontend') : '';
   const summary = project.analysis?.summary || '';
-  $('analysisSummary').textContent = [summary, journeyDetails ? tr(`跨页面流程：\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
+  $('analysisSummary').textContent = [scopeNote, productBrief ? tr(`全局产品说明：\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, journeyDetails ? tr(`跨页面流程：\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
   $('handoffIntro').textContent = project.artifacts.some(item => item.page_id !== 'direction' && item.approved)
     ? tr('在这里查看已确认的页面设计稿及其对应功能文档。需要交付时，可通过 ZIP 选项打包。', 'Review approved page designs with their corresponding briefs here. Export a handoff package from the optional ZIP controls.')
@@ -363,7 +376,7 @@ $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
     progressText.textContent = tr(`正在分析代表性页面…已等待 ${seconds} 秒，请稍候。`, `Analyzing representative pages… ${seconds}s elapsed. Please wait.`);
   }, 1000);
   try {
-    const result = await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}), 'text');
+    const result = await api('/analyze', json('POST', {project_id: id, scope: $('analysisScope').value, target_page: $('targetPage').value.trim(), instructions: $('analysisNotes').value, language}), 'text');
     if (project.id === id) {
       await loadProject(id);
       const count = Array.isArray(result.pages) ? result.pages.length : 0;
