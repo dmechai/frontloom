@@ -476,7 +476,19 @@ def project_record(project_id: str) -> dict[str, Any]:
     projects = load_projects()
     if project_id not in projects:
         raise HTTPException(404, "Project not found")
-    return projects[project_id]
+    project = projects[project_id]
+    retired = [artifact for artifact in project.get("artifacts", []) if artifact.get("page_id") == "direction"]
+    if retired or "direction_prompt" in project:
+        project.pop("direction_prompt", None)
+        project["artifacts"] = [artifact for artifact in project.get("artifacts", []) if artifact.get("page_id") != "direction"]
+        save_projects(projects)
+        if re.fullmatch(r"[a-f0-9]{12}", project_id):
+            directory = workspace_data() / "projects" / project_id
+            for artifact in retired:
+                filename = artifact.get("filename", "")
+                if re.fullmatch(r"[a-f0-9]{10}\.png", filename):
+                    (directory / filename).unlink(missing_ok=True)
+    return project
 
 
 def project_path(project_id: str) -> Path:
@@ -623,7 +635,8 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     project_id = existing or uuid4().hex[:12]
     projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path), "writable": payload.writable}
     save_projects(projects)
-    return {"id": project_id, **projects[project_id], "source": source, "pages": [page_view(page) for page in projects[project_id]["pages"]]}
+    project = project_record(project_id)
+    return {"id": project_id, **project, "source": source, "pages": [page_view(page) for page in project["pages"]]}
 
 
 def brief_revision(page: dict[str, Any]) -> str:
@@ -824,43 +837,26 @@ async def make_document(project_id: str, page_id: str, request: Request, payload
     return {"document": content, "brief_revision": brief_revision(current)}
 
 
-@app.post("/api/design-directions/{project_id}")
-async def design_directions(project_id: str, request: Request) -> dict[str, str]:
-    project_path(project_id)
-    project = project_record(project_id)
-    analysis = project.get("analysis", {})
-    prompt = await chat([
-        {"role": "system", "content": "Create an image-generation prompt for a frontend visual direction board, not a finished page. Specify cohesive palette, typography character, spacing, shape language, materials, component samples and mood. Avoid text-heavy mock copy. Return only the prompt."},
-        {"role": "user", "content": json.dumps({"product_brief": analysis.get("product_brief", ""), "design_system": analysis.get("design_system", {})}, ensure_ascii=False)},
-    ], request)
-    store(project_id, {"direction_prompt": prompt})
-    return {"prompt": prompt}
-
-
 def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     page = next((p for p in project.get("pages", []) if p["id"] == page_id), None)
-    direction = project.get("direction_prompt", "")
-    if page_id == "direction":
-        return "\n\n".join(filter(None, ["Create a visual direction board with a palette, type scale, spacing, components and representative desktop/mobile patterns.", direction, notes]))
     if page is None:
         raise HTTPException(404, "Page not found")
     if not page.get("document", "").strip():
         raise HTTPException(422, "Save a functional brief in step 02 first.")
-    approved = next((a for a in reversed(project.get("artifacts", [])) if a["page_id"] == "direction" and a["approved"]), None)
-    shared = (approved.get("prompt") or direction) if approved else direction
     analysis = project.get("analysis", {})
     scope_instruction = f"Focused page redesign only: {analysis.get('target_page', '')}. Do not redesign other screens; preserve their shared visual language." if analysis.get("scope") == "single" else ""
     shared_product_context = json.dumps({"product_brief": analysis.get("product_brief", ""), "design_system": analysis.get("design_system", {})}, ensure_ascii=False)
     approved_page_context = [
         {"page": next((p.get("title", "") for p in project.get("pages", []) if p.get("id") == item["page_id"]), ""), "design_notes": item.get("prompt", "")[:700]}
-        for item in project.get("artifacts", []) if item.get("approved") and item.get("page_id") not in {"direction", page_id}
+        for item in project.get("artifacts", []) if item.get("approved") and item.get("page_id") != page_id
+        and next((p for p in project.get("pages", []) if p.get("id") == item.get("page_id")), None)
     ]
     return "\n\n".join(filter(None, [
         f"Design a frontend visual for {page['title']}.",
         scope_instruction,
         f"Functional requirements:\n{page['document']}",
-        f"Shared visual direction (keep this product's palette, typography, spacing, components and navigation consistent across pages; change only where page-specific structure requires it):\n{shared}" if shared else "Maintain one cohesive visual system across the product: consistent palette, typography, spacing, controls and navigation; vary page content and layout only when its functional brief requires it.",
-        f"Product and shared design-system context (preserve consistency):\n{shared_product_context}" if analysis.get("product_brief") or analysis.get("design_system") else "",
+        "Maintain one cohesive visual system across all pages: consistent palette, typography, spacing, controls and navigation. Vary page content and layout only where each page's functional brief requires it.",
+        f"Shared product and design-system context (use as the source for consistent visual decisions):\n{shared_product_context}" if analysis.get("product_brief") or analysis.get("design_system") else "",
         f"Other approved page concepts for consistency only:\n{json.dumps(approved_page_context, ensure_ascii=False)}" if approved_page_context else "",
         notes,
     ]))
@@ -869,8 +865,6 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
 def review_is_current(project: dict[str, Any], artifact: dict[str, Any]) -> bool:
     if not artifact.get("approved"):
         return False
-    if artifact["page_id"] == "direction":
-        return True
     page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
     return bool(page and page.get("document", "").strip() and (artifact.get("reviewed_revision") or artifact.get("brief_revision")) == brief_revision(page))
 
@@ -988,15 +982,14 @@ def approve_artifact(project_id: str, artifact_id: str, payload: ApprovalInput |
     artifact = next((a for a in project.get("artifacts", []) if a["id"] == artifact_id), None)
     if not artifact:
         raise HTTPException(404, "Design not found")
-    if artifact["page_id"] != "direction":
-        page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
-        if not page or not page.get("document", "").strip():
-            raise HTTPException(422, "Save a functional brief before confirming this design.")
-        revision = brief_revision(page)
-        expected = payload.brief_revision if payload else artifact.get("brief_revision")
-        if revision != expected:
-            raise HTTPException(409, "The functional brief changed. Review the latest version before confirming.")
-        artifact["reviewed_revision"] = revision
+    page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
+    if not page or not page.get("document", "").strip():
+        raise HTTPException(422, "Save a functional brief before confirming this design.")
+    revision = brief_revision(page)
+    expected = payload.brief_revision if payload else artifact.get("brief_revision")
+    if revision != expected:
+        raise HTTPException(409, "The functional brief changed. Review the latest version before confirming.")
+    artifact["reviewed_revision"] = revision
     for sibling in project["artifacts"]:
         if sibling["page_id"] == artifact["page_id"]:
             sibling["approved"] = sibling["id"] == artifact_id

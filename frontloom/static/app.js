@@ -6,6 +6,7 @@ let designQueueKnownPageIds = new Set();
 let referenceId;
 let generating = false;
 let overview = false;
+let overviewPageCount = 0;
 let implementation;
 let implementationBusy = false;
 let implementationReceipt;
@@ -311,7 +312,8 @@ $('folderDialog').addEventListener('close', () => {
 async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
 function openProject(data) {
   if (project?.id !== data.id) {
-    overview = false;
+    overviewPageCount = (data.pages || []).filter(page => page.selected).length;
+    overview = overviewPageCount > 1;
     designQueuePageIds = new Set((data.pages || []).filter(page => page.selected).map(page => page.id));
     designQueueKnownPageIds = new Set(designQueuePageIds);
     implementation = undefined;
@@ -331,6 +333,9 @@ function openProject(data) {
 }
 function renderWorkspace() {
   if (!project) return;
+  const selectedPageCount = project.pages.filter(page => page.selected).length;
+  if (selectedPageCount > overviewPageCount) overview = selectedPageCount > 1;
+  overviewPageCount = selectedPageCount;
   $('sourceStatus').classList.remove('hidden');
   const sourceCount = project.source.indexed_files >= 5000 ? '5,000+' : project.source.indexed_files.toLocaleString(language === 'zh' ? 'zh-CN' : 'en');
   const scanLimit = project.source.indexed_files >= 5000 ? tr('（达到扫描上限）', ' (scan limit reached)') : '';
@@ -569,7 +574,6 @@ function designPage(artifact) {
 }
 function isCurrentApproval(artifact) {
   if (!artifact.approved) return false;
-  if (artifact.page_id === 'direction') return true;
   const page = designPage(artifact);
   return Boolean(page?.document?.trim() && (artifact.reviewed_revision ?? artifact.brief_revision) === page.brief_revision);
 }
@@ -585,7 +589,7 @@ function previewImage(artifact, title) {
 }
 function imageButton(artifact, title) {
   const preview = button('', () => {
-    if (artifact.page_id !== 'direction' && designPage(artifact)) openCanvasSettings(artifact.page_id, true);
+    if (designPage(artifact)) openCanvasSettings(artifact.page_id, true);
     else previewImage(artifact, title);
   }, 'image-button');
   preview.setAttribute('aria-label', tr(`打开 ${title} 的画布设置`, `Open canvas settings for ${title}`));
@@ -676,14 +680,12 @@ function renderArtifacts() {
     radio.onchange = () => chooseReference(artifact.id);
     select.append(radio, node('span', tr('选作细修底稿', 'Select as revision base')));
     meta.append(select, button(tr('放大预览', 'Preview'), () => previewImage(artifact, title)));
-    if (artifact.page_id !== 'direction') {
-      meta.append(button(tr('设置本页', 'Page settings'), () => openCanvasSettings(artifact.page_id, true)));
-    }
+    meta.append(button(tr('设置本页', 'Page settings'), () => openCanvasSettings(artifact.page_id, true)));
     if (artifact.prompt) meta.append(button(tr('查看生成说明', 'View generation prompt'), () => showPrompt(artifact.prompt)));
     if (!current) {
       const approve = button(artifact.approved ? tr('复审并确认', 'Review and confirm') : tr('确认此稿', 'Approve design'), () => confirmDesign(artifact), 'approve');
       approve.onclick = () => run(approve, () => confirmDesign(artifact), $('designFeedback'));
-      if (artifact.page_id !== 'direction') approve.disabled = !designPage(artifact)?.document?.trim();
+      approve.disabled = !designPage(artifact)?.document?.trim();
       meta.append(approve);
     }
     card.append(status, imageButton(artifact, title), meta);
@@ -743,11 +745,11 @@ function renderHandoff() {
   ].filter(Boolean).join(' ');
   const area = $('handoffGrid');
   area.replaceChildren();
-  const chosen = project.artifacts.filter(item => item.approved);
+  const chosen = project.artifacts.filter(item => item.approved && designPage(item));
   if (!chosen.length) area.append(node('p', tr('在 03 确认设计稿后，这里会显示实现参考。', 'Approve a design in step 03 to see it here.'), 'empty-state'));
   for (const artifact of chosen) {
     const page = designPage(artifact);
-    const title = page?.title || tr('整体视觉风格', 'Shared visual style');
+    const title = page.title;
     const card = node('article', '', 'handoff-card');
     const heading = node('div', '', 'handoff-heading');
     heading.append(node('h4', title));

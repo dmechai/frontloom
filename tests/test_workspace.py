@@ -74,6 +74,29 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(data["artifacts"], [])
                 self.assertEqual(data["analysis"], {})
 
+    def test_project_load_retires_legacy_shared_direction_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project_id = "a" * 12
+            project_dir = root / "projects" / project_id
+            project_dir.mkdir(parents=True)
+            old_image = project_dir / ("b" * 10 + ".png")
+            old_image.write_bytes(b"legacy direction image")
+            with patch.object(module.settings, "data_dir", root):
+                module.save_projects({project_id: {
+                    "path": tmp,
+                    "direction_prompt": "obsolete prompt",
+                    "artifacts": [
+                        {"id": "legacy", "page_id": "direction", "filename": old_image.name},
+                        {"id": "page-art", "page_id": "home", "filename": "c" * 10 + ".png"},
+                    ],
+                }})
+                project = module.project_record(project_id)
+                self.assertNotIn("direction_prompt", project)
+                self.assertEqual([artifact["id"] for artifact in project["artifacts"]], ["page-art"])
+                self.assertFalse(old_image.exists())
+                self.assertEqual([artifact["id"] for artifact in module.load_projects()[project_id]["artifacts"]], ["page-art"])
+
     def test_streamed_code_proposal_text(self):
         events = [
             {"choices": [{"delta": {"content": '{"edits":'}}]},
@@ -280,7 +303,10 @@ class WorkspaceTests(unittest.TestCase):
                 with zipfile.ZipFile(io.BytesIO(client.get(approved_zip).content)) as bundle:
                     self.assertEqual(bundle.namelist(), ["project.json"])
                 self.assertEqual(client.post("/api/designs/prompt", json=revised_request | {"prompt": ""}).status_code, 422)
-                self.assertEqual(client.post("/api/designs/prompt", json=revised_request | {"page_id": "direction"}).status_code, 404)
+                self.assertIn("Maintain one cohesive visual system", prompt)
+                self.assertNotIn("visual direction board", prompt)
+                self.assertEqual(client.post("/api/design-directions/" + project).status_code, 404)
+                self.assertEqual(client.post(f"/api/designs/prompt", json=revised_request | {"page_id": "direction"}).status_code, 404)
                 edited_response = module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
                 upstream = AsyncMock()
 
