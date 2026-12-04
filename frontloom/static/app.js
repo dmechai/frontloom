@@ -651,6 +651,11 @@ async function showImplementationPreview(holder, proposal, page, artifact) {
 
 function renderHandoff() {
   const proposal = updateImplementationControls();
+  const previewHint = $('implementationPreviewHint');
+  previewHint.classList.toggle('hidden', !proposal && !implementationReceipt);
+  previewHint.textContent = proposal
+    ? tr('新方案已就绪。请在上方确认稿下打开「对照确认图查看待写入效果」。', 'The new proposal is ready. Open the comparison below the approved design above.')
+    : tr('点击「生成下一次改动」生成新方案。方案就绪后，确认稿下方会出现效果对照。', 'Generate another change. The comparison appears below the approved design when the proposal is ready.');
   const receipt = $('implementationReceipt');
   $('deployImplementation').classList.toggle('hidden', !implementationReceipt?.deployment_token);
   $('deployImplementation').disabled = Boolean(deploymentJob);
