@@ -123,7 +123,9 @@ button:disabled { opacity: .55; cursor: default; }
 .design-queue-option { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
 .design-queue-option input { width: 15px; height: 15px; margin: 0; accent-color: #66865a; }
 
-.canvas-settings { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; }
-.canvas-settings > summary { cursor: pointer; font-size: 12px; font-weight: 600; padding: 3px 0; }
-.canvas-settings[open] > summary { margin-bottom: 10px; }
-.canvas-settings textarea { margin: 6px 0 10px; }
+.canvas-inspector { position: absolute; z-index: 5; top: 12px; right: 12px; width: min(350px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 14px; border: 1px solid #d8dfd4; border-radius: 12px; background: #fff; box-shadow: 0 12px 38px #1d2c1d40; cursor: auto; touch-action: pan-y; }
+.canvas-inspector header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.canvas-inspector header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-inspector textarea { margin: 6px 0 10px; }
+.canvas-inspector .analysis-summary { margin: 10px 0 0; }
+@media (max-width: 620px) { .canvas-inspector { top: 8px; right: 8px; width: min(320px, calc(100% - 16px)); max-height: calc(100% - 16px); padding: 12px; } }

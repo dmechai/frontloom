@@ -191,11 +191,11 @@ function renderAvailability() {
   const aiReady = Boolean(project) && textOk;
   $('analyzeBtn').disabled = !aiReady;
   const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
-  $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求重新生成', 'Generate revision') : tr('生成设计图', 'Generate design');
+  $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求细修此页', 'Refine this page') : tr('仅生成当前页面（1张）', 'Generate one design for this page');
   const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
   $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
-  const hasTarget = !overview && Boolean(selectedPage?.selected && selectedPage.document?.trim());
-  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !hasTarget;
+  const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
   $('importDesign').disabled = !project || missingNotes || !hasTarget;
   $('randomDesignBtn').classList.toggle('hidden', !hasTarget);
   $('randomDesignBtn').disabled = generating || !imageOk || Boolean(referenceId);
@@ -424,7 +424,7 @@ function briefEditor(page) {
       notice($('feedback'), tr('请先生成或保存功能文档，再打开该页的设计工作区。', 'Draft or save the functional brief before opening this page in the design workspace.'));
       return;
     }
-    selectDesignTarget(page.id);
+    openCanvasSettings(page.id);
     $('feedback').classList.add('hidden');
     document.querySelector('#designTools').scrollIntoView({behavior: 'smooth', block: 'start'});
     $('designTarget').focus();
@@ -541,16 +541,22 @@ function renderDesignTargets() {
   clearPrompt();
   renderArtifacts();
 }
-function selectDesignTarget(id) {
-  overview = false;
+function selectDesignTarget(id, preserveOverview = false) {
+  if (!preserveOverview) overview = false;
   $('designTarget').value = id;
   $('designNotes').value = project.pages.find(page => page.id === id)?.design_notes || '';
-  $('canvasSettings').open = true;
   referenceId = undefined;
   $('designFeedback').classList.add('hidden');
   clearPrompt();
   renderArtifacts();
   renderAvailability();
+}
+function openCanvasSettings(id, preserveOverview = false) {
+  selectDesignTarget(id, preserveOverview);
+  const page = project.pages.find(item => item.id === id);
+  $('canvasInspectorTitle').textContent = page?.title || tr('当前页面设置', 'Current page settings');
+  $('canvasInspector').classList.remove('hidden');
+  $('designNotes').focus();
 }
 function designPayload() {
   return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value, base_artifact_id: referenceId};
@@ -578,8 +584,11 @@ function previewImage(artifact, title) {
   $('imageDialog').showModal();
 }
 function imageButton(artifact, title) {
-  const preview = button('', () => previewImage(artifact, title), 'image-button');
-  preview.setAttribute('aria-label', tr(`预览 ${title}`, `Preview ${title}`));
+  const preview = button('', () => {
+    if (artifact.page_id !== 'direction' && designPage(artifact)) openCanvasSettings(artifact.page_id, true);
+    else previewImage(artifact, title);
+  }, 'image-button');
+  preview.setAttribute('aria-label', tr(`打开 ${title} 的画布设置`, `Open canvas settings for ${title}`));
   const img = node('img', '');
   img.loading = 'lazy';
   img.alt = '';
@@ -589,13 +598,16 @@ function imageButton(artifact, title) {
 }
 function chooseReference(id) {
   const artifact = findArtifact(id);
-  if (artifact && (overview || $('designTarget').value !== artifact.page_id)) selectDesignTarget(artifact.page_id);
+  if (artifact && (overview || $('designTarget').value !== artifact.page_id)) selectDesignTarget(artifact.page_id, overview);
   referenceId = id;
   clearPrompt();
   renderArtifacts();
   renderAvailability();
-  $('canvasSettings').open = true;
-  $('designNotes').focus();
+  if (artifact) {
+    $('canvasInspectorTitle').textContent = designPage(artifact)?.title || tr('当前页面设置', 'Current page settings');
+    $('canvasInspector').classList.remove('hidden');
+    $('designNotes').focus();
+  }
 }
 async function confirmDesign(artifact) {
   const id = project.id;
@@ -628,7 +640,7 @@ function renderArtifacts() {
   const reference = findArtifact(referenceId);
   $('canvasEmpty').classList.toggle('hidden', Boolean(versions.length));
   $('designHint').textContent = versions.length
-    ? tr('点击图片放大，勾选一张作为细修底稿。', 'Click an image to enlarge it. Select one as the reference for edits.')
+    ? tr('点击设计图打开本页浮动设置；选作细修底稿后可直接输入要求。点击「放大预览」查看大图。', 'Click a design to open its floating page settings. Select a revision base and enter notes there; use “Preview” to enlarge the image.')
     : tr('还没有设计稿。生成或导入一张图片后即可预览。', 'Generate or import a design to preview it here.');
   $('revisionBase').classList.toggle('hidden', !reference);
   if (reference) $('revisionBase').replaceChildren(
@@ -663,12 +675,9 @@ function renderArtifacts() {
     radio.setAttribute('aria-label', tr(`选第 ${index + 1} 版细修`, `Select version ${index + 1} to edit`));
     radio.onchange = () => chooseReference(artifact.id);
     select.append(radio, node('span', tr('选作细修底稿', 'Select as revision base')));
-    meta.append(select);
+    meta.append(select, button(tr('放大预览', 'Preview'), () => previewImage(artifact, title)));
     if (artifact.page_id !== 'direction') {
-      meta.append(button(tr('打开此页设置', 'Open page settings'), () => {
-        selectDesignTarget(artifact.page_id);
-        $('designNotes').focus();
-      }));
+      meta.append(button(tr('设置本页', 'Page settings'), () => openCanvasSettings(artifact.page_id, true)));
     }
     if (artifact.prompt) meta.append(button(tr('查看生成说明', 'View generation prompt'), () => showPrompt(artifact.prompt)));
     if (!current) {
@@ -696,7 +705,7 @@ function updateImplementationControls() {
   if (!(config?.ai_configured || relayReady('text'))) blockers.push(tr('请在「模型设置」选择支持图片输入的文本模型。', 'Select a vision-capable text model in Model settings.'));
   $('handoffIntro').textContent = blockers.join(' ') || (proposal
     ? tr('方案已就绪，可直接写入项目，也可展开查看代码差异。', 'The proposal is ready. Apply it now or expand the code diff.')
-    : tr('先按确认稿生成代码方案，完成检查后即可写入。', 'Generate a proposal and wait for validation before applying it.'));
+    : tr('所有已确认的勾选页面会一起分析并生成一份统一代码方案；确认方案后一次写回项目。', 'All approved selected pages are analyzed together into one implementation proposal, then written to the project in one apply step after you confirm.'));
   $('planImplementation').disabled = implementationBusy || !project.writable || !selected.length || Boolean(remaining.length) || !(config?.ai_configured || relayReady('text'));
   const planButton = $('planImplementation');
   planButton.classList.toggle('hidden', Boolean(proposal));
@@ -766,7 +775,8 @@ $('canvasOverview').onclick = () => {
   renderArtifacts();
   renderAvailability();
 };
-$('designTarget').onchange = () => selectDesignTarget($('designTarget').value);
+$('designTarget').onchange = () => selectDesignTarget($('designTarget').value, overview);
+$('closeCanvasInspector').onclick = () => $('canvasInspector').classList.add('hidden');
 $('designNotes').oninput = () => { clearPrompt(); renderAvailability(); };
 $('saveDesignNotes').onclick = () => run($('saveDesignNotes'), async () => {
   const page = project.pages.find(item => item.id === $('designTarget').value);

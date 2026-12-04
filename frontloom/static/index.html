@@ -153,7 +153,7 @@
       <p class="muted small" id="designHint"></p>
       <div id="canvasPanel" class="canvas-panel">
         <div class="canvas-toolbar">
-          <span class="muted" data-en="Drag the blank canvas to pan. Drag a card title to move that page. Click a design to preview; select it as a base to refine that page alone.">拖动空白处平移，拖动稿件标题移动图片。点击设计可放大；选作底稿后可单独细修该页。</span>
+        <span class="muted" data-en="Drag the blank canvas to pan. Drag a card title to move it. Click a design to open floating page settings, or use Preview to enlarge it; choosing a revision base keeps the multi-page canvas visible.">拖动空白处平移，拖动稿件标题移动图片。点击设计图可打开本页浮窗；点“放大预览”查看大图。选作细修底稿时仍留在多页画布。</span>
           <div class="canvas-controls">
             <button id="canvasOverview" class="quiet hidden" type="button" aria-pressed="false">多页总览</button>
             <button id="canvasZoomOut" class="quiet" type="button" data-en="Zoom out">缩小</button>
@@ -162,22 +162,22 @@
             <button id="canvasFit" class="quiet" type="button" data-en="Fit all">显示全部</button>
           </div>
         </div>
-        <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designHint"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p></div>
-        <details id="canvasSettings" class="canvas-settings">
-          <summary data-en="Current page settings and revision">当前页面设置与改稿要求</summary>
-          <label for="designTarget" data-en="Page to generate or refine">生图或细修的页面</label>
-          <select id="designTarget"></select>
-          <p class="muted small" data-en="Select a page in the canvas or choose it here. Notes are saved per page and used for new designs or revisions.">可在画布卡片中打开对应页面设置，要求按页面保存，并用于该页新图或细修。</p>
-          <label for="designNotes" id="designNotesLabel" data-en="Visual direction or revision notes for this page">本页视觉方向或改稿要求</label>
-          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
-          <div class="button-row actions-left">
-            <button class="quiet" id="saveDesignNotes" type="button" data-en="Save page requirements">保存本页要求</button>
-            <button class="quiet hidden" id="randomDesignBtn" data-en="Try another visual style">换一种风格再生成</button>
-            <button class="primary" id="generateBtn" type="button" data-en="Generate or refine one design">生成/细修当前页面（1张）</button>
-          </div>
-          <p class="muted small" data-en="This button affects only the current page. Select a base image above to send it to the image model for a revision.">此按钮只生成当前页面一张；选好画布中的底稿后，会连同本页要求一起发送给图片模型细修。</p>
-          <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
-        </details>
+        <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designHint"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p>
+          <section id="canvasInspector" class="canvas-inspector hidden" aria-labelledby="canvasInspectorTitle">
+            <header><strong id="canvasInspectorTitle">当前页面设置</strong><button id="closeCanvasInspector" class="quiet" type="button" aria-label="关闭设置" data-en="Close settings">关闭</button></header>
+            <label for="designTarget" data-en="Page to generate or refine">生图或细修的页面</label>
+            <select id="designTarget"></select>
+            <label for="designNotes" id="designNotesLabel" data-en="Visual direction or revision notes for this page">本页视觉方向或改稿要求</label>
+            <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
+            <div class="button-row actions-left">
+              <button class="quiet" id="saveDesignNotes" type="button" data-en="Save page requirements">保存本页要求</button>
+              <button class="quiet hidden" id="randomDesignBtn" data-en="Try another visual style">换一种风格再生成</button>
+              <button class="primary" id="generateBtn" type="button" data-en="Generate or refine one design">生成/细修当前页面（1张）</button>
+            </div>
+            <p class="muted small" data-en="Only the current page is affected. Select a base image above to send it to the model for a revision.">只影响当前页面。选好画布中的底稿后，会连同本页要求一起发送给图片模型细修。</p>
+            <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
+          </section>
+        </div>
       </div>
       <div id="generationProgress" class="analysis-progress hidden" role="status" aria-live="polite"><progress aria-label="Design generation in progress"></progress><span id="generationProgressText"></span></div>
       <div class="button-row actions-left">
