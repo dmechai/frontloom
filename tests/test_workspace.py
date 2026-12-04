@@ -377,12 +377,11 @@ class WorkspaceTests(unittest.TestCase):
                 return module.httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "# Responses"}]}]})
             if request.url.path.endswith("/messages"):
                 return module.httpx.Response(200, json={"content": [{"type": "text", "text": "# Anthropic"}]})
-            if request.url.path.endswith(":generateContent"):
+            if request.url.path.endswith((":generateContent", ":streamGenerateContent")):
                 if request.url.host == "pic.chaiai.cc":
                     parts = [{"inlineData": {"data": base64.b64encode(image.getvalue()).decode()}}]
-                else:
-                    parts = [{"text": "# Gemini"}]
-                return module.httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
+                    return module.httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
+                return module.httpx.Response(200, headers={"content-type": "text/event-stream"}, text='data: {"candidates":[{"content":{"parts":[{"text":"# Gemini"}]}}]}\n\n')
             if request.url.path.endswith("/chat/completions"):
                 payload = json.loads(request.content)
                 if payload["model"] == "responses-only":
@@ -421,6 +420,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(calls[-1].url, "https://chaiai.cc/v1/chat/completions")
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
                 self.assertEqual(json.loads(calls[-1].content)["model"], "relay-text-1")
+                self.assertTrue(json.loads(calls[-1].content)["stream"])
                 design = {"project_id": project, "page_id": page, "prompt": "Clean layout"}
                 generated = client.post("/api/designs/generate", json=design, headers=headers)
                 self.assertEqual(generated.status_code, 200, generated.text)
@@ -434,7 +434,7 @@ class WorkspaceTests(unittest.TestCase):
                 for protocol, path, authorization, expected in (
                     ("responses", "/v1/responses", "authorization", "# Responses"),
                     ("anthropic", "/v1/messages", "x-api-key", "# Anthropic"),
-                    ("gemini", "/v1beta/models/relay-text-1:generateContent", "x-goog-api-key", "# Gemini"),
+                    ("gemini", "/v1beta/models/relay-text-1:streamGenerateContent", "x-goog-api-key", "# Gemini"),
                 ):
                     result = client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers | {
                         "X-Frontloom-Text-Protocol": protocol, "X-Frontloom-Text-Base-Url": "https://chaiai.cc",

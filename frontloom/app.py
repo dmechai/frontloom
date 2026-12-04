@@ -390,7 +390,7 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
     headers = {"Authorization": f"Bearer {api_key}"}
     base_v1 = versioned_base(base, "v1")
     if protocol == "gemini":
-        url = gemini_url(base, model)
+        url = gemini_url(base, model).removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": api_key}
         payload = {"systemInstruction": {"parts": [{"text": messages[0]["content"]}]}, "contents": [{"role": "user", "parts": [{"text": messages[1]["content"]}]}]}
     elif protocol == "anthropic":
@@ -403,6 +403,11 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
     else:
         url = f"{base_v1}/chat/completions"
         payload = {"model": model, "messages": messages, "temperature": 0.3}
+    # Stream model output so upstream relays see activity while the model is working.
+    if protocol == "gemini":
+        url = url.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
+    else:
+        payload["stream"] = True
     responses_input: Any = messages
     if images:
         text = messages[1]["content"]
@@ -425,16 +430,11 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
                 {"type": "text", "text": text},
                 *[{"type": "image_url", "image_url": {"url": url}} for url in urls],
             ]}]
-    if images:
-        if protocol == "gemini":
-            url = url.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
-        else:
-            payload["stream"] = True
     response = await relay_chat_with_retries(url, headers, payload, protocol)
     if protocol == "openai":
         if needs_responses_endpoint(response):
             protocol = "responses"
-            response = await relay_chat_with_retries(f"{base_v1}/responses", headers, {"model": model, "input": responses_input, **({"stream": True} if images else {})}, "responses")
+            response = await relay_chat_with_retries(f"{base_v1}/responses", headers, {"model": model, "input": responses_input, "stream": True}, "responses")
         else:
             check_relay_response(response)
     try:
