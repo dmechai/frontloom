@@ -360,6 +360,25 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
     return "".join(chunks)
 
 
+async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any], protocol: str) -> httpx.Response:
+    last_error: HTTPException | None = None
+    for attempt in range(3):
+        try:
+            response = await relay_request("POST", url, 180, headers=headers, json=payload, check_status=False)
+            if response.status_code in {502, 503, 504, 524}:
+                check_relay_response(response)
+            if protocol != "openai":
+                check_relay_response(response)
+            return response
+        except HTTPException as exc:
+            if exc.status_code not in {502, 503, 504}:
+                raise
+            last_error = exc
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+    raise HTTPException(504, f"模型中继连续 3 次未能完成请求。最后错误：{last_error.detail if last_error else '上游超时'}")
+
+
 async def chat(messages: list[dict[str, str]], request: Request | None = None, *, images: tuple[str, ...] = ()) -> str:
     base, api_key, model, protocol = channel(request, "text")
     if not api_key:
@@ -407,11 +426,11 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
             url = url.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
         else:
             payload["stream"] = True
-    response = await relay_request("POST", url, 180, headers=headers, json=payload, check_status=protocol != "openai")
+    response = await relay_chat_with_retries(url, headers, payload, protocol)
     if protocol == "openai":
         if needs_responses_endpoint(response):
             protocol = "responses"
-            response = await relay_request("POST", f"{base_v1}/responses", 180, headers=headers, json={"model": model, "input": responses_input, **({"stream": True} if images else {})})
+            response = await relay_chat_with_retries(f"{base_v1}/responses", headers, {"model": model, "input": responses_input, **({"stream": True} if images else {})}, "responses")
         else:
             check_relay_response(response)
     try:
@@ -1066,60 +1085,6 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
             "token": token, "designs": [item["id"] for item in designs], "files": files,
         }), encoding="utf-8")
     return {"token": token, "diff": diff, "validation": validation}
-
-
-@app.get("/api/implementation/{project_id}/preview")
-def implementation_preview(project_id: str, token: str, page_id: str) -> dict[str, str]:
-    project, root, designs = implementation_project(project_id)
-    plan_path = implementation_plan_file(project_id)
-    if not plan_path.is_file():
-        raise HTTPException(409, "Generate a code proposal first.")
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    if plan["token"] != token or plan["designs"] != [item["id"] for item in designs]:
-        raise HTTPException(409, "The proposal or confirmed designs changed.")
-    page = next((page for page in project["pages"] if page["id"] == page_id and page.get("selected")), None)
-    if page is None:
-        raise HTTPException(404, "Page is not selected.")
-
-    def source(name: str) -> str:
-        path = implementation_file(root, name)
-        change = plan["files"].get(name)
-        if change:
-            return change["after"]
-        return path.read_text(encoding="utf-8")
-
-    route = urlparse(page["path"]).path.lstrip("/")
-    entries = [route] if route.endswith(".html") else [f"{route.rstrip('/')}/index.html".lstrip("/")]
-    if not route:
-        entries += [name for name in inventory(root)[0] if name.endswith("/static/index.html")]
-    for entry in entries:
-        try:
-            html = source(entry)
-            break
-        except (HTTPException, OSError, UnicodeError):
-            continue
-    else:
-        return {"html": ""}
-
-    def stylesheet(match: re.Match[str]) -> str:
-        tag = match[0]
-        href = re.search(r"\bhref\s*=\s*(['\"])(.*?)\1", tag, re.I)
-        if not href or not re.search(r"\bstylesheet\b", tag, re.I):
-            return ""
-        url = urlparse(unescape(href[2]))
-        if url.scheme or url.netloc or not url.path.endswith(".css"):
-            return ""
-        name = (Path(entry).parent / unquote(url.path).lstrip("/")).as_posix()
-        try:
-            css = source(name)
-        except (HTTPException, OSError, UnicodeError):
-            return ""
-        return "<style>" + re.sub(r"</style", r"<\\/style", css, flags=re.I) + "</style>"
-
-    html = re.sub(r"<link\b[^>]*>", stylesheet, html, flags=re.I)
-    policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"
-    html = re.sub(r"^\s*<!doctype html\s*>", "", html, count=1, flags=re.I)
-    return {"html": f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{escape(policy, quote=True)}">' + html}
 
 
 # Keep active tasks and their latest result scoped to the browser workspace.

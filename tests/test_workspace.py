@@ -87,6 +87,25 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 504)
         self.assertIn("超时", error.exception.detail)
 
+    def test_retries_transient_model_relay_failures(self):
+        async def exercise():
+            ok = module.httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+            with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[
+                module.HTTPException(504, "upstream timeout"),
+                module.httpx.Response(524),
+                ok,
+            ]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
+                result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
+                self.assertIs(result, ok)
+                self.assertEqual(relay.await_count, 3)
+            with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=module.HTTPException(504, "timeout")) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
+                with self.assertRaises(module.HTTPException) as error:
+                    await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
+                self.assertEqual(error.exception.status_code, 504)
+                self.assertIn("3 次", error.exception.detail)
+                self.assertEqual(relay.await_count, 3)
+        module.asyncio.run(exercise())
+
     def test_single_page_analysis_focus_and_full_scope_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -250,10 +269,6 @@ class WorkspaceTests(unittest.TestCase):
                 proposal = result["proposal"]
                 self.assertTrue(reply.await_args.kwargs["images"])
                 self.assertIn('<main class="hero">Demo</main>', proposal["diff"])
-                preview = client.get(f"/api/implementation/{project}/preview", params={"token": proposal["token"], "page_id": page})
-                self.assertEqual(preview.status_code, 200, preview.text)
-                self.assertIn('<main class="hero">Demo</main>', preview.json()["html"])
-                self.assertIn('<style>.hero { color: red; }</style>', preview.json()["html"])
                 self.assertEqual(source.read_text(), original)
                 source.write_text("Changed externally")
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
