@@ -37,9 +37,10 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 
 1. **连接代码项目**。只读挂载仓库，通过 `ALLOWED_PROJECT_ROOTS` 设置允许目录。点击「选择目录」浏览这些服务器目录。连接成功后显示扫描到的源码文件数量；盘点时会按需读取并使用代码片段。
 2. **页面与功能文档**。AI 从连接的源码中查找代表性页面和路由，帮助建立可编辑清单；它不是整站自动重做。选中页面后，可调用 AI 起草或手写、修改并保存 Markdown 功能文档。
-3. **模型设置**。文本 API 用于源码分析、功能文档和整体视觉风格起草。图片生成默认复用相同接口地址与 API Key，可单独选择生图模型；只有图片接口或 Key 不同时，勾选「单独配置图片 API」再填写。API Key 只保存在当前浏览器的站点存储（`localStorage`），刷新或重新打开仍可使用。Front Loom 只在对应请求期间转发 Key，不将其保存到服务端项目数据；中转站计费自理。
-4. **生图与审稿**。可先起草一张全站共用的视觉风格参考，也可以直接设计页面。为已保存功能文档的页面出图后，在画布上比较版本、拖动稿件、缩放或点击放大预览。选一版作为底稿，填写改稿要求并重新出图。细修会把底稿发给图片编辑 API，新稿会自动加入画布。也可导入 PNG、JPEG 或 WebP（最多 10 MiB、2000 万像素）。每页可确认一张图。
-5. **实现参考**。页面内一起展示确认稿和对应的功能文档。功能文档改动后，原确认稿会标为待复审，重新确认后才会纳入确认稿 ZIP。ZIP 下载只在 04 的「下载 ZIP（可选）」中提供，可下载已确认的设计图和对应功能文档，也可下载全部版本。
+4. **模型设置**。文本 API 用于源码分析、功能文档和整体视觉风格起草。图片生成默认复用相同接口地址与 API Key，可单独选择生图模型；只有图片接口或 Key 不同时，勾选「单独配置图片 API」再填写。API Key 只保存在当前浏览器的站点存储（`localStorage`），刷新或重新打开仍可使用。Front Loom 只在对应请求期间转发 Key，不将其保存到服务端项目数据；中转站计费自理。
+5. **生图与审稿**。可先起草一张全站共用的视觉风格参考，也可以直接设计页面。为已保存功能文档的页面出图后，在画布上比较版本、拖动稿件、缩放或点击放大预览。选一版作为底稿，填写改稿要求并重新出图。细修会把底稿发给图片编辑 API，新稿会自动加入画布。也可导入 PNG、JPEG 或 WebP（最多 10 MiB、2000 万像素）。每页可确认一张图。
+6. **实现参考**。这里仅展示已确认的页面设计稿和对应功能文档，供后续实施查阅；确认稿有更新时需重新审阅。ZIP 为可选交付打包，不会自动修改源码。
+
 
 ## 模型与隐私 / Models and privacy
 
@@ -63,11 +64,11 @@ Requires Python 3.11+. Configure `.env`, then run the commands above and open `h
 
 源码不会整体上传；扫描忽略常见依赖/构建目录与疑似环境密钥文件，文本请求最多选取 80 个文件、每个最多 5,000 字符。**选中的源码片段、页面提示词和设计需求会发送给你配置的模型服务商**；请查看其数据策略。图片生成可能产生上游费用，所有生图均由用户显式触发。
 
-> **部署安全：应用本身没有登录页面或账户系统。** 公开共享实例使用独立示例目录及数据，挂载的项目目录应只读。私有工作区和持有运营者模型 Key 的实例应有外部访问控制。
+> **部署安全：应用本身没有登录页面或账户系统。** 公开工作区和私有部署都应由外部访问控制保护；挂载的项目目录应只读。
 
 Source is not uploaded wholesale, but selected excerpts and prompts are sent to your configured model provider. Review its policies. Image generation may incur charges and is always explicitly user-triggered.
 
-> **Deployment security:** Front Loom has no login screen. Host the public workspace with separate data and read-only public source code. Use external access controls for private projects and deployments using an operator-funded API key.
+> **Deployment security:** Front Loom has no login screen. Public and private deployments should be protected by external access controls; mounted project directories should be read-only.
 
 ## Docker 自托管 / Docker self-hosting
 
@@ -84,7 +85,7 @@ Compose 会把这个父目录只读映射到容器 `/workspace/projects`，并�
 
 Docker Compose 默认把 `./projects` 映射为 `/workspace/projects`；可通过 `FRONTLOOM_PROJECTS_DIR` 改成服务器上的其他位置。源码当前只读，不会被 Front Loom 修改。若直接运行 Python 服务而非 Docker，`ALLOWED_PROJECT_ROOTS` 应填写服务器上的项目父目录路径，服务账号还必须有读取权限。
 
-仓库内原有 `/root/code/web3alpha` 与 Grid 只读挂载是此开发服务器的示例配置；自托管时应按自己的主机路径编辑或移除它们。配置 `.env` 中的模型渠道，并确认私有实例由 Cloudflare Access 等外部访问控制保护：
+配置 `.env` 中的模型渠道，并确认私有实例由 Cloudflare Access 等外部访问控制保护：
 
 ```sh
 cd /root/code/frontloom
@@ -100,7 +101,7 @@ docker compose up -d --build
 
 ## 公网工作区 / Public workspace
 
-使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码；当前也将宿主机文件系统只读挂载为容器内的 `/host`。打开 Front Loom 后，目录选择器直接从服务器根目录开始浏览，不需要先进入 `code` 或其他中间目录。进入 01 后，点击「选择目录…」打开单面板文件夹浏览器，顶部面包屑可返回或跳到任一上级，当前层列表保持紧凑；可逐级进入，选择项目后点「连接此目录」。连接状态显示扫描到的源码文件数量，并说明盘点时按需读取片段，不再用单个样例路径表示读取范围。公网域名前应配置 Cloudflare Access 等外部访问控制；不要把包含私有项目的目录暴露给未授权访客。自部署时，只读挂载所需项目，并将对应容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
+使用 `docker compose --profile public up -d --build public-workspace` 启动公网工作区，再通过 HTTPS 反向代理到 `127.0.0.1:8794`。公网镜像内置只读的 Front Loom 源码；当前也将宿主机文件系统只读挂载为容器内的 `/host`。打开 Front Loom 后，目录选择器直接从服务器根目录开始浏览，不需要先进入 `code` 或其他中间目录。进入 01 后，点击「选择目录…」打开单面板文件夹浏览器，顶部面包屑可返回或跳到任一上级，当前层列表保持紧凑；可逐级进入，选择项目后点「连接此目录」。连接状态显示扫描到的源码文件数量，并说明分析时按需读取片段，不再用单个源码路径表示读取范围。公网域名前应配置 Cloudflare Access 等外部访问控制；不要把包含私有项目的目录暴露给未授权访客。自部署时，只读挂载所需项目，并将对应容器路径加入 `ALLOWED_PROJECT_ROOTS`。各浏览器的数据由会话 Cookie 区分，容器停止后临时数据会清空，请及时导出。
 
 ## Infinite Canvas 源码授权
 
@@ -113,9 +114,12 @@ pip install -r requirements.txt
 python3 -m unittest discover -s tests -v
 ```
 
-## 当前范围 / Scope
+- **AI 盘点**扫描筛选后的源码路径，并根据发送给模型的代码片段归纳有代表性的页面类型；不是单纯统计页面数量，也不会把每个 URL 都当成独立设计页。AI 可尝试识别有源码证据支持的跨页流程，但不等于完整观察运行时行为。
+- **跨页面优化**：在「分析要求（可选）」中描述目标流程（例如搜索 → 详情 → 加入购物车 → 结账，以及错误恢复）。分析结果会尝试列出相关页面和步骤，供你核对；之后仍需逐页完善功能文档并分别生成、审阅设计。当前没有独立的流程编辑器，也不会自动把旅程拆解成多页任务。
+- `打开该页设计`：选择对应页面并跳到 03。该操作只打开当前页面的设计工作区，不会自动生成或查看设计稿；若没有已保存的功能文档，会提示先保存。
+- 03 上方的「设计要求（可选）」用于描述当前选中页面的具体设计/改稿目标，例如“突出库存与加入购物车按钮”“改进空购物车状态”。首次设计时可留空，系统会参考功能文档；改稿时写清要调整和保留的内容。
+- **跨页面优化**：在 02「分析要求（可选）」写完整目标流程（例如搜索商品 → 查看详情 → 加入购物车 → 结账，以及失败恢复）。检查分析摘要和页面清单，再逐页完善文档与设计。Front Loom 当前不自动把旅程变成多页面任务，也没有独立流程编辑器。
 
-- 当前是单实例工作区，无用户账户、多人协作和多租户隔离。
 - 目录必须在应用服务器/容器内可访问；浏览器本地连接器还未实现。
 - 页面分析受代码结构和模型判断影响，须人工核对。
 - 视觉稿是参考图，不会自动生成可运行网页代码。

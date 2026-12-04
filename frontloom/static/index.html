@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=18"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=19"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -20,9 +20,11 @@
   </section>
   <section class="panel">
     <div class="panel-title"><div><span class="step">02</span><h3 data-en="Pages and functional briefs">页面与功能文档</h3></div></div>
-    <p class="muted small" data-en="AI finds representative pages from source so you can review and edit their briefs. In design, you can draft a shared visual style, then generate page designs and review versions.">AI 会从源码中查找代表性页面，供你检查并编辑功能文档。设计时可先起草全站视觉风格，再生成页面设计并审稿。</p>
+    <p class="muted small" data-en="AI groups routes and screens into representative page types from the connected source. It can also identify evidence-supported journeys spanning pages. Findings are suggestions, not a complete picture of runtime behavior.">AI 会根据源码把路由和页面归纳为有代表性的页面类型，也会尝试识别有源码证据支持的跨页流程。分析结果是建议，并不代表完整掌握运行时行为。</p>
     <label class="active-model hidden"><span data-en="Text model in use">当前文本模型</span><select id="activeTextModel"></select></label>
-    <textarea id="analysisNotes" rows="2" data-placeholder-en="Optional: target users, key flows, or exclusions" placeholder="可选：目标用户、关键流程、希望忽略的内容"></textarea>
+      <h5 data-en="Analysis instructions (optional)">分析要求（可选）</h5>
+      <p class="muted small" data-en="Describe a user goal or journey for AI to consider when finding representative pages.">描述希望 AI 在查找代表性页面时考虑的用户目标或流程。</p>
+      <textarea id="analysisNotes" rows="3" data-placeholder-en="For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple pages." placeholder="例如：检查用户能否跨页面完成查找商品、加入购物车，并从错误状态恢复。"></textarea>
     <div class="button-row actions-left"><button class="quiet" id="analyzeBtn" disabled data-en="Find pages with AI">AI 查找页面</button><button class="quiet" id="addPageBtn" disabled data-en="Add page manually">手动添加页面</button></div>
     <p id="textModelHint" class="muted small hidden"></p>
     <p id="analysisSummary" class="analysis-summary hidden"></p>
@@ -33,7 +35,7 @@
     <p class="muted small" data-en="First create a shared visual style if helpful, then design individual pages. The shared style helps keep pages consistent.">可以先生成一张全站共用的视觉风格参考，再逐页设计；也可以直接开始设计页面。</p>
     <p id="designLocked" class="muted small" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
     <div id="designTools" class="hidden">
-      <p id="imageModelHint" class="muted small hidden"></p>
+  <p id="imageModelHint" class="muted small hidden"></p>
       <label for="designTarget" data-en="Design content">设计内容</label>
       <select id="designTarget"></select>
       <div class="active-models">
@@ -54,15 +56,12 @@
         <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designHint"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p></div>
       </div>
       <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
+      <p class="muted small" data-en="Describe the goal for this page; leave blank to follow its functional brief.">描述当前页面的具体目标；留空时按功能文档设计。</p>
       <label for="designNotes" id="designNotesLabel" data-en="Visual instructions or revision notes">视觉方向或改稿要求</label>
       <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
       <div class="button-row actions-left">
-        <button class="quiet" id="directionBtn" data-en="Draft shared visual style with AI">AI 起草全站视觉风格</button>
+        <button class="quiet hidden" id="directionBtn" data-en="Draft shared visual style with AI">AI 起草全站视觉风格</button>
         <button class="primary" id="generateBtn" type="button">生成设计图</button>
-      </div>
-      <div id="promptTools" class="hidden">
-        <pre id="promptText" class="prompt"></pre>
-        <button class="quiet" id="copyPrompt" data-en="Copy prompt">复制提示词</button>
       </div>
       <div class="button-row actions-left">
         <label class="file-pick"><span data-en="Import design image…">导入设计稿图片…</span><input id="importDesign" type="file" accept="image/png,image/jpeg,image/webp"></label>
@@ -72,7 +71,7 @@
   </section>
   <section class="panel" id="handoff">
     <div class="panel-title"><div><span class="step">04</span><h3 data-en="Implementation references">实现参考</h3></div></div>
-    <p class="muted small" data-en="Use the approved design and its brief together when building the page.">按确认稿和对应的功能文档实现页面。</p>
+    <p id="handoffIntro" class="muted small" data-en="Review approved designs with their current briefs here. Export a handoff package from the optional ZIP controls.">在这里查看已确认的设计稿及其当前功能文档。需要交付时，可通过 ZIP 选项打包。</p>
     <div id="handoffGrid"></div>
     <details class="export-options">
       <summary data-en="Download ZIP (optional)">下载 ZIP（可选）</summary>
@@ -140,5 +139,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=26" defer></script>
+<script src="/static/app.js?v=34" defer></script>
 </body></html>

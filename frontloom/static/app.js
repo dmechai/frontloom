@@ -1,7 +1,6 @@
 const $ = id => document.getElementById(id);
 let language = localStorage.getItem('frontloom-lang') === 'en' ? 'en' : 'zh';
 let project, config, folderStack = [], selectedFolder, activeBrief;
-let promptVersion = 0;
 let referenceId;
 let generating = false;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'));
@@ -148,7 +147,7 @@ function renderAvailability() {
   $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求重新生成', 'Generate revision') : tr('生成设计图', 'Generate design');
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes;
   $('importDesign').disabled = !project || missingNotes;
-  $('directionBtn').classList.toggle('hidden', $('designTarget').value !== 'direction');
+  $('directionBtn').classList.toggle('hidden', $('designTarget').value !== 'direction' || !relayReady('text') && !config?.ai_configured);
   $('addPageBtn').disabled = !project;
   const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
   $('exportBtn').disabled = !canExportApproved;
@@ -157,6 +156,8 @@ function renderAvailability() {
 function translate() {
   document.documentElement.lang = tr('zh-CN', 'en');
   document.title = tr('Front Loom — 前端设计工作台', 'Front Loom — Frontend design workspace');
+  $('analysisNotes').placeholder = tr('例如：检查用户能否跨页面完成查找商品、加入购物车，并从错误状态恢复。', 'For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple pages.');
+  $('analysisNotes').setAttribute('aria-label', tr('分析要求（可选）', 'Analysis instructions (optional)'));
   for (const el of document.querySelectorAll('[data-en]')) {
     el.dataset.zh ??= el.textContent;
     el.textContent = tr(el.dataset.zh, el.dataset.en);
@@ -264,9 +265,14 @@ function renderWorkspace() {
   $('sourceStatus').classList.remove('hidden');
   const sourceCount = project.source.indexed_files >= 5000 ? '5,000+' : project.source.indexed_files.toLocaleString(language === 'zh' ? 'zh-CN' : 'en');
   const scanLimit = project.source.indexed_files >= 5000 ? tr('（达到扫描上限）', ' (scan limit reached)') : '';
-  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 扫描到 ${sourceCount} 个源码文件${scanLimit}（盘点时按需读取片段）`, `Connected to ${project.name} · Found ${sourceCount} source files${scanLimit}; excerpts are read as needed for analysis`);
-  $('analysisSummary').textContent = project.analysis?.summary || '';
+  $('sourceStatus').textContent = tr(`已连接 ${project.name} · 共发现 ${sourceCount} 个源码文件${scanLimit}（分析时按需读取片段）`, `Connected to ${project.name} · Found ${sourceCount} source files${scanLimit}; excerpts are read as needed for analysis`);
+  const journeyDetails = Array.isArray(project.analysis?.journeys) ? project.analysis.journeys.map(journey => `${journey.title || ''}: ${Array.isArray(journey.steps) ? journey.steps.map(step => `${step.page || ''} — ${step.action || ''}`).join(' → ') : ''}`).filter(Boolean).join('\n') : '';
+  const summary = project.analysis?.summary || '';
+  $('analysisSummary').textContent = [summary, journeyDetails ? tr(`跨页面流程：\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
   $('analysisSummary').classList.toggle('hidden', !$('analysisSummary').textContent);
+  $('handoffIntro').textContent = project.artifacts.some(item => item.page_id !== 'direction' && item.approved)
+    ? tr('在这里查看已确认的页面设计稿及其对应功能文档。需要交付时，可通过 ZIP 选项打包。', 'Review approved page designs with their corresponding briefs here. Export a handoff package from the optional ZIP controls.')
+    : tr('目前没有已确认的页面设计稿。请先在 03 生成、审阅并确认页面设计；确认后会显示在这里。', 'No approved page designs yet. Generate, review and approve a page design in step 03; it will appear here.');
   $('designLocked').classList.add('hidden');
   $('designTools').classList.remove('hidden');
   renderPages();
@@ -320,12 +326,14 @@ function briefEditor(page) {
   actions.append(draft, button(tr('保存 Markdown', 'Save Markdown'), async () => {
     await savePage(page, {document: text.value});
     onBriefSaved(page);
-  }), button(tr('查看该页设计稿', 'View page designs'), () => {
-    if (!page.document?.trim() && !project.artifacts.some(item => item.page_id === page.id)) {
-      notice($('feedback'), tr('请先保存功能文档。', 'Save the functional brief first.'));
+  }), button(tr('打开该页设计', 'Open this page in design'), () => {
+    if (!page.document?.trim()) {
+      notice($('feedback'), tr('请先保存功能文档，再打开该页的设计工作区。', 'Save the functional brief before opening this page in the design workspace.'));
       return;
     }
     selectDesignTarget(page.id);
+    $('feedback').classList.add('hidden');
+    document.querySelector('#designTools').scrollIntoView({behavior: 'smooth', block: 'start'});
     $('designTarget').focus();
   }));
   editor.append(text, actions);
@@ -343,7 +351,7 @@ async function savePage(page, changes) {
   Object.assign(page, await api(`/pages/${enc(project.id)}/${enc(page.id)}`, json('PATCH', changes)));
 }
 $('analyzeBtn').onclick = () => run($('analyzeBtn'), async () => {
-  if (!confirm(tr('将代码目录中筛选出的文件路径和片段发送给已配置的文本模型？', 'Send selected source paths and excerpts to the configured text provider?'))) return;
+  if (!confirm(tr('将筛选出的源码路径与代码片段发送给已配置的文本模型进行页面和用户流程分析？', 'Send selected source paths and code excerpts to the configured text provider for page and user-journey analysis?'))) return;
   const id = project.id;
   await api('/analyze', json('POST', {project_id: id, instructions: $('analysisNotes').value, language}), 'text');
   if (project.id === id) await loadProject(id);
@@ -382,11 +390,6 @@ function selectDesignTarget(id) {
   clearPrompt();
   renderArtifacts();
   renderAvailability();
-}
-function clearPrompt() {
-  promptVersion++;
-  $('promptTools').classList.add('hidden');
-  $('promptText').textContent = '';
 }
 function designPayload() {
   return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value, base_artifact_id: referenceId};
@@ -469,7 +472,7 @@ function renderArtifacts() {
     const status = node('div', '', 'version-status');
     status.dataset.cardHandle = '';
     status.append(node('strong', title));
-    if (artifact.source === 'simulation') status.append(node('span', tr('模拟稿', 'Simulated')));
+    if (artifact.source === 'import') status.append(node('span', tr('导入', 'Imported')));
     if (artifact.base_artifact_id) {
       const baseIndex = versions.findIndex(item => item.id === artifact.base_artifact_id);
       if (baseIndex >= 0) status.append(node('span', tr(`细修自第 ${baseIndex + 1} 版`, `Edited from v${baseIndex + 1}`)));
@@ -486,7 +489,8 @@ function renderArtifacts() {
     radio.setAttribute('aria-label', tr(`选第 ${index + 1} 版细修`, `Select version ${index + 1} to edit`));
     radio.onchange = () => chooseReference(artifact.id);
     select.append(radio, node('span', tr('选作底稿', 'Select for editing')));
-    meta.append(select, button(tr('提示词', 'Prompt'), () => showPrompt(artifact.prompt)));
+    meta.append(select);
+    if (artifact.prompt) meta.append(button(tr('查看生成说明', 'View generation prompt'), () => showPrompt(artifact.prompt)));
     if (!current) {
       const approve = button(artifact.approved ? tr('复审并确认', 'Review and confirm') : tr('确认此稿', 'Approve design'), () => confirmDesign(artifact), 'approve');
       approve.onclick = () => run(approve, () => confirmDesign(artifact), $('designFeedback'));
@@ -527,10 +531,6 @@ function renderHandoff() {
     area.append(card);
   }
 }
-function showPrompt(text) {
-  $('promptText').textContent = text;
-  $('promptTools').classList.remove('hidden');
-}
 $('designTarget').onchange = () => selectDesignTarget($('designTarget').value);
 $('designNotes').oninput = () => { clearPrompt(); renderAvailability(); };
 $('directionBtn').onclick = () => run($('directionBtn'), async () => {
@@ -538,11 +538,12 @@ $('directionBtn').onclick = () => run($('directionBtn'), async () => {
   const result = await api(`/design-directions/${enc(id)}`, {method: 'POST'}, 'text');
   if (project.id === id && $('designTarget').value === 'direction') showPrompt(result.prompt);
 });
-$('copyPrompt').onclick = () => run($('copyPrompt'), async () => {
-  await navigator.clipboard.writeText($('promptText').textContent);
-  $('feedback').textContent = tr('提示词已复制。', 'Prompt copied.');
-  $('feedback').classList.remove('hidden');
-});
+function clearPrompt() {
+  // Prompt preview UI was removed; keep legacy design event handlers safe.
+}
+function showPrompt(text) {
+  if (typeof text === 'string' && text.trim()) window.alert(text);
+}
 function saveRelay() {
   for (const [id, key] of Object.entries(relayFields)) relay[key] = $(id).value.trim();
   relay.imageIndependent = $('relayImageIndependent').checked;
@@ -641,13 +642,13 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
     }
   };
 }
-$('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(false), $('designFeedback'));
-async function generateDesign(simulate) {
-  const payload = {...designPayload(), simulate};
+$('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(), $('designFeedback'));
+async function generateDesign() {
+  const payload = designPayload();
   const message = payload.base_artifact_id
     ? tr('将选中的底稿和改稿要求发给图片模型？上游可能收费。', 'Send the selected image and revision notes to the image model? Your provider may charge.')
     : tr('调用图片模型生成一张图？上游可能收费。', 'Generate one image? Your provider may charge.');
-  if (!simulate && !confirm(message)) return;
+  if (!confirm(message)) return;
   generating = true;
   renderAvailability();
   try {

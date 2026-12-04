@@ -163,7 +163,10 @@ class WorkspaceTests(unittest.TestCase):
                 if payload["model"] == "invalid-key":
                     return module.httpx.Response(401)
                 messages = payload["messages"]
-                content = '{"summary":"Sample inventory","pages":[]}' if "frontend product analyst" in messages[0]["content"] else "# Brief"
+                if "frontend product analyst" in messages[0]["content"]:
+                    content = '{"summary":"Inventory","pages":[],"journeys":[]}'
+                else:
+                    content = "# Brief"
                 return module.httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
             return module.httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(image.getvalue()).decode()}]})
 
