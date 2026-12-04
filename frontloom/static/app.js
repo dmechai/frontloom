@@ -128,7 +128,6 @@ updateAnalysisScope();
 function renderAvailability() {
   const textOk = Boolean(config?.ai_configured) || relayReady('text');
   $('activeTextModel').parentElement.classList.toggle('hidden', !project || !relayReady('text'));
-  $('directionTextModel').parentElement.classList.toggle('hidden', !relayReady('text') || $('designTarget').value !== 'direction');
   $('activeImageModel').parentElement.classList.toggle('hidden', !relayReady('image'));
   const imageOk = Boolean(config?.ai_configured) || relayReady('image');
   $('modelSettingsBtn').classList.toggle('hidden', !config?.channel_configurable);
@@ -155,7 +154,14 @@ function renderAvailability() {
   $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : referenceId ? tr('按要求重新生成', 'Generate revision') : tr('生成设计图', 'Generate design');
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes;
   $('importDesign').disabled = !project || missingNotes;
-  $('directionBtn').classList.toggle('hidden', $('designTarget').value !== 'direction' || !relayReady('text') && !config?.ai_configured);
+  $('addPageBtn').disabled = !project;
+  const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
+  const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !hasTarget;
+  $('importDesign').disabled = !project || missingNotes || !hasTarget;
+  $('randomDesignBtn').classList.toggle('hidden', !hasTarget);
+  $('randomDesignBtn').disabled = generating || !imageOk || Boolean(referenceId);
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !hasTarget;
   $('addPageBtn').disabled = !project;
   const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
   $('exportBtn').disabled = !canExportApproved;
@@ -333,13 +339,19 @@ function briefEditor(page) {
     Object.assign(page, result);
     text.value = result.document;
     onBriefSaved(page);
+    renderWorkspace();
   });
   draft.id = 'draftBrief';
   draft.disabled = !(config?.ai_configured || relayReady('text'));
-  actions.append(draft, button(tr('保存 Markdown', 'Save Markdown'), async () => {
+  const dirty = text.value !== (page.document || '');
+  const save = button(tr('保存 Markdown', 'Save Markdown'), async () => {
     await savePage(page, {document: text.value});
     onBriefSaved(page);
-  }), button(tr('打开该页设计', 'Open this page in design'), () => {
+    renderWorkspace();
+  });
+  save.disabled = !dirty;
+  const saveHint = node('small', dirty ? tr('文档有未保存的修改，请保存后再出图。', 'Unsaved changes: save this brief before generating a design.') : page.document?.trim() ? tr('文档已保存。下一步可点「打开该页设计」，或直接到 03 选择它并生成设计图。', 'Brief saved. Click “Open this page in design” or select it in step 03 to generate a design.') : tr('先填写或用 AI 起草文档，再保存。', 'Write or draft a brief, then save it.'), 'muted small');
+  actions.append(draft, save, button(tr('打开该页设计', 'Open this page in design'), () => {
     if (!page.document?.trim()) {
       notice($('feedback'), tr('请先保存功能文档，再打开该页的设计工作区。', 'Save the functional brief before opening this page in the design workspace.'));
       return;
@@ -349,7 +361,7 @@ function briefEditor(page) {
     document.querySelector('#designTools').scrollIntoView({behavior: 'smooth', block: 'start'});
     $('designTarget').focus();
   }));
-  editor.append(text, actions);
+  editor.append(text, actions, saveHint);
   return editor;
 }
 function onBriefSaved(page) {
@@ -409,10 +421,10 @@ $('addPageForm').onsubmit = event => {
 function renderDesignTargets() {
   const picker = $('designTarget');
   const previous = picker.value;
-  picker.replaceChildren(new Option(tr('整体视觉风格（全站共用）', 'Shared visual style'), 'direction'));
+  picker.replaceChildren(new Option(tr('请选择已保存功能文档的页面', 'Select a page with a saved brief'), ''));
   for (const page of project.pages) {
     const hasDesigns = project.artifacts.some(item => item.page_id === page.id);
-    if (hasDesigns || (page.selected && page.document?.trim())) picker.add(new Option(page.title, page.id));
+    if (page.selected && (page.document?.trim() || hasDesigns)) picker.add(new Option(page.title, page.id));
   }
   if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
   if (findArtifact(referenceId)?.page_id !== picker.value) referenceId = undefined;
@@ -570,11 +582,6 @@ function renderHandoff() {
 }
 $('designTarget').onchange = () => selectDesignTarget($('designTarget').value);
 $('designNotes').oninput = () => { clearPrompt(); renderAvailability(); };
-$('directionBtn').onclick = () => run($('directionBtn'), async () => {
-  const id = project.id;
-  const result = await api(`/design-directions/${enc(id)}`, {method: 'POST'}, 'text');
-  if (project.id === id && $('designTarget').value === 'direction') showPrompt(result.prompt);
-});
 function clearPrompt() {
   // Prompt preview UI was removed; keep legacy design event handlers safe.
 }
@@ -601,7 +608,7 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   const lookup = $(`${prefix}Lookup`);
   const shortlistPanel = $(`${prefix}Candidates`);
   const checklist = $(`${prefix}Models`);
-  const selectors = kind === 'text' ? [$('activeTextModel'), $('directionTextModel')] : [$('activeImageModel')];
+  const selectors = kind === 'text' ? [$('activeTextModel')] : [$('activeImageModel')];
   const fetchButton = $(`fetch${title}Models`);
   const connectionFields = [$(`${prefix}Base`), $(`${prefix}Key`)];
   const lookupFields = [...connectionFields, $(`${prefix}Protocol`)];
@@ -679,6 +686,19 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
     }
   };
 }
+$('randomDesignBtn').onclick = () => run($('randomDesignBtn'), () => {
+  const styles = [
+    tr('尝试编辑感强的杂志式布局：大胆标题、非对称网格、精致留白。', 'Try an editorial layout: bold headlines, asymmetric grids, generous whitespace.'),
+    tr('尝试温暖柔和的风格：自然色彩、圆润卡片、亲和的层次。', 'Try a warm, approachable style: natural colors, soft cards, friendly hierarchy.'),
+    tr('尝试简洁现代的产品风格：清晰网格、克制配色、突出操作。', 'Try a clean modern product style: precise grid, restrained palette, clear actions.'),
+    tr('尝试鲜明活泼的风格：高对比色彩、有表现力的图形和轻快节奏。', 'Try a vivid expressive style: high-contrast colors, graphic details, energetic rhythm.'),
+  ];
+  const style = styles[Math.floor(Math.random() * styles.length)];
+  $('designNotes').value = [$('designNotes').value.trim(), style].filter(Boolean).join('\n');
+  clearPrompt();
+  renderAvailability();
+  return generateDesign();
+});
 $('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(), $('designFeedback'));
 async function generateDesign() {
   const payload = designPayload();
@@ -686,13 +706,33 @@ async function generateDesign() {
     ? tr('将选中的底稿和改稿要求发给图片模型？上游可能收费。', 'Send the selected image and revision notes to the image model? Your provider may charge.')
     : tr('调用图片模型生成一张图？上游可能收费。', 'Generate one image? Your provider may charge.');
   if (!confirm(message)) return;
+  $('generationProgress').classList.add('hidden');
+  $('generationProgress').classList.remove('complete');
+  const progressText = $('generationProgressText');
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    progressText.textContent = tr(`图片模型正在生成…已等待 ${seconds} 秒。`, `Image model is generating… ${seconds}s elapsed.`);
+  }, 1000);
+  progressText.textContent = tr('图片模型正在生成…已等待 0 秒。', 'Image model is generating… 0s elapsed.');
+  $('generationProgress').classList.remove('hidden');
   generating = true;
   renderAvailability();
   try {
     const artifact = await api('/designs/generate', json('POST', payload), 'image');
     addDesignVersion(payload, artifact);
+    $('generationProgress').classList.add('complete');
+    progressText.textContent = tr('生成完成，设计稿已加入画布。', 'Generation complete. The design was added to the canvas.');
+    setTimeout(() => $('generationProgress').classList.add('hidden'), 8000);
+  } catch (error) {
+    $('generationProgress').classList.add('complete');
+    progressText.textContent = tr('生图未完成，请查看下方错误提示。', 'Generation did not complete. Check the error below.');
+    setTimeout(() => $('generationProgress').classList.add('hidden'), 8000);
+    throw error;
   } finally {
+    clearInterval(timer);
     generating = false;
+    renderAvailability();
   }
 }
 $('importDesign').onchange = () => run($('importDesign'), async () => {
