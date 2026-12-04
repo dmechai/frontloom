@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import difflib
 import tempfile
+import shutil
+import subprocess
 from threading import Lock
 import io
 import ipaddress
@@ -877,6 +879,39 @@ def implementation_plan_file(project_id: str) -> Path:
 implementation_lock = Lock()
 
 
+def validate_implementation(files: dict[str, Any]) -> dict[str, list[str]]:
+    checked = []
+    skipped = []
+    node = shutil.which("node")
+    for name, change in files.items():
+        suffix = Path(name).suffix.lower()
+        text = change["after"]
+        if suffix == ".py":
+            try:
+                compile(text, name, "exec")
+            except (SyntaxError, ValueError) as exc:
+                raise HTTPException(422, f"{name}: {exc}. Generate a new proposal.") from exc
+        elif suffix == ".js" and node:
+            for mode in ("module", "commonjs"):
+                try:
+                    result = subprocess.run(
+                        [node, "--check", "--input-type=" + mode], input=text,
+                        text=True, capture_output=True, timeout=5, env={},
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise HTTPException(503, f"Could not check JavaScript syntax: {name}") from exc
+                if result.returncode == 0:
+                    break
+            else:
+                diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("SyntaxError:")), "Invalid JavaScript syntax")
+                raise HTTPException(422, f"{name}: {diagnostic}. Generate a new proposal.")
+        else:
+            skipped.append(name)
+            continue
+        checked.append(name)
+    return {"checked": checked, "skipped": skipped}
+
+
 @app.post("/api/implementation/{project_id}/plan")
 async def plan_implementation(project_id: str, request: Request) -> dict[str, Any]:
     project, root, designs = implementation_project(project_id)
@@ -928,6 +963,7 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
              for name, text in changes.items() if text != source[name]}
     if not files:
         raise HTTPException(502, "The model proposed no source changes.")
+    validation = validate_implementation(files)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         source[name].splitlines(keepends=True), changes[name].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     token = uuid4().hex
@@ -935,7 +971,7 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
         implementation_plan_file(project_id).write_text(json.dumps({
             "token": token, "designs": [item["id"] for item in designs], "files": files,
         }), encoding="utf-8")
-    return {"token": token, "diff": diff}
+    return {"token": token, "diff": diff, "validation": validation}
 
 
 class ApplyImplementationInput(BaseModel):
@@ -952,6 +988,7 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         if plan["token"] != payload.token or plan["designs"] != [item["id"] for item in designs]:
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
+        validate_implementation(plan["files"])
         staged = []
         applied = []
         try:

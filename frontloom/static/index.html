@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=22"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="stylesheet" href="/static/style.css?v=23"></head>
 <body>
 <aside class="rail" aria-hidden="true"><div class="brand-mark">FL</div><div class="rail-bottom">✳</div></aside>
 <main>
@@ -84,10 +84,15 @@
     <div id="handoffGrid"></div>
     <div class="button-row actions-left">
       <button class="primary" id="planImplementation" disabled data-en="Generate frontend code changes">按确认稿生成前端代码改动</button>
-      <button class="quiet" id="applyImplementation" disabled data-en="Apply reviewed changes">确认并写入项目</button>
+      <button class="primary hidden" id="applyImplementation" disabled data-en="Write to project">写入项目</button>
     </div>
     <p id="implementationFeedback" role="status" class="hidden"></p>
-    <pre id="implementationDiff" class="prompt hidden" tabindex="0"></pre>
+    <div id="implementationProgress" class="hidden" role="status"><progress aria-label="生成代码方案"></progress><span id="implementationProgressText"></span></div>
+    <p id="implementationValidation" class="muted small hidden"></p>
+    <details id="implementationReview" class="hidden">
+      <summary data-en="View code changes (optional)">查看代码差异（可选）</summary>
+      <pre id="implementationDiff" class="prompt" tabindex="0"></pre>
+    </details>
     <div class="button-row actions-left export-actions">
       <button class="quiet" id="exportBtn" disabled data-en="Need the design handoff files? Download package" title="包含已确认设计稿与功能文档">需要设计交付文件？下载设计包 ⓘ</button>
       <button class="quiet" id="exportAllBtn" disabled data-en="Download all design versions">下载全部设计版本</button>
@@ -152,5 +157,5 @@
   <form method="dialog" class="actions"><button class="quiet" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=1" defer></script>
-<script src="/static/app.js?v=40" defer></script>
+<script src="/static/app.js?v=41" defer></script>
 </body></html>

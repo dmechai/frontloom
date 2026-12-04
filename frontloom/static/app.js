@@ -588,16 +588,28 @@ function updateImplementationControls() {
   }
   if (!(config?.ai_configured || relayReady('text'))) blockers.push(tr('请在「模型设置」选择支持图片输入的文本模型。', 'Select a vision-capable text model in Model settings.'));
   $('handoffIntro').textContent = blockers.join(' ') || (proposal
-    ? tr('核对下方代码差异后，可点击「确认并写入项目」。', 'Review the diff below, then apply it to the project.')
-    : tr('请先按确认稿生成代码差异，审阅后即可写入。', 'Generate and review a diff before applying it.'));
+    ? tr('方案已就绪，可直接写入项目，也可展开查看代码差异。', 'The proposal is ready. Apply it now or expand the code diff.')
+    : tr('先按确认稿生成代码方案，完成检查后即可写入。', 'Generate a proposal and wait for validation before applying it.'));
   $('planImplementation').disabled = implementationBusy || !project.writable || !selected.length || Boolean(remaining.length) || !(config?.ai_configured || relayReady('text'));
+  $('planImplementation').classList.toggle('primary', !proposal);
+  $('planImplementation').classList.toggle('quiet', Boolean(proposal));
+  $('applyImplementation').classList.toggle('hidden', !proposal);
   $('applyImplementation').disabled = implementationBusy || !proposal || !project.writable || Boolean(remaining.length);
   return proposal;
 }
 function renderHandoff() {
   const proposal = updateImplementationControls();
   $('implementationDiff').textContent = proposal?.diff || '';
-  $('implementationDiff').classList.toggle('hidden', !proposal);
+  const review = $('implementationReview');
+  review.classList.toggle('hidden', !proposal);
+  if (!proposal) review.open = false;
+  const validation = $('implementationValidation');
+  validation.classList.toggle('hidden', !proposal?.validation);
+  const {checked = [], skipped = []} = proposal?.validation ?? {};
+  validation.textContent = [
+    checked.length && tr(`${checked.length} 个文件通过语法检查。`, `${checked.length} files passed syntax checks.`),
+    skipped.length && tr(`未自动检查：${skipped.join('、')}。`, `Not checked automatically: ${skipped.join(', ')}.`),
+  ].filter(Boolean).join(' ');
   const area = $('handoffGrid');
   area.replaceChildren();
   const chosen = project.artifacts.filter(item => item.approved);
@@ -857,20 +869,32 @@ $('planImplementation').onclick = () => run($('planImplementation'), async () =>
   const id = project.id;
   implementation = undefined;
   renderHandoff();
-  notice($('implementationFeedback'), tr('正在根据确认稿生成代码差异…', 'Generating code changes from approved designs…'));
+  const progress = $('implementationProgress');
+  const started = Date.now();
+  const update = () => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    $('implementationProgressText').textContent = tr(`正在生成代码方案并检查语法…已等待 ${seconds} 秒。`, `Generating and checking code changes… ${seconds}s elapsed.`);
+  };
+  progress.classList.remove('hidden');
+  update();
+  const timer = setInterval(update, 1000);
   implementationBusy = true;
   renderHandoff();
   let result;
   try { result = await api(`/implementation/${enc(id)}/plan`, {method: 'POST'}, 'text'); }
-  finally { implementationBusy = false; renderHandoff(); }
+  finally {
+    clearInterval(timer);
+    progress.classList.add('hidden');
+    implementationBusy = false;
+    renderHandoff();
+  }
   if (project?.id !== id) return;
   implementation = {projectId: id, ...result};
   renderHandoff();
-  notice($('implementationFeedback'), tr('核对下方代码差异后，可以确认写入。', 'Review the diff below before applying it.'));
 }, $('implementationFeedback'));
 $('applyImplementation').onclick = () => run($('applyImplementation'), async () => {
   const {projectId, token} = implementation;
-  if (project?.id !== projectId || !confirm(tr(`将审阅后的改动写入 ${project.path}？`, `Write the reviewed changes to ${project.path}?`))) return;
+  if (project?.id !== projectId || !confirm(tr(`将生成的改动写入 ${project.path}？`, `Write the generated changes to ${project.path}?`))) return;
   implementationBusy = true;
   renderHandoff();
   let result;

@@ -110,3 +110,6 @@ button:disabled { opacity: .55; cursor: default; }
 
 #folderDialog .folder-write-option { display: flex; align-items: center; gap: 7px; margin: 6px 0; font-size: 12px; font-weight: normal; }
 #folderDialog .folder-write-option input { width: 14px; height: 14px; margin: 0; }
+
+#implementationProgress:not(.hidden) { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 13px; }
+#implementationProgress progress { width: 100px; accent-color: #83a874; }
