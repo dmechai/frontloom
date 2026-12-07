@@ -955,7 +955,6 @@ function openProject(data) {
     designFailure = undefined;
     designFailures.clear();
     designJob = undefined;
-    $('designQuickActions').querySelector('details').open = false;
     $('designFeedback').classList.add('hidden');
     $('generationProgress').classList.add('hidden');
     setDesignInspector(false);
