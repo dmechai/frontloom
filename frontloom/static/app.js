@@ -466,6 +466,13 @@ function updateBriefsNavigation() {
         : ['#design', '#designPanel', '#canvasViewport'].includes(hash) ? 'design'
           : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
   document.body.dataset.workspaceStage = stage;
+  const reviewStage = location.hash === '#design-review' || location.hash === '#designPageReview' || location.hash === '#orphanDesignArchive';
+  $('designTitle').textContent = reviewStage ? tr('审阅设计稿', 'Review designs') : tr('设计稿画布', 'Design canvas');
+  $('designTitle').dataset.en = reviewStage ? 'Review designs' : 'Design canvas';
+  $('designNextTitle').textContent = reviewStage ? tr('下一步：生成代码', 'Next: Generate code') : tr('下一步：审阅设计稿', 'Next: Review designs');
+  $('designNextHelp').textContent = reviewStage ? tr('确认所选页面的最新版后，即可进入代码方案生成。', 'Approve the latest design for each selected page before generating code.') : tr('逐页查看设计稿并确认最新版，确认后进入审阅阶段。', 'Review each draft and approve the latest version to continue.');
+  $('designNextLink').href = reviewStage ? '#implementation' : '#design-review';
+  $('designNextLink').lastChild.textContent = reviewStage ? tr('前往生成代码 ', 'Generate code ') : tr('前往审阅 ', 'Go to review ');
   const navId = {inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'reviewNav', write: 'implementationNav'}[stage];
   if (navId) $(navId).setAttribute('aria-current', 'location');
   const pages = project?.pages || [];

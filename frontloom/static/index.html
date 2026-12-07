@@ -412,6 +412,7 @@
             </div>
             <p id="designHint" class="design-canvas-context" role="status" aria-atomic="true" tabindex="-1"></p>
           </div>
+          <p class="design-zoom-cue" data-en="Click any draft to view it full size">点击任一设计稿可查看大图</p>
           <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designTitle" aria-describedby="designCanvasHelp"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p></div>
           <details class="design-canvas-help"><summary data-en="Canvas controls">画布操作说明</summary><p id="designCanvasHelp" data-en="Drag the background or focus the canvas and use the arrow keys to pan. Use + or − to zoom and 0 to fit. Move a draft by dragging its title or focusing the title and using the arrow keys.">拖动空白处，或聚焦画布后使用方向键平移；按 + 或 − 缩放，按 0 适配视图。拖动稿件标题，或聚焦标题后用方向键移动稿件。</p></details>
         </div>
@@ -470,6 +471,10 @@
         <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
       </section>
     </div>
+    <nav class="design-next-step" aria-label="设计流程下一步">
+      <div><strong id="designNextTitle">下一步：审阅设计稿</strong><p id="designNextHelp">逐页查看大图并确认最新版；未确认的稿件不会进入代码实现。</p></div>
+      <a class="primary" id="designNextLink" href="#design-review">前往审阅 <span aria-hidden="true">→</span></a>
+    </nav>
     <dialog id="canvasInspector" class="design-inspector design-surface" aria-labelledby="canvasInspectorTitle">
           <div class="design-side-heading"><h3 class="design-heading" id="canvasInspectorTitle">当前页面设置</h3><button id="closeCanvasInspector" class="quiet" type="button" data-close="canvasInspector" data-en="Close">关闭</button></div>
           <label for="designTarget" data-en="Page to generate or refine">生图或细修的页面</label><select id="designTarget"></select>

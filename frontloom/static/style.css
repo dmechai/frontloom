@@ -1533,6 +1533,14 @@ details > summary::-webkit-details-marker { display: none; content: ""; }
 }
 
 /* Design review composition: commands above both panes, thumbnails before metadata. */
+#designPanel .design-batch-menu { position: static; inset: auto; width: auto; flex: 1 1 100%; box-shadow: none; }
+.design-zoom-cue { margin: 4px 0 7px; color: var(--review-muted); font-size: 12px; }
+.design-next-step { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:12px; padding:14px 16px; border:1px solid #dcebe2; border-radius:12px; background:#eef7f1; }
+.design-next-step strong { color:#174e36; }
+.design-next-step p { margin:4px 0 0; color:var(--review-muted); }
+.design-next-step a { display:inline-flex; align-items:center; min-height:40px; text-decoration:none; }
+.design-next-step a span { color:var(--acid); padding-left:8px; }
+@media(max-width:620px) { .design-next-step { align-items:stretch; } .design-next-step a { justify-content:center; } }
 #designPanel .design-workbar { justify-content: flex-start; gap: 8px 12px; margin-block-end: 8px; }
 #designPanel .design-workbar .design-quick { justify-content: flex-start; }
 #designPanel .design-workbar .canvas-controls button,

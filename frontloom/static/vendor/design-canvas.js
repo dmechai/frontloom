@@ -168,16 +168,17 @@
     return {
       render(key, cards, {overview = false} = {}) {
         stop();
-        if (!layouts.has(key)) layouts.set(key, { x: 16, y: 16, zoom: 1, positions: new Map(), columns: viewport.clientWidth >= 720 ? 3 : viewport.clientWidth >= 480 ? 2 : 1 });
+        if (!layouts.has(key)) layouts.set(key, { x: 16, y: 16, zoom: 1, positions: new Map(), columns: viewport.clientWidth >= 1200 ? 4 : viewport.clientWidth >= 900 ? 3 : viewport.clientWidth >= 560 ? 2 : 1 });
         layout = layouts.get(key);
+        layout.columns = viewport.clientWidth >= 1200 ? 4 : viewport.clientWidth >= 900 ? 3 : viewport.clientWidth >= 560 ? 2 : 1;
         const first = !layout.positions.size;
         let added = false;
+        let slot = 0;
         for (const card of grid ? cards : [...cards].reverse()) {
           const id = card.dataset.canvasId;
           if (!layout.positions.has(id)) {
             const existing = [...layout.positions.values()];
             if (grid && overview) {
-              let slot = 0;
               let x, y;
               do {
                 x = (slot % layout.columns) * 344;
