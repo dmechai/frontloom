@@ -7,6 +7,7 @@ let savedProjects;
 let designQueuePageIds = new Set();
 let designQueueKnownPageIds = new Set();
 let referenceId;
+let designMode = 'create';
 let reviewedDesignId;
 let singleDesign = false;
 let approvalBusy = false;
@@ -455,16 +456,30 @@ $('analysisScope').onchange = () => {
 $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 updateAnalysisScope();
 function updateBriefsNavigation() {
-  $('projectNav').toggleAttribute('aria-current', false);
-  const atRoot = ['', '#workspace'].includes(location.hash);
-  const active = (atRoot && Boolean(project)) || ['#briefs', '#analysis', '#pagesPanel'].includes(location.hash);
-  if ((atRoot && !project) || ['#project', '#connectPanel', '#projectHistory'].includes(location.hash)) $('projectNav').setAttribute('aria-current', 'location');
-  if (active) $('briefsNav').setAttribute('aria-current', 'location');
-  else $('briefsNav').removeAttribute('aria-current');
-  if (['#design', '#design-review', '#designPanel'].includes(location.hash)) $('designNav').setAttribute('aria-current', 'location');
-  else $('designNav').removeAttribute('aria-current');
-  if (['#implementation', '#handoff', '#implementationReview'].includes(location.hash)) $('implementationNav').setAttribute('aria-current', 'location');
-  else $('implementationNav').removeAttribute('aria-current');
+  const navs = ['inventoryNav', 'specNav', 'designNav', 'reviewNav', 'implementationNav'];
+  for (const id of navs) $(id).removeAttribute('aria-current');
+  const hash = location.hash;
+  const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && !hash) ? 'setup'
+    : ['#briefsSharedPanel', '#briefsPagePanel'].includes(hash) ? 'spec'
+      : ['#design-review', '#designPageReview', '#orphanDesignArchive'].includes(hash) ? 'review'
+        : ['#design', '#designPanel', '#canvasViewport'].includes(hash) ? 'design'
+          : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
+  document.body.dataset.workspaceStage = stage;
+  const navId = {inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'reviewNav', write: 'implementationNav'}[stage];
+  if (navId) $(navId).setAttribute('aria-current', 'location');
+  const pages = project?.pages || [];
+  const selected = pages.filter(page => page.selected);
+  const readyBriefs = selected.filter(page => page.document?.trim()).length;
+  const designs = selected.filter(hasCurrentDesign).length;
+  const approved = selected.filter(page => project?.artifacts?.some(item => item.page_id === page.id && isCurrentApproval(item))).length;
+  const states = {
+    inventoryStageStatus: !project ? tr('未开始', 'Not started') : project.analysis ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
+    specStageStatus: !project || !selected.length ? tr('未开始', 'Not started') : project.analysis?.design_brief?.trim() && readyBriefs === selected.length ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
+    designStageStatus: designs === selected.length && selected.length ? tr('完成', 'Complete') : designs || project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
+    reviewStageStatus: approved === selected.length && selected.length ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : tr('未开始', 'Not started'),
+    writeStageStatus: implementationReceipt ? tr('完成', 'Complete') : implementation ? tr('待审阅', 'Awaiting review') : tr('未开始', 'Not started'),
+  };
+  for (const [id, text] of Object.entries(states)) if ($(id).textContent !== text) $(id).textContent = text;
 }
 window.addEventListener('hashchange', updateBriefsNavigation);
 updateBriefsNavigation();
@@ -477,7 +492,7 @@ function renderAvailability() {
     : !textOk
       ? tr('文本模型未就绪，暂不能自动盘点；仍可进入下一步手动补充页面。', 'The text model is not ready for automated inventory. You can still continue and add pages manually.')
       : !imageAvailable
-        ? tr('可继续盘点与编写文档。图片模型未就绪，后续可手动导入设计稿。', 'Continue to inventory and documentation. The image model is not ready, but you can import designs later.')
+        ? tr('可继续盘点与编写文档。图片模型未就绪，请前往模型设置配置后再生成；导入已有图片是可选操作。', 'Continue inventory and briefs. Configure an image model in Model settings before generating; importing existing images is optional.')
         : tr('进入「盘点与文档」，选择盘点范围并核对源码证据。', 'Open Inventory & Docs to choose a scope and review source evidence.');
   $('projectNextHelp').textContent = nextHelp;
   $('activeTextModel').parentElement.classList.toggle('hidden', !project || !relayReady('text'));
@@ -525,8 +540,8 @@ function renderAvailability() {
   $('designModelState').dataset.ready = String(imageOk);
   $('imageModelHint').classList.toggle('hidden', !project || imageOk);
   $('imageModelHint').textContent = config?.channel_configurable
-    ? tr('出图暂不可用，请在「模型设置」检查图片渠道和模型。仍可导入图片。', 'Generation is unavailable. Check the image channel and model in Model settings. You can still import images.')
-    : tr('出图暂不可用，请联系管理员。仍可导入图片。', 'Generation is unavailable. Contact your administrator. You can still import images.');
+    ? tr('生图暂不可用。请在「模型设置」配置图片渠道和模型后再生成；导入已有图片是可选操作。', 'Generation is unavailable. Configure the image channel and model in Model settings; importing existing images is optional.')
+    : tr('生图暂不可用，请联系管理员配置图片模型；导入已有图片是可选操作。', 'Generation is unavailable. Contact your administrator to configure an image model; importing existing images is optional.');
   $('relayStatus').classList.toggle('hidden', !config?.channel_configurable);
   const storage = relayStorageAvailable
     ? tr('配置已保存在此浏览器。清空输入框可删除对应配置。', 'Settings are saved in this browser. Clear a field to remove its saved value.')
@@ -556,13 +571,13 @@ function renderAvailability() {
   if ($('inventoryBlocker').textContent !== blocker) $('inventoryBlocker').textContent = blocker;
   renderInventoryOverview();
   renderBriefsNext();
-  const missingNotes = Boolean(referenceId && !$('designNotes').value.trim());
+  const missingNotes = designMode === 'refine' && !referenceId && !$('designNotes').value.trim();
   const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
   const retry = designFailure?.projectId === project?.id && designFailure?.pageId === selectedPage?.id && designFailure?.baseId === referenceId;
-  $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : retry ? tr('重试生图', 'Retry generation') : referenceId ? tr('按要求细修此页', 'Refine this page') : tr('仅生成当前页面（1张）', 'Generate one design for this page');
+  $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : retry ? tr('重试生图', 'Retry generation') : designMode === 'refine' ? tr('按参考图细修', 'Refine reference') : tr('生成设计稿', 'Generate design');
   $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
   const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
-  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || (designMode === 'refine' && !referenceId) || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
   const importing = Boolean(designImportJob);
   $('importDesign').disabled = !hasTarget || importing;
   $('designInspectorImport').disabled = !hasTarget || importing;
@@ -584,6 +599,10 @@ function renderAvailability() {
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : pending.length ? pending.map(page => page.title).join(tr('、', ', ')) : tr('当前队列没有缺少当前稿的页面。', 'No queued pages need a current draft.');
   $('designProviderNotice').textContent = designProviderNotice();
+  $('designModeHelp').textContent = designMode === 'create'
+    ? tr('从零生成：不会发送底稿标识。', 'Create from scratch: no reference ID will be sent.')
+    : referenceId ? tr('细修模式已选择底稿。', 'Refinement mode has a reference selected.')
+      : tr('细修模式需要先选择或导入底稿。', 'Choose or import a reference before refining.');
   $('designGenerateHelp').textContent = !hasTarget ? tr('请先保存所选页面的功能文档。', 'Save the selected page’s functional brief first.')
     : !imageOk ? $('imageModelHint').textContent : !hasSharedBrief ? $('sharedBriefDesignHint').textContent
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
@@ -961,6 +980,7 @@ function renderWorkspace() {
   renderDesignTargets();
   renderHandoff();
   renderAvailability();
+  updateBriefsNavigation();
 }
 function renderInventoryStatus() {
   $('briefsSidebarStatus').textContent = project ? tr('✓ 已接入', '✓ Connected') : tr('尚未连接项目', 'No project connected');
@@ -1732,8 +1752,18 @@ function openCanvasSettings(id, preserveOverview = false) {
   selectDesignTarget(id, preserveOverview);
   setDesignInspector(true, trigger);
 }
+function setDesignMode(mode) {
+  designMode = mode === 'refine' ? 'refine' : 'create';
+  if (designMode === 'create') referenceId = undefined;
+  $('designModeCreate').checked = designMode === 'create';
+  $('designModeRefine').checked = designMode === 'refine';
+  renderAvailability();
+}
+$('designModeCreate').onchange = () => setDesignMode('create');
+$('designModeRefine').onchange = () => setDesignMode('refine');
+
 function designPayload() {
-  return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value, base_artifact_id: referenceId};
+  return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value, ...(designMode === 'refine' && referenceId ? {base_artifact_id: referenceId} : {})};
 }
 function findArtifact(id) {
   return project.artifacts.find(item => item.id === id);
@@ -1804,6 +1834,8 @@ function chooseReference(id, trigger = document.activeElement) {
   const artifact = findArtifact(id);
   if (artifact && !project.pages.some(page => page.id === artifact.page_id && page.selected && page.document?.trim())) return;
   if (artifact && $('designTarget').value !== artifact.page_id) selectDesignTarget(artifact.page_id, true);
+  designMode = 'refine';
+  $('designModeRefine').checked = true;
   referenceId = id;
   if (artifact) reviewedDesignId = artifact.id;
   renderArtifacts();
@@ -2995,7 +3027,14 @@ async function withImplementationProgress(message, action, operation = 'generate
     progress.classList.remove('hidden');
     const seconds = Math.floor((Date.now() - started) / 1000);
     implementationText('implementationElapsed', tr(`本次已等待 ${seconds} 秒`, `${seconds}s elapsed since this check started`));
-    if (state && Number.isFinite(state.total) && state.total > 0 && Number.isFinite(state.completed) && state.completed >= 0 && state.completed <= state.total) {
+    const stage = state?.stage || (operation === 'write' ? 'reviewing' : 'generating');
+    for (const item of progress.querySelectorAll('[data-step]')) {
+      item.dataset.state = item.dataset.step === stage ? 'active' : ['reviewing', 'writing'].includes(stage) && item.dataset.step === 'generating' ? 'complete' : stage === 'writing' && item.dataset.step === 'reviewing' ? 'complete' : '';
+    }
+    if (state?.stage === 'reviewing') implementationText('implementationProgressText', tr('正在复核方案与源文件…', 'Reviewing the proposal and source files…'));
+    else if (state?.stage === 'writing') implementationText('implementationProgressText', tr(`正在逐文件写入 ${state.completed || 0}/${state.total || 0}${state.file ? ` · ${state.file}` : ''}`, `Writing files ${state.completed || 0}/${state.total || 0}${state.file ? ` · ${state.file}` : ''}`));
+    else if (state?.stage === 'complete') implementationText('implementationProgressText', tr('文件写入完成。', 'File write complete.'));
+    else if (state && Number.isFinite(state.total) && state.total > 0 && Number.isFinite(state.completed) && state.completed >= 0 && state.completed <= state.total) {
       meter.max = state.total;
       meter.value = state.completed;
       const page = state.page ? ` · ${state.page}` : '';
@@ -3009,10 +3048,21 @@ async function withImplementationProgress(message, action, operation = 'generate
   renderHandoff();
   update();
   const timer = setInterval(() => update(), 1000);
+  let pollBusy = false;
+  const pollTimer = operation === 'write' ? setInterval(async () => {
+    if (pollBusy || project?.id !== id) return;
+    pollBusy = true;
+    try {
+      const state = await api(`/implementation/${enc(id)}/jobs`, {cache: 'no-store'});
+      if (state?.status === 'writing' || state?.status === 'complete') update(state);
+    } catch { /* the write request remains the source of truth */ }
+    finally { pollBusy = false; }
+  }, 600) : undefined;
   try {
     return await action(update);
   } finally {
     clearInterval(timer);
+    if (pollTimer) clearInterval(pollTimer);
     progress.classList.add('hidden');
     implementationBusy = false;
     implementationOperation = undefined;

@@ -115,6 +115,10 @@ button:disabled { opacity: .55; cursor: default; }
 #folderDialog .folder-write-option input { width: 14px; height: 14px; margin: 0; }
 
 #implementationProgress:not(.hidden) { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 13px; }
+.impl-progress-steps { display:flex; flex-wrap:wrap; gap:6px 12px; margin:0; padding:0; list-style:none; }
+.impl-progress-steps li { color:#7a8580; font-size:11px; }
+.impl-progress-steps li[data-state="active"] { color:#176234; font-weight:700; }
+.impl-progress-steps li[data-state="complete"] { color:#527e5a; }
 #implementationProgress progress { width: 100px; accent-color: #83a874; }
 
 /* Model settings: clear, responsive configuration dialog */
@@ -164,6 +168,10 @@ button:disabled { opacity: .55; cursor: default; }
 }
 #modelSettings :focus-visible { outline: 3px solid #83ad76; outline-offset: 2px; }
 #modelSettingsLookup, #relayTextLookup, #relayImageLookup { overflow-wrap: anywhere; }
+.design-mode { display:flex; flex-wrap:wrap; gap:8px 16px; margin:12px 0 6px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+.design-mode legend { padding:0 5px; font-size:12px; font-weight:650; }
+.design-mode label { display:inline-flex!important; align-items:center; gap:7px; margin:0!important; cursor:pointer; }
+.design-mode input { width:16px; height:16px; margin:0; accent-color:#238844; }
 
 .brief-editor details { margin: 6px 0 10px; }
 .brief-editor details summary { color: var(--soft); cursor: pointer; font-size: 11px; padding: 5px 0; }

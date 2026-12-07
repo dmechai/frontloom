@@ -7,6 +7,7 @@ import difflib
 import tempfile
 import shutil
 import subprocess
+import time
 from threading import Lock
 import io
 import ipaddress
@@ -90,6 +91,20 @@ def apply_saved_setup() -> None:
 apply_saved_setup()
 app = FastAPI(title="Front Loom", version="0.1.0")
 browser_workspace: ContextVar[str | None] = ContextVar("browser_workspace", default=None)
+implementation_task_context: ContextVar[str | None] = ContextVar("implementation_task_id", default=None)
+implementation_page_context: ContextVar[str | None] = ContextVar("implementation_page_id", default=None)
+implementation_end_reason: ContextVar[str | None] = ContextVar("implementation_model_end_reason", default=None)
+
+
+def implementation_log(event_stage: str, **fields: Any) -> None:
+    """Emit correlation metadata only; never include prompts, source, images, or credentials."""
+    logging.getLogger(__name__).info(json.dumps({
+        "event": "implementation", "stage": event_stage,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "task_id": implementation_task_context.get(),
+        "page_id": implementation_page_context.get(),
+        **fields,
+    }, ensure_ascii=False, sort_keys=True))
 
 
 @app.middleware("http")
@@ -383,6 +398,13 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
             code = event_error.get("code") if isinstance(event_error, dict) else None
             suffix = f" ({code})" if code else ""
             raise HTTPException(502, f"上游中继中断了模型生成：{detail[:500]}{suffix}")
+        if protocol == "responses" and event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
+            response_event = event.get("response", {})
+            implementation_end_reason.set(response_event.get("incomplete_details", {}).get("reason") or response_event.get("status") or event.get("type"))
+        if event.get("type") == "message_stop":
+            implementation_end_reason.set(event.get("stop_reason"))
+        elif protocol == "anthropic" and event.get("type") == "message_delta":
+            implementation_end_reason.set(event.get("delta", {}).get("stop_reason"))
         if protocol == "responses" and event.get("type") == "response.output_text.delta":
             chunks.append(event["delta"])
         elif protocol == "anthropic" and event.get("type") == "content_block_delta":
@@ -391,10 +413,14 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
                 chunks.append(delta["text"])
         elif protocol == "gemini":
             for candidate in event.get("candidates", [])[:1]:
+                if candidate.get("finishReason"):
+                    implementation_end_reason.set(candidate["finishReason"])
                 chunks.extend(part["text"] for part in candidate.get("content", {}).get("parts", [])
                               if "text" in part and not part.get("thought"))
         elif protocol == "openai":
             for choice in event.get("choices", [])[:1]:
+                if choice.get("finish_reason"):
+                    implementation_end_reason.set(choice["finish_reason"])
                 chunks.append(choice.get("delta", {}).get("content") or "")
     return "".join(chunks)
 
@@ -404,14 +430,20 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
     for attempt in range(3):
         try:
             response = await relay_request("POST", url, 600, headers=headers, json=payload, check_status=False)
+            if implementation_task_context.get():
+                implementation_log("model_http_response", http_status=response.status_code, retry_count=attempt)
             if response.status_code in {502, 503, 504, 524}:
                 check_relay_response(response)
             if protocol != "openai":
                 check_relay_response(response)
             return response
         except httpx.TimeoutException:
+            if implementation_task_context.get():
+                implementation_log("model_http_failure", retry_count=attempt, error_type="TimeoutException")
             last_error = HTTPException(504, "上游请求等待超时")
         except httpx.RequestError as exc:
+            if implementation_task_context.get():
+                implementation_log("model_http_failure", retry_count=attempt, error_type=type(exc).__name__)
             last_error = HTTPException(504, f"网络连接错误：{exc.__class__.__name__}")
         except HTTPException as exc:
             if exc.status_code not in {502, 503, 504}:
@@ -423,6 +455,8 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
 
 
 async def chat(messages: list[dict[str, str]], request: Request | None = None, *, images: tuple[str, ...] = ()) -> str:
+    started = time.monotonic()
+    input_bytes = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + sum(len(image) * 3 // 4 for image in images)
     base, api_key, model, protocol = channel(request, "text")
     if not api_key:
         raise HTTPException(503, "Configure the text relay endpoint and API key in Model settings.")
@@ -474,6 +508,7 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
                 *[{"type": "image_url", "image_url": {"url": url}} for url in image_parts],
             ]
     for stream_attempt in range(3):
+        implementation_end_reason.set(None)
         response = await relay_chat_with_retries(url, headers, payload, protocol)
         response_protocol = protocol
         if protocol == "openai":
@@ -486,18 +521,26 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
             if "text/event-stream" in response.headers.get("content-type", ""):
                 text = streamed_text(response, response_protocol)
                 if text.strip():
+                    if implementation_task_context.get():
+                        implementation_log("model_response", elapsed_ms=round((time.monotonic() - started) * 1000), input_bytes=input_bytes, output_bytes=len(text.encode("utf-8")), http_status=response.status_code, end_reason=implementation_end_reason.get() or "not_exposed_by_provider_stream", parse_result="text")
                     return text
             result = response.json()
             if response_protocol == "gemini":
                 parts = result["candidates"][0]["content"]["parts"]
+                implementation_end_reason.set(result["candidates"][0].get("finishReason"))
                 text = "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))
             elif response_protocol == "anthropic":
+                implementation_end_reason.set(result.get("stop_reason"))
                 text = "".join(part["text"] for part in result["content"] if part.get("type") == "text")
             elif response_protocol == "responses":
+                implementation_end_reason.set(result.get("incomplete_details", {}).get("reason") or result.get("status"))
                 text = "".join(part["text"] for item in result["output"] if item.get("type") == "message" for part in item["content"] if part.get("type") == "output_text")
             else:
+                implementation_end_reason.set(result["choices"][0].get("finish_reason"))
                 text = result["choices"][0]["message"]["content"]
             if isinstance(text, str) and text.strip():
+                if implementation_task_context.get():
+                    implementation_log("model_response", elapsed_ms=round((time.monotonic() - started) * 1000), input_bytes=input_bytes, output_bytes=len(text.encode("utf-8")), http_status=response.status_code, end_reason=implementation_end_reason.get() or "not_exposed_by_provider_response", parse_result="text")
                 return text
             raise HTTPException(502, "Text relay returned no usable text.")
         except HTTPException as exc:
@@ -1380,11 +1423,19 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
     coverage_report: list[dict[str, str]] = []
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
+    task_id = uuid4().hex
+    implementation_task_context.set(task_id)
+    implementation_page_context.set(None)
+    plan_started = time.monotonic()
+    implementation_log("plan_started", input_bytes=sum(len(content.encode("utf-8")) for content in source.values()), page_count=len(pages), source_file_count=len(source))
     for index, (page, design) in enumerate(zip(pages, designs), start=1):
+        implementation_page_context.set(page["id"])
+        page_started = time.monotonic()
         implementation_progress[key] = {
             "status": "running", "completed": index - 1, "total": len(pages),
             "page": page["title"], "stage": "generating",
         }
+        implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", input_bytes=sum(len(content.encode("utf-8")) for content in page_implementation_context(staged, page).values()))
         page_source = page_implementation_context(staged, page)
         system = (
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
@@ -1438,6 +1489,7 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
                 last_error = str(exc.detail)
             except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
                 last_error = str(exc)
+            implementation_log("page_attempt", attempt=attempt + 1, parse_result="accepted" if page_changes is not None else "rejected", elapsed_ms=round((time.monotonic() - page_started) * 1000))
             if attempt == 3:
                 raise HTTPException(502, f"页面「{page['title']}」经过 4 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
             messages.extend([
@@ -1456,6 +1508,8 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
             "status": "running", "completed": index, "total": len(pages),
             "page": page["title"], "stage": "complete",
         }
+        implementation_log("page_completed", elapsed_ms=round((time.monotonic() - page_started) * 1000), retry_count=attempt, parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
+        implementation_page_context.set(None)
 
     changes = {name: text for name, text in staged.items() if text != source[name]}
     files = {name: {"before": sha256(source[name].encode()).hexdigest(), "after": text}
@@ -1465,10 +1519,15 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
         source[name].splitlines(keepends=True), changes[name].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     token = uuid4().hex
     with implementation_lock:
-        implementation_plan_file(project_id).write_text(json.dumps({
-            "token": token, "designs": [item["id"] for item in designs], "files": files,
+        plan_path = implementation_plan_file(project_id)
+        plan_path.write_text(json.dumps({
+            "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
             "coverage": coverage_report,
         }), encoding="utf-8")
+        for name, change in files.items():
+            page_ids = [entry["page_id"] for entry in coverage_report if name in [item.strip() for item in entry["files"].split(",") if item.strip()]]
+            implementation_log("proposal_file", file=name, page_ids=page_ids, stage="review_ready", input_bytes=len(source[name].encode("utf-8")), output_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(change["after"].encode("utf-8")).hexdigest())
+        implementation_log("plan_completed", elapsed_ms=round((time.monotonic() - plan_started) * 1000), changed_file_count=len(files), coverage_page_count=len(coverage_report), stage="review_ready")
     return {"token": token, "diff": diff, "validation": validation, "coverage": coverage_report}
 
 
@@ -1530,10 +1589,13 @@ async def run_implementation_job(project_id: str, request: Request) -> dict[str,
 @app.get("/api/implementation/{project_id}/jobs")
 async def implementation_job_status(project_id: str) -> dict[str, Any]:
     project_record(project_id)
+    progress = implementation_progress.get(implementation_plan_file(project_id), {})
+    if progress.get("status") in {"writing", "complete", "write_failed"}:
+        return progress
     task = implementation_jobs.get(implementation_plan_file(project_id))
     if task is None:
         return {"status": "idle"}
-    return task.result() if task.done() else implementation_progress.get(implementation_plan_file(project_id), {"status": "running"})
+    return task.result() if task.done() else progress or {"status": "running"}
 
 
 class ApplyImplementationInput(BaseModel):
@@ -1550,15 +1612,34 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         if plan["token"] != payload.token or plan["designs"] != [item["id"] for item in designs]:
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
-        validate_implementation(plan["files"])
+        task_id = plan.get("task_id") or uuid4().hex
+        implementation_task_context.set(task_id)
+        implementation_page_context.set(None)
+        implementation_progress[plan_path] = {"status": "writing", "stage": "reviewing", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
+        implementation_log("write_started", stage="reviewing", http_status=None, file_count=len(plan["files"]))
+        try:
+            validate_implementation(plan["files"])
+        except HTTPException as exc:
+            implementation_progress[plan_path] = {"status": "write_failed", "stage": "review_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
+            implementation_log("write_validation_failed", stage="reviewing", http_status=exc.status_code, parse_result="rejected", error_type="HTTPException")
+            raise
+        implementation_progress[plan_path]["stage"] = "writing"
         staged = []
         applied = []
+        file_started: dict[str, float] = {}
+        page_by_file: dict[str, list[str]] = {}
+        for page in plan.get("coverage", []):
+            for name in [item.strip() for item in page.get("files", "").split(",") if item.strip()]:
+                page_by_file.setdefault(name, []).append(page.get("page_id", ""))
         try:
             for name, change in plan["files"].items():
+                file_started[name] = time.monotonic()
                 path = implementation_file(root, name)
                 current = path.read_bytes()
                 if sha256(current).hexdigest() != change["before"]:
+                    implementation_log("file_write_rejected", file=name, page_ids=page_by_file.get(name, []), stage="reviewing", http_status=409, before_hash=change["before"], actual_hash=sha256(current).hexdigest(), parse_result="source_changed")
                     raise HTTPException(409, f"Source changed since review: {name}")
+                implementation_log("file_write_started", file=name, page_ids=page_by_file.get(name, []), stage="staging", input_bytes=len(current), output_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(change["after"].encode("utf-8")).hexdigest())
                 pair = []
                 staged.append((path, pair))
                 for content in (current, change["after"].encode("utf-8")):
@@ -1570,8 +1651,18 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
             for path, (backup, replacement) in staged:
                 replacement.replace(path)
                 applied.append((path, backup))
+                name = path.relative_to(root).as_posix()
+                change = plan["files"][name]
+                implementation_log("file_write_completed", file=name, page_ids=page_by_file.get(name, []), stage="written", http_status=200, elapsed_ms=round((time.monotonic() - file_started[name]) * 1000), input_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(path.read_bytes()).hexdigest())
+                implementation_progress[plan_path].update({"stage": "writing", "completed": len(applied), "total": len(plan["files"]), "file": name, "task_id": task_id, "status": "writing"})
             plan_path.unlink()
+        except HTTPException as exc:
+            implementation_progress[plan_path] = {"status": "write_failed", "stage": "review_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
+            implementation_log("write_rejected", stage="reviewing", http_status=exc.status_code, applied_file_count=len(applied), error_type="HTTPException", rollback="not_needed")
+            raise
         except OSError as exc:
+            implementation_progress[plan_path] = {"status": "write_failed", "stage": "write_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
+            implementation_log("write_failed", stage="write", http_status=422, error_type=type(exc).__name__, applied_file_count=len(applied), rollback="attempted")
             for path, backup in reversed(applied):
                 backup.replace(path)
             raise HTTPException(422, "Could not write the proposal. Check project file and directory permissions.") from exc
@@ -1584,6 +1675,8 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
     receipt = {"files": files, "pages": plan.get("coverage", []), "at": datetime.now(timezone.utc).isoformat()}
     if deployment_recipe(root):
         receipt["deployment_token"] = uuid4().hex
+    implementation_progress[plan_path] = {"status": "complete", "stage": "complete", "completed": len(files), "total": len(files), "task_id": task_id}
+    implementation_log("write_completed", stage="write", http_status=200, written_file_count=len(files), page_count=len(receipt["pages"]))
     store(project_id, {"write_receipt": receipt})
     return receipt
 

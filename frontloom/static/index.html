@@ -1,17 +1,49 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=39">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=40">
 <style>
   html { scroll-padding-top: 76px; }
   body { background: #f3f6f5; }
   body > main { max-width: none; margin: 0; padding: 0 0 32px; }
-  .workspace-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 24px; min-height:60px; padding:10px 26px; background:#fff; border-bottom:1px solid #e0e7e4; }
+  .workspace-header { position:sticky; top:0; z-index:8; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 24px; min-height:60px; padding:10px 26px; background:#fff; border-bottom:1px solid #e0e7e4; }
+  .workspace-stages { gap:clamp(8px,1.5vw,22px); }
+  .workspace-stages a { display:flex; align-items:center; gap:7px; }
+  .workspace-stage-status { display:block; color:#77847d; font-size:10px; font-weight:500; }
+  .workspace-header .workspace-stages a[aria-current="location"] .workspace-stage-status { color:#176234; }
+  body[data-workspace-stage="setup"] #pagesPanel,
+  body[data-workspace-stage="setup"] #designPanel,
+  body[data-workspace-stage="setup"] #implementation { display:none; }
+  body[data-workspace-stage="inventory"] #project,
+  body[data-workspace-stage="inventory"] #designPanel,
+  body[data-workspace-stage="inventory"] #implementation,
+  body[data-workspace-stage="spec"] #project,
+  body[data-workspace-stage="spec"] #designPanel,
+  body[data-workspace-stage="spec"] #implementation,
+  body[data-workspace-stage="design"] #project,
+  body[data-workspace-stage="design"] #pagesPanel,
+  body[data-workspace-stage="design"] #implementation,
+  body[data-workspace-stage="review"] #project,
+  body[data-workspace-stage="review"] #pagesPanel,
+  body[data-workspace-stage="review"] #implementation,
+  body[data-workspace-stage="write"] #project,
+  body[data-workspace-stage="write"] #pagesPanel,
+  body[data-workspace-stage="write"] #designPanel { display:none; }
+  body[data-workspace-stage="spec"] #pagesPanel .inventory-command,
+  body[data-workspace-stage="spec"] #pagesPanel #briefsAnalysisResult { display:none; }
+  body[data-workspace-stage="inventory"] #pagesPanel .briefs-document { display:none; }
+  @keyframes workspace-stage-enter { from { opacity:0; transform:translateX(8px); } to { opacity:1; transform:translateX(0); } }
+  body[data-workspace-stage="inventory"] #pagesPanel,
+  body[data-workspace-stage="spec"] #pagesPanel,
+  body[data-workspace-stage="design"] #designPanel,
+  body[data-workspace-stage="review"] #designPanel,
+  body[data-workspace-stage="write"] #implementation { animation:workspace-stage-enter .18s ease-out; }
+  @media (prefers-reduced-motion: reduce) { body[data-workspace-stage] :is(#pagesPanel, #designPanel, #implementation) { animation:none; } }
   .workspace-brand, .workspace-nav { display:flex; align-items:center; gap:12px; }
   .workspace-brand { color:#182522; text-decoration:none; font-size:20px; font-weight:750; white-space:nowrap; }
   .workspace-brand span { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; background:#238844; color:#fff; font-size:18px; }
   .workspace-nav { gap:24px; flex-wrap:wrap; }
   .workspace-nav a { color:#263630; text-decoration:none; font-size:14px; font-weight:650; padding:7px 0; }
-  .workspace-nav a:first-child { border-bottom:2px solid #278c4b; }
+  .workspace-stages a[aria-current="location"] { border-bottom:2px solid #278c4b; }
   .workspace-header .header-tools, .header-model-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
   .header-model-status span { border:1px solid #dfe7e4; border-radius:20px; padding:4px 9px; font-size:12px; color:#455650; }
   .header-model-status span[data-ready="true"] { background:#e8f6ec; color:#176234; border-color:#d7ecde; }
@@ -99,7 +131,7 @@
 <body>
 <header class="workspace-header">
   <a class="workspace-brand" href="/"><span aria-hidden="true">✳</span>Front Loom</a>
-  <nav class="workspace-nav workspace-stages" id="workspaceStages" aria-label="工作区阶段"><a id="projectNav" href="#project" aria-current="location"><span aria-hidden="true">1</span><span data-en="Project Setup">项目接入</span></a><a id="briefsNav" href="#briefs"><span aria-hidden="true">2</span><span data-en="Inventory &amp; Docs">盘点与文档</span></a><a id="designNav" href="#design"><span aria-hidden="true">3</span><span data-en="Design Review">设计审稿</span></a><a id="implementationNav" href="#implementation"><span aria-hidden="true">4</span><span data-en="Implement &amp; Deliver">实现交付</span></a></nav>
+  <nav class="workspace-nav workspace-stages" id="workspaceStages" aria-label="工作区阶段"><a id="inventoryNav" href="#briefs"><span aria-hidden="true">1</span><span><span data-en="Inventory">盘点</span><small class="workspace-stage-status" id="inventoryStageStatus">未开始</small></span></a><a id="specNav" href="#briefsSharedPanel"><span aria-hidden="true">2</span><span><span data-en="Standards">规范</span><small class="workspace-stage-status" id="specStageStatus">未开始</small></span></a><a id="designNav" href="#design"><span aria-hidden="true">3</span><span><span data-en="Design">设计稿</span><small class="workspace-stage-status" id="designStageStatus">未开始</small></span></a><a id="reviewNav" href="#design-review"><span aria-hidden="true">4</span><span><span data-en="Review">审阅</span><small class="workspace-stage-status" id="reviewStageStatus">未开始</small></span></a><a id="implementationNav" href="#implementation"><span aria-hidden="true">5</span><span><span data-en="Write">写入</span><small class="workspace-stage-status" id="writeStageStatus">未开始</small></span></a></nav>
   <div class="header-tools"><div class="header-model-status" role="status"><span id="textHeaderStatus"></span><span id="imageHeaderStatus"></span></div><button class="quiet" id="modelSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="modelSettings"><span aria-hidden="true">⚙</span> <span data-en="Model settings">模型设置</span></button><button class="language" id="languageBtn" type="button">EN</button></div>
   <div class="workspace-project-bar"><div class="workspace-project-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg><strong data-en="Current project:">当前项目：</strong><span id="headerProjectName">—</span><span id="headerProjectState" class="workspace-project-state" role="status">未连接</span></div></div>
 </header>
@@ -439,6 +471,8 @@
     <dialog id="canvasInspector" class="design-inspector design-surface" aria-labelledby="canvasInspectorTitle">
           <div class="design-side-heading"><h3 class="design-heading" id="canvasInspectorTitle">当前页面设置</h3><button id="closeCanvasInspector" class="quiet" type="button" data-close="canvasInspector" data-en="Close">关闭</button></div>
           <label for="designTarget" data-en="Page to generate or refine">生图或细修的页面</label><select id="designTarget"></select>
+          <fieldset class="design-mode"><legend>生成方式</legend><label><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span data-en="Create from scratch">从零生成</span></label><label><input type="radio" name="designMode" id="designModeRefine" value="refine"><span data-en="Refine a reference">参考图细修</span></label></fieldset>
+          <p id="designModeHelp" class="design-help" role="status"></p>
           <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
           <label for="designNotes" id="designNotesLabel" data-en="Visual direction or revision notes for this page">本页视觉方向或改稿要求</label>
           <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
@@ -494,7 +528,7 @@
     </section>
     <section class="impl-command" aria-labelledby="implementationGenerationTitle">
       <h3 id="implementationGenerationTitle" class="impl-visually-hidden" data-en="Generation and progress">生成与进度</h3>
-      <div class="impl-job"><button class="primary impl-action" id="planImplementation" type="button" disabled aria-describedby="implementationState implementationJobHelp">生成改动方案</button><a class="quiet impl-action" href="#implementationActionsTitle" data-en="Export options">前往导出</a><p id="implementationJobHelp" class="impl-meta"></p><div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed" class="impl-meta"></span></div></div>
+      <div class="impl-job"><button class="primary impl-action" id="planImplementation" type="button" disabled aria-describedby="implementationState implementationJobHelp">生成改动方案</button><a class="quiet impl-action" href="#implementationActionsTitle" data-en="Export options">前往导出</a><p id="implementationJobHelp" class="impl-meta"></p><div id="implementationProgress" class="hidden"><ol class="impl-progress-steps" aria-label="写入子步骤"><li data-step="generating">正在生成方案</li><li data-step="reviewing">正在复核</li><li data-step="writing">逐文件写入</li></ol><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed" class="impl-meta"></span></div></div>
     </section>
   </div>
   <p id="implementationFeedback" role="status" tabindex="-1" class="impl-feedback hidden"></p>
@@ -631,5 +665,5 @@
   <form method="dialog" class="model-footer"><p id="relayStatus" role="status" class="hidden"></p><button class="primary" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=4" defer></script>
-<script src="/static/app.js?v=65" defer></script>
+<script src="/static/app.js?v=66" defer></script>
 </body></html>
