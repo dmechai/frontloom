@@ -42,22 +42,57 @@
       layout.zoom = clamp(Math.min((viewport.clientWidth - 32) / width, (viewport.clientHeight - 32) / height, 1), minZoom, maxZoom);
       layout.x = (viewport.clientWidth - width * layout.zoom) / 2 - left * layout.zoom;
       layout.y = (viewport.clientHeight - height * layout.zoom) / 2 - top * layout.zoom;
-      layout.fitted = true;
+      layout.fitted = 'all';
       draw();
     }
 
     function fitCurrent(cardId) {
-      if (!layout || !stage.children.length || !viewport.clientWidth) return;
+      if (!layout || !viewport.clientWidth) return;
       const card = [...stage.children].find(item => item.dataset.canvasId === cardId);
       if (!card) return fit();
-      const left = card.offsetLeft;
-      const top = card.offsetTop;
-      const width = card.offsetWidth;
-      const height = card.offsetHeight;
-      layout.zoom = clamp(Math.min((viewport.clientWidth - 32) / width, (viewport.clientHeight - 32) / height, 1.25), minZoom, maxZoom);
+      const image = card.querySelector('.image-button');
+      const width = image?.offsetWidth || card.offsetWidth;
+      const left = card.offsetLeft + (image?.offsetLeft || 0);
+      layout.zoom = clamp((viewport.clientWidth - 32) / width, minZoom, maxZoom);
       layout.x = (viewport.clientWidth - width * layout.zoom) / 2 - left * layout.zoom;
-      layout.y = (viewport.clientHeight - height * layout.zoom) / 2 - top * layout.zoom;
-      layout.fitted = true;
+      layout.y = 16 - card.offsetTop * layout.zoom;
+      layout.fitted = 'current';
+      layout.currentId = cardId;
+      draw();
+    }
+
+    function arrange() {
+      const available = viewport.clientWidth - 32;
+      if (!layout || available <= 0 || !stage.children.length) return;
+      const cards = [...stage.children];
+      const single = cards.length === 1;
+      // Keep thumbnails readable even on narrow viewports; pan to the next column.
+      const columns = single ? 1 : Math.min(cards.length, clamp(Math.floor((available + 16) / 272), 2, 4));
+      const width = single ? available : Math.max(220, Math.floor((available - (columns - 1) * 16) / columns));
+      stage.dataset.layout = single ? 'single' : 'grid';
+      for (const card of cards) card.style.width = `${width}px`;
+      let y = 0;
+      let rowHeight = 0;
+      cards.forEach((card, index) => {
+        const column = index % columns;
+        if (index && !column) {
+          y += rowHeight + 16;
+          rowHeight = 0;
+        }
+        rowHeight = Math.max(rowHeight, card.offsetHeight);
+        const id = card.dataset.canvasId;
+        const position = layout.moved.has(id) ? layout.positions.get(id) : {x: column * (width + 16), y};
+        layout.positions.set(id, position);
+        card.style.left = `${position.x}px`;
+        card.style.top = `${position.y}px`;
+      });
+    }
+
+    function refit() {
+      if (!layout || !viewport.clientWidth || !stage.children.length) return;
+      if (layout.fitted === 'all') return fit();
+      if (layout.fitted === 'current') return fitCurrent(layout.currentId);
+      if (layout.fitted === 'default') Object.assign(layout, {x: 16, y: 16, zoom: 1});
       draw();
     }
 
@@ -86,6 +121,7 @@
       const x = origin.x + (event.clientX - gesture.x) / scale;
       const y = origin.y + (event.clientY - gesture.y) / scale;
       if (card) {
+        layout.moved.add(card.dataset.canvasId);
         layout.positions.set(card.dataset.canvasId, { x, y });
         card.style.left = `${x}px`;
         card.style.top = `${y}px`;
@@ -113,6 +149,7 @@
         layout.fitted = false;
         const x = origin.x + offset[0] / layout.zoom;
         const y = origin.y + offset[1] / layout.zoom;
+        layout.moved.add(card.dataset.canvasId);
         layout.positions.set(card.dataset.canvasId, { x, y });
         card.style.left = `${x}px`;
         card.style.top = `${y}px`;
@@ -162,46 +199,18 @@
     });
 
     if (grid && typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(() => { if (layout?.fitted) fit(); });
+      const observer = new ResizeObserver(() => { arrange(); refit(); });
       observer.observe(viewport);
     }
     return {
-      render(key, cards, {overview = false} = {}) {
+      render(key, cards) {
         stop();
-        if (!layouts.has(key)) layouts.set(key, { x: 16, y: 16, zoom: 1, positions: new Map(), columns: viewport.clientWidth >= 1200 ? 4 : viewport.clientWidth >= 900 ? 3 : viewport.clientWidth >= 560 ? 2 : 1 });
+        if (!layouts.has(key)) layouts.set(key, { x: 16, y: 16, zoom: 1, fitted: 'default', positions: new Map(), moved: new Set() });
         layout = layouts.get(key);
-        layout.columns = viewport.clientWidth >= 1200 ? 4 : viewport.clientWidth >= 900 ? 3 : viewport.clientWidth >= 560 ? 2 : 1;
-        const first = !layout.positions.size;
-        let added = false;
-        let slot = 0;
-        for (const card of grid ? cards : [...cards].reverse()) {
-          const id = card.dataset.canvasId;
-          if (!layout.positions.has(id)) {
-            const existing = [...layout.positions.values()];
-            if (grid && overview) {
-              let x, y;
-              do {
-                x = (slot % layout.columns) * 344;
-                y = Math.floor(slot / layout.columns) * 284;
-                slot++;
-              } while (existing.some(position => Math.abs(x - position.x) < 320 && Math.abs(y - position.y) < 260));
-              layout.positions.set(id, {x, y});
-            } else {
-              const x = existing.length ? Math.max(...existing.map(position => position.x)) + 344 : 0;
-              layout.positions.set(id, { x, y: 0 });
-            }
-            added = true;
-          }
-          const { x, y } = layout.positions.get(id);
-          card.style.left = `${x}px`;
-          card.style.top = `${y}px`;
-        }
         stage.replaceChildren(...cards);
-        if (added && (!grid || first || layout.fitted)) {
-          if (grid && overview && viewport.clientWidth < 480) layout.zoom = clamp((viewport.clientWidth - 32) / 320, minZoom, 1);
-          else fit();
-        }
-        draw();
+        arrange();
+        if (cards.length === 1 && layout.fitted === 'default' && cards[0].querySelector('.image-button')) fitCurrent(cards[0].dataset.canvasId);
+        else refit();
       },
       fit,
       fitCurrent,

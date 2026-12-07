@@ -1682,7 +1682,7 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
             implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups}
             implementation_log("write_failed", stage="write", http_status=500 if partial else 422, error_type=type(exc).__name__, applied_file_count=len(applied), rollback="incomplete" if partial else "complete", rollback_failed_files=rollback_failed, recovery_backups=rollback_backups)
             if partial:
-                raise HTTPException(500, f"Partial write: rollback failed for {', '.join(rollback_failed)}. Check those project files before retrying.") from exc
+                raise HTTPException(500, f"Partial write: rollback failed for {', '.join(rollback_failed)}. Check those project files before retrying.", headers={"X-Frontloom-Write-Outcome": "partial_failure"}) from exc
             raise HTTPException(422, "Could not write the proposal. Changes were rolled back. Check project file and directory permissions.") from exc
         finally:
             for _, pair in staged:
