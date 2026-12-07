@@ -264,9 +264,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(missing_target.status_code, 422)
                 result = client.post("/api/analyze", json={"project_id": project_id, "scope": "single", "target_page": "account settings"})
                 self.assertEqual(result.status_code, 200, result.text)
-                prompt = mock_chat.await_args.args[0][1]["content"]
+                calls = mock_chat.await_args_list
+                prompt = calls[0].args[0][1]["content"]
                 self.assertIn("focused redesign", prompt)
                 self.assertIn("account settings", prompt)
+                self.assertIn("Evidence-based design tokens", calls[1].args[0][0]["content"])
                 saved = client.get(f"/api/projects/{project_id}").json()
                 self.assertTrue(saved["pages"][0]["selected"])
                 self.assertEqual(saved["analysis"]["scope"], "single")
@@ -284,7 +286,8 @@ class WorkspaceTests(unittest.TestCase):
                 mock_chat.return_value = json.dumps({"pages": [{"title": "Settings dialog", "path": "/"}]})
                 full = client.post("/api/analyze", json={"project_id": project_id, "scope": "full"})
                 self.assertEqual(full.status_code, 200, full.text)
-                self.assertIn("Plan a full frontend redesign", mock_chat.await_args.args[0][1]["content"])
+                calls = mock_chat.await_args_list
+                self.assertIn("Plan a full frontend redesign", calls[-2].args[0][1]["content"])
                 self.assertEqual(full.json()["pages"][0]["features"], ["Overview"])
                 self.assertEqual(full.json()["pages"][1]["title"], "Settings dialog")
                 self.assertTrue(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
@@ -305,8 +308,8 @@ class WorkspaceTests(unittest.TestCase):
                 page = client.post("/api/pages", json={"project_id": project, "title": "首页", "path": "/"}).json()["id"]
                 module.store(project, {"pages": [{"id": page, "title": "首页", "path": "/", "document": "展示产品入口。", "selected": True, "features": ["搜索"]}]})
                 design = {"project_id": project, "page_id": page, "prompt": "Readable contrast"}
-                self.assertEqual(client.post("/api/designs/prompt", json=design).status_code, 422)
-                self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 422)
+                self.assertEqual(client.post("/api/designs/prompt", json=design).status_code, 200)
+                self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 200)
                 before = client.get(f"/api/projects/{project}").json()["pages"][0]["brief_revision"]
                 drafted = client.post(f"/api/projects/{project}/design-brief", json={"language": "zh"})
                 self.assertEqual(drafted.status_code, 200, drafted.text)

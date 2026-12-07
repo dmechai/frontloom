@@ -826,6 +826,11 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
         item.update(id=previous.get("id", uuid4().hex[:10]), document=previous.get("document", ""), selected=previous.get("selected", page.get("focus") is True if payload.scope == "single" else page.get("recommended") is True))
         existing[item["path"]] = item
     store(payload.project_id, {"analysis": data, "pages": list(existing.values())})
+    try:
+        await draft_design_brief(payload.project_id, request, BriefInput(language=payload.language))
+        data = project_record(payload.project_id).get("analysis", data)
+    except Exception:
+        logging.getLogger(__name__).exception("Automatic shared design brief drafting failed")
     return data
 
 
@@ -912,8 +917,6 @@ async def make_document(project_id: str, page_id: str, request: Request, payload
     if page is None:
         raise HTTPException(404, "Page not found")
     analysis = project.get("analysis", {})
-    if not analysis.get("design_brief", "").strip():
-        raise HTTPException(422, "Save the shared design brief before drafting a page functional brief.")
     language = "Simplified Chinese" if payload.language == "zh" else "English"
     sibling_pages = [
         {"title": p["title"], "path": p.get("path", ""), "purpose": p.get("purpose", "")}
@@ -970,8 +973,6 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     if not page.get("document", "").strip():
         raise HTTPException(422, "Save a functional brief in step 02 first.")
     analysis = project.get("analysis", {})
-    if not analysis.get("design_brief", "").strip():
-        raise HTTPException(422, "Save the shared design brief in step 02 before generating a design.")
     scope_instruction = f"Focused page redesign only: {analysis.get('target_page', '')}. Do not redesign other screens; preserve their shared visual language." if analysis.get("scope") == "single" else ""
     design_system = analysis.get("design_system", {})
     approved_page_context = [
