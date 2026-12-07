@@ -16,12 +16,6 @@
 
 Front Loom 面向需要梳理既有网站并规划改版的产品与前端团队：它从可访问的源码中整理页面类型和功能文档，帮助团队统一设计方向、逐页审阅设计，并可选地生成代码改动方案。
 
-## 界面预览
-
-> 截图待补：请手动添加一张真实的 Front Loom 工作区界面截图，并将下方占位路径替换为图片路径。
->
-> `docs/images/frontloom-workspace.png`
-
 ## 核心功能
 
 - **源码页面盘点**：分析服务器可访问项目中的前端源码，归纳有证据支持的代表性页面类型；不会把每个 URL 都当作独立设计页面。
@@ -48,10 +42,10 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-uvicorn frontloom.app:app --host 127.0.0.1 --port 8080
+uvicorn frontloom.app:app --host localhost --port 8080
 ```
 
-打开 <http://127.0.0.1:8080>。在 `.env` 中将 `ALLOWED_PROJECT_ROOTS` 设为包含目标项目的服务器目录；配置模型参数后，在工作区连接项目并按需开始分析。服务启动后应能看到 Front Loom 页面。首次使用请确认服务账户对项目有读取权限；仅在确有需要时授予写入权限。
+打开 <http://localhost:8080>。在 `.env` 中将 `ALLOWED_PROJECT_ROOTS` 设为包含目标项目的服务器目录；配置模型参数后，在工作区连接项目并按需开始分析。服务启动后应能看到 Front Loom 页面。首次使用请确认服务账户对项目有读取权限；仅在确有需要时授予写入权限。
 
 ### Docker Compose
 
@@ -63,7 +57,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-默认服务只绑定本机 `127.0.0.1:8793`，访问 <http://127.0.0.1:8793>。Compose 将项目目录挂载到容器 `/workspace/projects`。不要把不可信或含密钥的宽泛目录放入可访问项目范围。
+默认服务只绑定本机 `localhost:8793`，访问 <http://localhost:8793>。Compose 将项目目录挂载到容器 `/workspace/projects`。不要把不可信或含密钥的宽泛目录放入可访问项目范围。
 
 ## 配置说明
 
