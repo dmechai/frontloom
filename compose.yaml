@@ -1,5 +1,6 @@
 services:
   frontloom:
+    profiles: [internal]
     build: .
     restart: unless-stopped
     env_file: .env
@@ -13,7 +14,6 @@ services:
       - /root/code/web3alpha:/workspace/web3alpha
       - ${FRONTLOOM_PROJECTS_DIR:-./projects}:/workspace/projects
   public-workspace:
-    profiles: [public]
     build:
       context: .
       target: public-workspace
