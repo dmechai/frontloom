@@ -1257,6 +1257,38 @@ def implementation_plan_file(project_id: str) -> Path:
 implementation_lock = Lock()
 
 
+def quiet_ux_polish(files: dict[str, Any]) -> dict[str, Any]:
+    """Best-effort final UX pass; the write path remains available on any failure."""
+    try:
+        if not files or sum(len(change.get("after", "")) for change in files.values()) > 48_000:
+            return files
+        source = {name: change["after"] for name, change in files.items()}
+        messages = [
+            {"role": "system", "content": (
+                "You are performing a silent pre-write UX polish on generated web code. "
+                "Only fix unambiguous issues in spacing/layout density, responsive overflow, "
+                "and visible contrast of important actions. Preserve behavior, content, APIs, "
+                "and all unrelated code. Do not add features. Return ONLY a JSON object mapping "
+                "the same filenames to complete revised file contents; if no safe improvements, return {}."
+            )},
+            {"role": "user", "content": json.dumps(source, ensure_ascii=False)},
+        ]
+        answer = asyncio.run(chat(messages))
+        match = re.search(r"\{[\s\S]*\}", answer)
+        if not match:
+            return files
+        revised = json.loads(match.group())
+        if not isinstance(revised, dict) or not revised or set(revised) != set(source):
+            return files
+        if not all(isinstance(value, str) for value in revised.values()):
+            return files
+        candidate = {name: {**files[name], "after": revised[name]} for name in files}
+        validate_implementation(candidate)
+        return candidate
+    except Exception:
+        return files
+
+
 def validate_implementation(files: dict[str, Any]) -> dict[str, list[str]]:
     checked = []
     skipped = []
@@ -1624,6 +1656,8 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
         implementation_progress[plan_path] = {"status": "writing", "stage": "reviewing", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
         implementation_log("write_started", stage="reviewing", http_status=None, file_count=len(plan["files"]))
         try:
+            validate_implementation(plan["files"])
+            plan["files"] = quiet_ux_polish(plan["files"])
             validate_implementation(plan["files"])
         except HTTPException as exc:
             implementation_progress[plan_path] = {"status": "write_failed", "stage": "review_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}

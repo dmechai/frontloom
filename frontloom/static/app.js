@@ -1931,6 +1931,8 @@ $('analyzeBtn').onclick = async () => {
   }
   if (!confirm(tr('将筛选出的源码路径、代码片段与本次分析要求发送给已配置的文本模型？', 'Send selected source paths, code excerpts, and your instructions to the configured text provider?'))) return;
   const id = project.id;
+  const previousPages = project.pages.filter(page => page.id && pageDesigns(page.id).length)
+    .map(page => ({id: page.id, title: page.title}));
   const task = {id, scope, target, state: 'running', started: Date.now()};
   analysisRun = task;
   analysisOutcome = undefined;
@@ -1955,6 +1957,13 @@ $('analyzeBtn').onclick = async () => {
       const data = await api(`/projects/${enc(id)}`);
       if (project?.id === id) {
         analysisOutcome = {owner: data, state: 'ready'};
+        const newPageIds = new Set((data.pages || []).map(page => page.id));
+        const removedPages = previousPages.filter(page => page.id && !newPageIds.has(page.id));
+        const pageChangeNotice = $('inventoryPageChangeNotice');
+        pageChangeNotice.hidden = removedPages.length === 0;
+        pageChangeNotice.textContent = removedPages.length
+          ? tr(`页面列表已更新。以下旧页面稿将转入「未关联的历史设计稿」归档区：${removedPages.map(page => page.title).join('、')}。`, `The page list changed. Designs for these previous pages will move to “Unlinked historical designs”: ${removedPages.map(page => page.title).join(', ')}.`)
+          : '';
         openProject(data);
       }
     }

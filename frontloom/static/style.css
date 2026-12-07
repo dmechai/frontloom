@@ -2282,3 +2282,14 @@ body[data-workspace-stage='spec'] #pagesPanel .spec-handoff { display: flex; fle
   #implementation :is(a, button, summary) { transition: none; }
   #implementation button:not(:disabled):hover { transform: none; }
 }
+
+/* Tighter workspace rhythm and high-contrast deployment action. */
+#workspace { max-width: 1480px; margin-inline: auto; padding-inline: clamp(16px, 3vw, 42px); }
+#workspace .briefs-workspace { gap: 18px; }
+#workspace .briefs-card, #workspace .impl-card { margin-bottom: 14px; }
+#workspace .workspace-stages { gap: 8px; }
+#deployImplementation { color: #fff; background: #176b37; border-color: #176b37; font-weight: 700; box-shadow: 0 3px 10px #176b3730; }
+#deployImplementation:hover { background: #12582e; border-color: #12582e; }
+#deployImplementation:focus-visible { outline: 3px solid #83ad76; outline-offset: 3px; }
+.inventory-page-change-notice { margin: 10px 0 0; padding: 11px 14px; border: 1px solid #ead6a1; border-left: 4px solid #c28a22; border-radius: 8px; color: #684d17; background: #fff8e8; font-size: 13px; line-height: 1.55; }
+@media (max-width: 720px) { #workspace { padding-inline: 12px; } #workspace .briefs-workspace { gap: 12px; } }
