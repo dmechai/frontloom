@@ -208,6 +208,10 @@ class PageInput(BaseModel):
     description: str = ""
 
 
+class InventoryScopeInput(BaseModel):
+    selected_page_ids: list[str] = Field(min_length=1, max_length=50)
+
+
 class GenerateInput(BaseModel):
     project_id: str
     page_id: str
@@ -857,6 +861,34 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
         })
     data["scope"] = payload.scope
     data["target_page"] = payload.target_page.strip() if payload.scope == "single" else ""
+    raw_pages = data["pages"]
+    if len(raw_pages) > 50:
+        raise HTTPException(502, "The text model returned too many page candidates (maximum 50).")
+    normalized_pages: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for page in raw_pages:
+        if not isinstance(page, dict):
+            raise HTTPException(502, "The text model returned an invalid page candidate.")
+        title = page.get("title")
+        path = page.get("path")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120:
+            raise HTTPException(502, "A page candidate has an empty or invalid title.")
+        if not isinstance(path, str) or not path.strip() or len(path.strip()) > 300:
+            raise HTTPException(502, "A page candidate has an empty or invalid path.")
+        path = re.sub(r"/+$", "", path.strip()) or "/"
+        path_key = path.casefold()
+        if path_key in seen_paths:
+            raise HTTPException(502, f"The text model returned duplicate page paths: {path}.")
+        seen_paths.add(path_key)
+        if "recommended" in page and not isinstance(page["recommended"], bool):
+            page["recommended"] = False
+        if "focus" in page and not isinstance(page["focus"], bool):
+            page["focus"] = False
+        page["title"] = title.strip()
+        page["path"] = path
+        normalized_pages.append(page)
+    data["pages"] = normalized_pages
+    data["inventory_confirmed"] = False
     candidates = [page for page in data["pages"] if isinstance(page, dict) and isinstance(page.get("title"), str) and isinstance(page.get("path"), str)]
     if payload.scope == "full":
         recommended = [page for page in candidates if page.get("recommended") is True][:5]
@@ -890,8 +922,37 @@ def add_page(payload: PageInput) -> dict[str, Any]:
     pages = project.get("pages", [])
     page = {"id": uuid4().hex[:10], "title": payload.title, "path": payload.path, "purpose": payload.description, "features": [], "interactions": [], "states": [], "priority": "manual", "confidence": "user-defined", "selected": True, "document": ""}
     pages.append(page)
-    store(payload.project_id, {"pages": pages})
+    updates: dict[str, Any] = {"pages": pages}
+    analysis = project.get("analysis") or {}
+    if analysis.get("scope"):
+        analysis["inventory_confirmed"] = False
+        analysis.pop("confirmed_page_ids", None)
+        updates["analysis"] = analysis
+    store(payload.project_id, updates)
     return page_view(page, project.get("analysis", {}).get("design_brief", ""))
+
+
+@app.post("/api/projects/{project_id}/inventory-scope")
+def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput) -> dict[str, Any]:
+    project = project_record(project_id)
+    analysis = project.get("analysis") or {}
+    pages = project.get("pages", [])
+    page_ids = {page.get("id") for page in pages if page.get("id")}
+    selected_ids = payload.selected_page_ids
+    if len(selected_ids) != len(set(selected_ids)):
+        raise HTTPException(422, "Selected page IDs must be unique.")
+    unknown = set(selected_ids) - page_ids
+    if unknown:
+        raise HTTPException(422, "The selected pages must belong to this project inventory.")
+    if analysis.get("scope") == "single" and len(selected_ids) != 1:
+        raise HTTPException(422, "Single-page analysis must confirm exactly one design page.")
+    for page in pages:
+        if page.get("id"):
+            page["selected"] = page["id"] in set(selected_ids)
+    analysis["inventory_confirmed"] = True
+    analysis["confirmed_page_ids"] = selected_ids
+    store(project_id, {"analysis": analysis, "pages": pages})
+    return {"inventory_confirmed": True, "selected_page_ids": selected_ids}
 
 
 @app.patch("/api/pages/{project_id}/{page_id}")
@@ -902,8 +963,15 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
         raise HTTPException(404, "Page not found")
     if "document" in payload and not isinstance(payload["document"], str):
         raise HTTPException(422, "The functional brief must be text.")
+    if "document" in payload and (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
+        raise HTTPException(409, "Confirm the selected page scope before saving page documents.")
     if "design_notes" in payload and not isinstance(payload["design_notes"], str):
         raise HTTPException(422, "Page design notes must be text.")
+    if "selected" in payload and isinstance(payload["selected"], bool) and payload["selected"] != bool(page.get("selected")):
+        analysis = project.get("analysis") or {}
+        analysis["inventory_confirmed"] = False
+        analysis.pop("confirmed_page_ids", None)
+        store(project_id, {"analysis": analysis})
     page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document", "design_notes"}})
     store(project_id, {"pages": project["pages"]})
     return page_view(page, project.get("analysis", {}).get("design_brief", ""))
@@ -965,6 +1033,8 @@ def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, 
 @app.post("/api/pages/{project_id}/{page_id}/document")
 async def make_document(project_id: str, page_id: str, request: Request, payload: BriefInput = BriefInput()) -> dict[str, str]:
     project = project_record(project_id)
+    if (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
+        raise HTTPException(409, "Confirm the selected page scope before drafting page documents.")
     page = next((p for p in project.get("pages", []) if p["id"] == page_id), None)
     if page is None:
         raise HTTPException(404, "Page not found")
@@ -1080,6 +1150,9 @@ def preview_design_prompt(payload: GenerateInput) -> dict[str, str]:
 
 @app.post("/api/designs/generate")
 async def generate_design(payload: GenerateInput, request: Request) -> dict[str, Any]:
+    project = project_record(payload.project_id)
+    if (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
+        raise HTTPException(409, "Confirm the selected page scope before creating designs.")
     prompt, metadata, reference = design_request(payload)
     base, api_key, image_model, protocol = channel(request, "image")
     if not api_key:
@@ -1125,6 +1198,9 @@ async def generate_design(payload: GenerateInput, request: Request) -> dict[str,
 
 @app.post("/api/designs/import/{project_id}/{page_id}")
 async def import_design(project_id: str, page_id: str, request: Request, notes: str = "", base_artifact_id: str | None = None) -> dict[str, Any]:
+    project = project_record(project_id)
+    if (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
+        raise HTTPException(409, "Confirm the selected page scope before importing designs.")
     if len(notes) > 4000:
         raise HTTPException(422, "Revision notes must be at most 4000 characters.")
     prompt, metadata, _ = design_request(GenerateInput(project_id=project_id, page_id=page_id, prompt=notes, base_artifact_id=base_artifact_id))

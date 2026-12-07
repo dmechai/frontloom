@@ -445,13 +445,35 @@ function renderInventoryNext() {
   const busy = pageSelectionBusy || inventoryBusy() || projectConnecting;
   const tally = tr(`已选择 ${count} 个模板`, `${count} ${count === 1 ? 'template' : 'templates'} selected`);
   if ($('inventoryCandidateTally').textContent !== tally) $('inventoryCandidateTally').textContent = tally;
-  $('inventoryContinue').disabled = !count || busy;
+  const confirmed = project?.analysis?.scope ? project.analysis.inventory_confirmed === true : true;
+  const confirmButton = $('confirmInventoryScope');
+  confirmButton.hidden = !project?.analysis?.scope || confirmed;
+  confirmButton.disabled = !count || busy;
+  confirmButton.textContent = tr(`确认这 ${count} 个页面`, `Confirm these ${count} pages`);
+  $('inventoryContinue').disabled = !count || busy || !confirmed;
   const help = busy ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
     : !project ? tr('请先接入项目。', 'Connect a project first.')
       : !count ? tr('请先核对源码证据并勾选至少一个代表模板。', 'Review the source evidence and select at least one representative template.')
         : tr(`${tally}。下一步编写页面文档并准备共享设计方向，不会生成设计稿。`, `${tally}. Next, write page briefs and prepare the shared design direction. No designs will be generated.`);
   if ($('inventoryHandoffHelp').textContent !== help) $('inventoryHandoffHelp').textContent = help;
 }
+$('confirmInventoryScope').onclick = async () => {
+  if (!project || $('confirmInventoryScope').disabled) return;
+  const owner = project;
+  const selectedPageIds = owner.pages.filter(page => page.id && page.selected).map(page => page.id);
+  $('confirmInventoryScope').disabled = true;
+  $('inventoryHandoffHelp').textContent = tr('正在保存已确认的页面范围…', 'Saving the confirmed page scope…');
+  try {
+    await api(`/projects/${enc(owner.id)}/inventory-scope`, json('POST', {selected_page_ids: selectedPageIds}));
+    const latest = await api(`/projects/${enc(owner.id)}`);
+    if (project?.id === owner.id) openProject(latest);
+  } catch (error) {
+    if (project?.id === owner.id) {
+      $('inventoryHandoffHelp').textContent = tr(`页面范围未能确认：${error.message}`, `Could not confirm page scope: ${error.message}`);
+      $('confirmInventoryScope').disabled = false;
+    }
+  }
+};
 $('inventoryContinue').onclick = () => {
   if ($('inventoryContinue').disabled || !project) return;
   const first = project.pages.find(page => page.id && page.selected);
@@ -1520,6 +1542,10 @@ function renderPages() {
         const current = project.pages.find(item => item.id === page.id);
         if (!current) return;
         current.selected = Boolean(saved.selected);
+        if (project.analysis?.scope) {
+          project.analysis.inventory_confirmed = false;
+          delete project.analysis.confirmed_page_ids;
+        }
         if (current.selected) designQueuePageIds.add(page.id);
         else designQueuePageIds.delete(page.id);
         designQueueKnownPageIds.add(page.id);
@@ -1905,6 +1931,10 @@ $('draftSharedDesignBrief').onclick = async () => {
   }
 };async function savePage(page, changes) {
   Object.assign(page, await api(`/pages/${enc(project.id)}/${enc(page.id)}`, json('PATCH', changes)));
+  if (Object.hasOwn(changes, 'selected') && project?.analysis?.scope) {
+    project.analysis.inventory_confirmed = false;
+    delete project.analysis.confirmed_page_ids;
+  }
 }
 $('analyzeBtn').onclick = async () => {
   if (!project || $('analyzeBtn').disabled || analysisRun || briefWrite || analysisAdding) return;

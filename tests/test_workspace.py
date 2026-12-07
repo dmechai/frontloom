@@ -319,6 +319,8 @@ class WorkspaceTests(unittest.TestCase):
                 module.store(project, {"analysis": {"scope": "full", "product_brief": "A product", "design_system": {"palette": "green"}, "summary": "Shop workflow", "journeys": [{"title": "Find and buy", "steps": []}], "pages": [{"title": "Home", "path": "/", "features": ["Search"]}]}})
                 page = client.post("/api/pages", json={"project_id": project, "title": "首页", "path": "/"}).json()["id"]
                 module.store(project, {"pages": [{"id": page, "title": "首页", "path": "/", "document": "展示产品入口。", "selected": True, "features": ["搜索"]}]})
+                confirmation = client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": [page]})
+                self.assertEqual(confirmation.status_code, 200, confirmation.text)
                 design = {"project_id": project, "page_id": page, "prompt": "Readable contrast"}
                 self.assertEqual(client.post("/api/designs/prompt", json=design).status_code, 200)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 200)
@@ -732,6 +734,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
                 self.assertIn("<main>Demo</main>", json.loads(calls[-1].content)["messages"][1]["content"])
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
+                confirmed = client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": [page]})
+                self.assertEqual(confirmed.status_code, 200, confirmed.text)
                 shared = client.post(f"/api/projects/{project}/design-brief", json={"language": "zh"}, headers=headers)
                 self.assertEqual(shared.status_code, 200, shared.text)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 503)
@@ -788,6 +792,24 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(partial.status_code, 422)
                 blocked = client.post("/api/pages/{}/{}/document".format(project, page), json={}, headers=headers | {"X-Frontloom-Text-Base-Url": "https://127.0.0.1/v1"})
                 self.assertEqual(blocked.status_code, 422)
+
+    def test_inventory_scope_requires_project_page_ids_and_reopens_on_selection_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"):
+                client = TestClient(module.app)
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                page_id = client.post("/api/pages", json={"project_id": project, "title": "Home", "path": "/"}).json()["id"]
+                module.store(project, {"analysis": {"scope": "full", "inventory_confirmed": False}})
+                self.assertEqual(client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": ["unknown"]}).status_code, 422)
+                confirmed = client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": [page_id]})
+                self.assertEqual(confirmed.status_code, 200, confirmed.text)
+                self.assertTrue(client.get(f"/api/projects/{project}").json()["analysis"]["inventory_confirmed"])
+                changed = client.patch(f"/api/pages/{project}/{page_id}", json={"selected": False})
+                self.assertEqual(changed.status_code, 200, changed.text)
+                self.assertFalse(client.get(f"/api/projects/{project}").json()["analysis"]["inventory_confirmed"])
+                self.assertEqual(client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": [page_id, page_id]}).status_code, 422)
 
     def test_relay_endpoint_validation(self):
         public = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
