@@ -1553,6 +1553,40 @@ details > summary::-webkit-details-marker { display: none; content: ""; }
   #designPanel button { transition: none; }
 }
 
+/* Design review: keep page-level actions together beside the canvas. */
+#designPanel .design-entry-link { display: inline-flex; align-items: center; min-height: 40px; border-radius: 8px; text-decoration: none; }
+#designPanel .design-empty p { margin: 0 0 12px; }
+#designPanel .design-grid { align-items: start; }
+#designPanel .design-sidebar { min-width: 0; align-self: stretch; }
+#designPanel .design-page-modes { margin: 0 0 12px; border-bottom: 1px solid var(--review-line); }
+#designPanel .design-page-modes button { min-height: 40px; white-space: normal; }
+#designPanel :is(.design-current-preview, .design-page-review, .design-base-field)[hidden] { display: none; }
+#designPanel .design-current-preview { background: #f0f4f8; }
+#designPanel .design-current-preview img { max-height: 280px; }
+#designPanel .design-page-review { padding: 8px 12px; border: 1px solid var(--review-line); border-radius: 8px; }
+#designPanel .design-page-review h4 { margin: 0 0 8px; }
+#designPanel .design-review-version { margin-top: 12px; }
+#designPanel .design-base-field { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--review-line); }
+#designPanel .design-base-field label { display: block; margin-bottom: 4px; font-weight: 700; }
+#designPanel .design-base-field select { display: block; width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px; }
+#designPanel .design-page-actions { margin-top: 8px; }
+#designPanel .design-page-actions > button { flex: 1 1 112px; }
+#designPanel #designImportScope { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; }
+#designPanel #designDraftCoverage { white-space: normal; }
+#designPanel .design-card-footer .design-card-link { min-height: 40px; margin-inline-start: auto; padding: 4px 8px; border: 0; background: transparent; color: #15583f; text-decoration: underline; text-underline-offset: 3px; }
+#designPanel .design-failures li:focus { outline: 3px solid #247bae; outline-offset: 2px; }
+#designPanel :is(#designRevisionModelHelp, #designInspectorImportHelp):empty { display: none; }
+@media (min-width: 901px) {
+  #designPanel .design-grid { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }
+  #designPanel .design-footer { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }
+}
+@media (max-width: 900px) {
+  #designPanel .design-current-preview { max-width: none; }
+}
+@media (pointer: coarse) {
+  #designPanel :is(.design-page-modes button, .design-base-field select, .design-card-footer .design-card-link, .design-entry-link) { min-height: 44px; }
+}
+
 /* Project and analysis: composition within the existing inventory section. */
 .project-entry[data-inventory-first='true']:not(:target):not(:focus-within):not(:has(:target)) { display: none; }
 .inventory-workbench .briefs-intro { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
@@ -1604,4 +1638,125 @@ details > summary::-webkit-details-marker { display: none; content: ""; }
 @media (prefers-reduced-motion: reduce) {
   .inventory-workbench button { transition: none; }
   .inventory-workbench button:not(:disabled):hover { transform: none; }
+}
+
+/* Shared design brief controls and grouped review summaries. */
+.inventory-workbench .shared-style-controls { display: grid; gap: 10px; margin: 12px 0; }
+.inventory-workbench .shared-style-controls fieldset { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; padding: 10px 12px; border: 1px solid var(--brief-line); border-radius: 9px; }
+.inventory-workbench .shared-style-controls legend { padding-inline: 5px; font-weight: 700; }
+.inventory-workbench .shared-style-controls fieldset label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
+.inventory-workbench .shared-style-controls input[type=checkbox] { accent-color: #238844; }
+.inventory-workbench .shared-style-controls > label { font-weight: 700; }
+.inventory-workbench .shared-style-controls textarea { width: 100%; }
+.inventory-workbench .shared-style-controls button { justify-self: start; min-height: 42px; }
+.inventory-workbench .briefs-summary-group { margin: 8px 0; border: 1px solid var(--brief-line); border-radius: 9px; background: #fff; }
+.inventory-workbench .briefs-summary-group > summary { padding: 10px 12px; font-weight: 700; cursor: pointer; }
+.inventory-workbench .briefs-summary-group > :not(summary) { margin-inline: 12px; }
+.inventory-workbench .briefs-summary-group > :last-child { margin-bottom: 12px; }
+@media (pointer: coarse) { .inventory-workbench .shared-style-controls fieldset label { min-height: 44px; } }
+
+.inventory-workbench .briefs-intro { padding-bottom: 12px; }
+.inventory-workbench .briefs-intro .briefs-note { display: none; }
+.inventory-workbench .inventory-command { display: grid; align-items: start; gap: 12px 24px; padding: 16px; border-radius: 12px; }
+.inventory-workbench .inventory-context { margin: 0; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.inventory-workbench .inventory-context dl { gap: 8px; }
+.inventory-workbench .inventory-context dl > div { flex-basis: 84px; padding-block: 0; }
+.inventory-workbench .inventory-context strong { font-size: 19px; }
+.inventory-scope, .inventory-scope-line > div { min-width: 0; }
+.inventory-scope-line { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.inventory-scope-line > div { flex: 1 1 112px; }
+.inventory-scope-line label { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 700; }
+.inventory-workbench #analysisScope { display: block; width: 100%; min-height: 40px; padding: 6px 8px; border: 1px solid var(--brief-line); border-radius: 8px; color: var(--brief-ink); }
+.inventory-workbench .inventory-scope .briefs-target { margin-top: 12px; padding: 0; border: 0; }
+.inventory-workbench .inventory-scope .briefs-analysis-state { min-height: 0; padding: 8px; border-radius: 8px; }
+.inventory-workbench .inventory-scope .briefs-analysis-notes summary { min-height: 40px; padding-block: 8px; }
+.inventory-scope :is(.briefs-meta, .briefs-error):empty { display: none; }
+.inventory-workbench .inventory-board { margin-top: 12px; }
+.inventory-workbench .inventory-board .briefs-heading { margin-bottom: 8px; }
+.inventory-workbench .inventory-type { padding-block: 8px; }
+.inventory-workbench .inventory-type h4 { margin: 0 0 4px; }
+.inventory-workbench .inventory-type small { margin-top: 2px; }
+.inventory-workbench .inventory-type-actions { margin-top: 4px; }
+.inventory-workbench .inventory-more { display: block; width: fit-content; min-height: 40px; margin: 8px auto 0; border-radius: 8px; }
+.inventory-workbench .inventory-more[hidden], .inventory-workbench #inventoryResultState[hidden] { display: none; }
+.inventory-more::after { content: ''; display: inline-block; width: .45em; height: .45em; margin-inline-start: .55em; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); vertical-align: .2em; }
+.inventory-more[aria-expanded='true']::after { transform: rotate(225deg); vertical-align: 0; }
+.inventory-save-banner { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--brief-soft); overflow-wrap: anywhere; }
+.inventory-save-banner[data-state='dirty'] { background: #fff4d8; }
+.inventory-save-banner[data-state='error'] { background: #fbe9e9; }
+.inventory-save-banner .briefs-meta { margin: 0; color: var(--brief-ink); }
+.inventory-workbench .briefs-document .briefs-text { min-height: 200px; border-radius: 8px; }
+.inventory-workbench .inventory-document-list .briefs-tally { margin-inline-start: 0; }
+.inventory-workbench .inventory-document-list button { margin-inline-start: auto; }
+@media (min-width: 768px) {
+  .inventory-workbench .inventory-context { grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); align-items: start; }
+  .inventory-workbench .inventory-context .inventory-action { grid-column: 1 / -1; }
+  .inventory-workbench .inventory-board { grid-template-columns: minmax(0, 47fr) minmax(0, 53fr); }
+}
+@media (min-width: 1200px) {
+  .inventory-workbench .inventory-command { grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); }
+  .inventory-workbench .inventory-context { padding-inline-end: 16px; border-inline-end: 1px solid var(--brief-line); }
+}
+@media (pointer: coarse) {
+  .inventory-workbench :is(.inventory-more, #analysisScope, #analyzeBtn, .briefs-analysis-notes summary, .briefs-switcher button, .briefs-mode-buttons button) { min-height: 44px; }
+}
+
+/* Implementation: scope and commands above the review, delivery below it. */
+#implementation .impl-main { grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+#implementation .impl-card, #implementation .impl-status-strip { border-radius: 12px; box-shadow: none; }
+#implementation .impl-status-strip { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; background: var(--fl-surface, #fff); }
+#implementation .impl-status-strip > section { padding: 0; border: 0; }
+#implementation .impl-status-strip > section + section { padding-block-start: 12px; border-block-start: 1px solid var(--impl-line); }
+#implementation .impl-status-strip .impl-state { border-radius: 999px; }
+#implementation .impl-job { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; border: 0; }
+#implementation .impl-job > .impl-meta, #implementation .impl-job > #implementationProgress { margin: 0; }
+#implementation .impl-action { min-height: 40px; white-space: normal; }
+#implementation a.impl-action { text-decoration: none; }
+#implementation .impl-action:not(:disabled):hover, #implementation .impl-views button:hover, #implementation .impl-files button:hover { transform: none; }
+#implementation #implementationFeedback { margin: 0; overflow-wrap: anywhere; }
+#implementation :is(summary, .impl-detail-link, .impl-views button, .impl-files button, .impl-record > button) { min-height: 40px; border-radius: 8px; white-space: normal; }
+#implementation summary { padding-block: 8px; overflow-wrap: anywhere; }
+#implementation summary::after { content: ''; display: inline-block; width: .45em; height: .45em; margin-inline-start: .55em; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); vertical-align: .2em; }
+#implementation details[open] > summary::after { transform: rotate(225deg); vertical-align: 0; }
+#implementation .impl-review-header { align-items: baseline; }
+#implementation .impl-review-header .impl-meta { margin: 0; color: var(--impl-muted); }
+#implementation .impl-diff-grid:has(.impl-files:not(.hidden)) { grid-template-columns: minmax(0, 1fr); }
+#implementation .impl-files { border: 0; padding: 0; }
+#implementation .impl-files ul { max-height: 12rem; }
+#implementation .impl-files button { display: grid; gap: 2px; padding: 8px; }
+#implementation .impl-files code, #implementation .impl-diff-frame > summary, #implementation #implementationTargets { font-family: var(--mono); overflow-wrap: anywhere; }
+#implementation .impl-file-status { display: block; color: var(--impl-muted); font: 12px/1.5 var(--sans); }
+#implementation .impl-unified { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font: inherit; text-align: start; }
+#implementation .impl-unified :is(th, td) { padding: 2px 8px; }
+#implementation .impl-unified th { position: sticky; top: 0; color: var(--impl-ink); background: #edf2f7; text-align: start; }
+#implementation .impl-unified td:not(:last-child) { width: 4ch; color: var(--impl-muted); text-align: end; border-inline-end: 1px solid var(--impl-line); }
+#implementation .impl-unified :is(code, .impl-diff-meta) { white-space: pre; font: inherit; }
+#implementation .impl-unified .impl-diff-meta { background: #edf2f7; color: var(--impl-muted); }
+#implementation .impl-unified .impl-add { color: #145a37; background: #e4f6e9; }
+#implementation .impl-unified .impl-remove { color: #862c33; background: #fcebed; }
+#implementation #implementationRawDiff { overflow: visible; }
+#implementation .impl-bottom { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+#implementation .impl-check-guide { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#implementation .impl-check-guide > div + div { border: 0; padding: 0; }
+#implementation .impl-check-guide h4 { margin: 0; }
+#implementation .impl-actions .impl-meta { text-align: start; }
+@media (min-width: 600px) {
+  #implementation .impl-status-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #implementation .impl-status-strip > section:nth-child(-n+2) { border-block-start: 0; padding-block-start: 0; }
+}
+@media (min-width: 768px) {
+  #implementation .impl-diff-grid:has(.impl-files:not(.hidden)) { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  #implementation .impl-files { padding-inline-end: 8px; border-inline-end: 1px solid var(--impl-line); }
+  #implementation .impl-files ul { max-height: 24rem; }
+  #implementation .impl-bottom { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+}
+@media (min-width: 1200px) {
+  #implementation .impl-status-strip { grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); }
+  #implementation .impl-status-strip > section + section { padding: 0 0 0 12px; border-block-start: 0; border-inline-start: 1px solid var(--impl-line); }
+}
+@media (pointer: coarse) {
+  #implementation :is(summary, .impl-action, .impl-detail-link, .impl-views button, .impl-files button, .impl-record > button) { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #implementation :is(a, button, summary) { transition: none; }
 }

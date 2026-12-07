@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=35">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=39">
 <style>
   html { scroll-padding-top: 76px; }
   body { background: #f3f6f5; }
@@ -208,25 +208,28 @@
     <div><h2 id="briefsTitle" data-en="Page inventory and functional briefs">页面盘点与功能文档</h2><p data-en="Check representative page types against the source, choose your design scope, and maintain Markdown briefs.">核对代表性页面类型与源码证据，选择设计范围，并维护 Markdown 功能文档。</p></div>
     <p id="briefsProjectContext" class="briefs-note" role="status">尚未连接项目</p>
   </div>
-  <section class="briefs-card inventory-context" aria-labelledby="inventoryProjectTitle">
+  <div class="briefs-card inventory-command">
+  <section class="inventory-context" aria-labelledby="inventoryProjectTitle">
     <div><h3 id="inventoryProjectTitle" data-en="Current project">当前项目</h3><strong id="inventoryProjectName">—</strong> <span id="inventoryConnection" class="briefs-tally">未连接</span><code id="inventoryProjectPath"></code></div>
     <dl><div><dt data-en="Scanned source files">已扫描源码文件</dt><dd id="inventoryFileCount">—</dd></div><div><dt data-en="Representative page types">代表性页面类型数</dt><dd id="inventoryTypeCount">—</dd></div><div><dt data-en="Selected">已入选</dt><dd id="inventorySelectedCount">—</dd></div></dl>
     <a class="quiet inventory-action" href="#project" id="inventoryProjectLink" data-en="Change project">切换项目</a>
   </section>
-  <section class="briefs-card briefs-controls" aria-labelledby="briefsScopeTitle">
-    <div class="briefs-heading"><span class="briefs-section-icon" aria-hidden="true">◎</span><h3 id="briefsScopeTitle" data-en="Inventory scope and inputs">盘点范围与输入</h3></div>
-    <div class="briefs-control-line">
-        <fieldset id="analysisScope" aria-labelledby="briefsScopeTitle">
-          <label><input type="radio" name="analysisScope" value="full" checked><span><strong data-en="Whole frontend">全量重设计</strong><small data-en="Find representative page types across the project.">分析整个项目的代表性页面类型。</small></span></label>
-          <label><input type="radio" name="analysisScope" value="single"><span><strong data-en="Single-page change">单页修改</strong><small data-en="Focus on one page or area.">聚焦指定页面或区域。</small></span></label>
-        </fieldset>
-        <div class="briefs-target">
+  <section class="inventory-scope" aria-labelledby="briefsScopeTitle">
+    <div class="inventory-scope-line">
+      <div>
+        <label id="briefsScopeTitle" for="analysisScope" data-en="Redesign scope">改版范围</label>
+        <select id="analysisScope">
+          <option value="full" data-en="Whole site">全站改版</option>
+          <option value="single" data-en="Single page">单页设计</option>
+        </select>
+      </div>
+      <button class="primary briefs-primary" id="analyzeBtn" type="button" disabled aria-describedby="analysisProgressText inventoryBlocker textModelHint"><span id="briefsAnalyzeLabel" data-en="Start inventory">开始盘点</span></button>
+    </div>
+        <div class="briefs-target" id="inventoryTargetFields" hidden>
           <label id="targetPageLabel" for="targetPage" data-en="Target page (single-page mode)">目标页面（单页模式）</label>
           <input id="targetPage" type="text" disabled aria-describedby="briefsTargetHelp" data-placeholder-en="Example: /products/:id" placeholder="例如：/products/:id">
           <small id="briefsTargetHelp">切换到单页模式后填写。</small>
         </div>
-      <button class="primary briefs-primary" id="analyzeBtn" type="button" disabled aria-describedby="analysisProgressText briefsTargetHelp inventoryBlocker"><span aria-hidden="true">▶</span><span id="briefsAnalyzeLabel" data-en="Start source inventory">启动源码盘点</span></button>
-    </div>
     <div class="briefs-analysis-grid">
         <div class="briefs-analysis-state">
           <div id="analysisProgress" data-state="idle"><p id="analysisProgressText" role="status" aria-atomic="true">连接项目后，选择分析范围并启动盘点。</p><progress id="briefsAnalysisMeter" class="hidden" max="100" aria-label="源码盘点进度"></progress></div>
@@ -242,6 +245,7 @@
       <textarea id="analysisNotes" rows="3" aria-labelledby="analysisNotesLabel" aria-describedby="analysisNotesHelp"></textarea>
     </details>
   </section>
+  </div>
   <details id="briefsAnalysisResult" class="briefs-card briefs-result hidden">
     <summary data-en="Product summary and analysis findings">产品说明与盘点发现</summary>
     <p id="analysisSummary"></p>
@@ -249,13 +253,15 @@
   <div class="briefs-content inventory-board">
     <div class="inventory-column">
     <section class="briefs-card" aria-labelledby="briefsListTitle">
-      <div class="briefs-heading"><span class="briefs-section-icon" aria-hidden="true">▥</span><h3 id="briefsListTitle" data-en="Inventory results">盘点结果</h3><span id="briefsSelectedCount" class="briefs-tally" role="status"></span></div>
+      <div class="briefs-heading"><span class="briefs-section-icon" aria-hidden="true">▥</span><h3 id="briefsListTitle" data-en="Inventory and design scope">盘点结果与设计范围</h3><span id="inventoryResultState" class="briefs-tally" hidden></span></div>
       <div class="briefs-switcher" role="group" aria-labelledby="briefsListTitle">
         <button id="briefsAllPages" type="button" aria-pressed="true" aria-controls="pageList"></button>
         <button id="briefsSelectedPages" type="button" aria-pressed="false" aria-controls="pageList"></button>
       </div>
-      <p class="briefs-meta" data-en="This inventory is not a site-wide page count. AI recommendations may be preselected; check the evidence and adjust your selection.">这里列出代表性页面类型，不是站点页面总数。系统推荐项可能已预先勾选，请核对证据并调整选择。</p>
-      <div id="pageList" role="region" aria-labelledby="briefsListTitle" tabindex="0"></div>
+      <p id="briefsSelectedCount" class="briefs-meta" role="status"></p>
+      <p class="briefs-meta" data-en="These are representative page types, not the site’s total page count. Check the source evidence before adjusting the selection.">这里列出代表性页面类型，不是站点页面总数。调整范围前，请核对源码证据。</p>
+      <div id="pageList" role="region" aria-labelledby="briefsListTitle"></div>
+      <button class="quiet inventory-more" id="inventoryMore" type="button" aria-controls="pageList" aria-expanded="false" hidden></button>
       <p id="briefsFilteredEmpty" class="briefs-empty hidden" data-en="No pages selected. Choose pages from the inventory.">尚未选择页面。请从盘点清单勾选。</p>
       <div class="briefs-list-actions"><button class="quiet" id="selectAllPageTypes" type="button" disabled data-en="Select all page types">选择全部页面类型</button><button class="quiet" id="addPageBtn" type="button" aria-haspopup="dialog" disabled data-en="Add a missing page">补充遗漏页面</button></div>
       <p id="briefsSelectionError" class="briefs-error" role="alert"></p>
@@ -279,7 +285,8 @@
         </div>
       </div>
       <section id="briefsSharedPanel" class="briefs-document-panel" aria-labelledby="sharedDesignBriefTitle">
-        <h4 id="sharedDesignBriefTitle" class="briefs-sr" data-en="Shared whole-project design brief">全站设计总纲</h4>
+        <h4 id="sharedDesignBriefTitle" class="briefs-sr" data-en="Shared whole-project design brief">共享设计总纲</h4>
+        <div class="inventory-save-banner"><p id="sharedDesignBriefStatus" class="briefs-meta" role="status" aria-atomic="true"></p><p id="sharedDesignBriefError" class="briefs-error hidden" role="alert"></p></div>
         <div id="briefsSharedPreview" class="briefs-preview" role="region" aria-labelledby="sharedDesignBriefTitle" tabindex="0"></div>
         <div id="briefsSharedEdit" class="hidden">
           <label class="briefs-editor-label" for="sharedDesignBrief" data-en="Shared design brief (Markdown)">共享设计总纲（Markdown）</label>
@@ -287,15 +294,24 @@
           <p id="sharedDesignContractHint" class="briefs-meta" data-en="This is the visual contract for every page: define shared tokens and control rules (including button sizing and disclosure indicators), responsive/accessibility rules, then list page-specific layout differences. Page briefs describe function only; approved images may vary composition but must not redefine shared controls.">这是所有页面共用的视觉契约：明确共享设计 token 和控件规则（包括按钮尺寸、展开标记）、响应式与无障碍要求，再列出各页专属布局差异。逐页文档只写功能；确认图可以有不同布局，但不能另行定义全站控件。</p>
           <div class="briefs-list-actions"><button id="saveSharedDesignBrief" class="primary briefs-primary" type="button" disabled data-en="Save shared brief">保存总纲</button></div>
         </div>
-        <p id="sharedDesignBriefStatus" class="briefs-meta" role="status"></p>
-        <p id="sharedDesignBriefError" class="briefs-error" role="alert"></p>
-        <div class="briefs-list-actions"><button id="draftSharedDesignBrief" class="quiet" type="button" disabled aria-describedby="sharedDesignBriefStatus inventorySharedModelHelp" data-en="Draft shared brief with AI">AI 起草全站总纲</button></div>
+        <div id="sharedStyleControls" class="shared-style-controls">
+          <fieldset><legend>从盘点建议中选择设计倾向</legend>
+            <label><input type="checkbox" name="sharedStyle" value="品牌气质">品牌气质</label>
+            <label><input type="checkbox" name="sharedStyle" value="色彩倾向">色彩倾向</label>
+            <label><input type="checkbox" name="sharedStyle" value="留白感">留白感</label>
+            <label><input type="checkbox" name="sharedStyle" value="圆角质感">圆角质感</label>
+          </fieldset>
+          <label for="sharedStyleNotes">还有什么风格或禁忌（可选）</label>
+          <textarea id="sharedStyleNotes" rows="2" placeholder="例如：避免过度渐变，保持品牌稳重感"></textarea>
+          <button id="draftSharedDesignBrief" class="primary briefs-primary" type="button" disabled aria-describedby="sharedDesignBriefStatus inventorySharedModelHelp">生成设计总纲</button>
+        </div>
         <p id="inventorySharedModelHelp" class="briefs-meta"></p>
       </section>
       <section id="briefsPagePanel" class="briefs-document-panel hidden" aria-labelledby="briefsEditorTitle">
       <h4 id="briefsEditorTitle" class="briefs-sr" data-en="Functional brief editor">功能文档编辑</h4>
-      <p class="briefs-meta" data-en="The shared brief uses all listed page types, whether selected for design or not. Each page type has a separate functional brief. Draft the current page below, or fill all missing briefs one by one without overwriting existing documents.">全站总纲结合清单中的所有页面类型（不受设计勾选范围影响）；每种页面类型有独立功能文档。下方可起草当前页，也可逐页补齐所有缺失文档，已保存文档不会覆盖。</p>
-      <div class="briefs-list-actions page-brief-batch"><button class="quiet" id="draftMissingPageBriefs" type="button" disabled data-en="Draft missing page briefs">逐页起草所有缺失文档</button><span id="pageBriefCoverage" class="briefs-meta" role="status" aria-live="polite">等待页面清单</span></div>
+      <p class="briefs-meta" data-en="Describe this page’s purpose, content hierarchy, interactions and states. Shared visual rules belong in the shared brief. Batch drafting fills missing selected briefs without replacing saved ones.">逐页文档只描述用途、内容层级、交互和状态。通用视觉规则写在共享总纲中。批量起草仅补齐入选页面的缺失文档，不覆盖已保存内容。</p>
+      <div class="briefs-list-actions page-brief-batch"><button class="quiet" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp" data-en="Draft missing page briefs">逐页起草所有缺失文档</button><span id="pageBriefCoverage" class="briefs-meta" role="status" aria-live="polite">等待页面清单</span></div>
+      <p id="inventoryBatchHelp" class="briefs-meta"></p>
       <div id="briefsEditor"></div>
       </section>
     </section>
@@ -321,12 +337,12 @@
     <span class="design-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1-2.6H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><path d="M7 11h.01M10 7h.01M15 7h.01M18 11h.01"/></svg></span>
     <div id="design-review" class="design-intro-copy"><h2 id="designTitle" data-en="Design canvas and version review">设计画布与版本审阅</h2><p data-en="Compare drafts on the canvas, fill gaps or refine designs, then approve the latest version for each page.">在多页画布中查看设计稿，补充生成或细修后，逐页确认最新版本。</p><p id="designProjectContext" class="design-context">尚未连接项目</p></div>
   </div>
-  <p id="designLocked" class="design-surface design-empty" data-en="Connect a project in step 01 to start designing.">在 01 连接项目后即可开始设计。</p>
+  <div id="designLocked" class="design-surface design-empty"><p data-en="Connect or reopen a project to see its selected pages and design drafts.">连接或打开已保存的项目后，即可查看入选页面及设计稿。</p><a class="quiet design-entry-link" href="#project" data-en="Go to project setup">前往项目接入</a></div>
   <div id="designTools" class="hidden">
     <div class="canvas-toolbar design-workbar" role="group" aria-labelledby="designToolbarLabel">
       <span id="designToolbarLabel" class="briefs-sr" data-en="Design canvas tools">设计画布工具</span>
       <div id="designQuickActions" class="design-actions design-quick hidden">
-      <label class="quiet design-import"><input id="importDesign" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="designSelection"><svg class="design-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17H6a4 4 0 0 1-.7-7.9 6.5 6.5 0 0 1 12.4.4A3.8 3.8 0 0 1 18 17h-1m-5 3V10m-3 3 3-3 3 3"/></svg><span data-en="Import image">导入图片</span></label>
+      <label class="quiet design-import"><input id="importDesign" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="designImportScope"><svg class="design-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17H6a4 4 0 0 1-.7-7.9 6.5 6.5 0 0 1 12.4.4A3.8 3.8 0 0 1 18 17h-1m-5 3V10m-3 3 3-3 3 3"/></svg><span data-en="Import image">导入图片</span></label>
       <details class="design-batch"><summary><svg class="design-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 12-12 3 3L7 23l-3-3Zm8-8 3 3M5 3v6M2 6h6M19 2v4m-2-2h4"/></svg><span><span data-en="Batch fill">批量补稿</span><small id="designQueueCount"></small></span><span class="design-batch-chevron" aria-hidden="true">⌄</span></summary>
         <div class="design-batch-menu design-surface">
           <fieldset class="design-queue-picker"><legend data-en="Pages to queue">加入队列的页面</legend><div id="designQueueTargets"></div></fieldset>
@@ -348,6 +364,7 @@
               <button id="canvasZoomIn" class="quiet" type="button"><span aria-hidden="true">+</span><span class="briefs-sr" data-en="Zoom in">放大</span></button>
             </div>
       <p id="designDraftCoverage" class="design-help" role="status" aria-atomic="true"></p>
+      <p id="designImportScope" class="design-help"></p>
     </div>
     <div class="design-grid">
       <div class="design-main">
@@ -367,19 +384,30 @@
       </div>
       <aside class="design-sidebar design-surface" aria-labelledby="designCurrentTitle">
         <div class="design-side-heading"><h3 class="design-heading" id="designCurrentTitle" data-en="Current page">当前页面</h3><span id="designCurrentState" class="design-draft-tag"></span></div>
+        <div class="design-view-modes design-page-modes" role="group" aria-labelledby="designCurrentTitle">
+          <button id="designPagePreviewMode" type="button" aria-pressed="true" aria-controls="designCurrentPreview" data-en="Preview">预览</button>
+          <button id="designPageReviewMode" type="button" aria-pressed="false" aria-controls="designPageReview" data-en="Review versions">审阅版本</button>
+          <button id="designPageSettings" type="button" aria-haspopup="dialog" aria-controls="canvasInspector" aria-describedby="designSelection" data-en="Settings">设置</button>
+        </div>
         <div id="designCurrentPreview" class="design-current-preview"></div>
-        <h4 data-en="Version information">版本信息</h4>
+        <section id="designPageReview" class="design-page-review" aria-labelledby="designHistoryTitle" hidden>
+          <h4 id="designHistoryTitle" data-en="Version history">版本历史</h4>
+          <ul id="designVersionList" class="design-list"></ul>
+        </section>
         <div class="design-review-version">
           <div id="designApprovalSummary" class="design-approved"></div>
           <div class="design-actions"><button class="primary" id="approveDesignVersion" type="button" disabled aria-describedby="designSelection">确认本页最新版</button></div>
         </div>
         <p id="designSelection" class="design-current-note" role="status" aria-atomic="true"></p>
-        <h4 data-en="Actions">操作</h4>
-        <div class="design-actions">
-          <button class="quiet" id="designPreviewBtn" type="button" aria-haspopup="dialog" aria-controls="imageDialog" disabled data-en="Preview">预览</button>
-          <button class="quiet" id="openDesignRevision" type="button" aria-haspopup="dialog" aria-controls="canvasInspector" disabled>生成或细修</button>
+        <div id="designBaseField" class="design-base-field" hidden>
+          <label for="designSidebarBase" data-en="Revision base (optional)">修订底稿（可选）</label>
+          <select id="designSidebarBase" aria-describedby="designRevisionModelHelp"></select>
         </div>
-        <details class="design-disclosure"><summary data-en="Version history">版本历史</summary><ul id="designVersionList" class="design-list"></ul></details>
+        <p id="designRevisionModelHelp" class="design-help"></p>
+        <div class="design-actions design-page-actions">
+          <button class="quiet" id="openDesignRevision" type="button" aria-haspopup="dialog" aria-controls="canvasInspector" aria-describedby="designSelection designRevisionModelHelp" disabled>生成或细修</button>
+          <button class="quiet" id="designPreviewBtn" type="button" aria-haspopup="dialog" aria-controls="imageDialog" disabled data-en="View full-size image">查看大图</button>
+        </div>
         <details class="design-disclosure"><summary><span data-en="Design scope">设计范围</span> <span id="designPageCount"></span></summary><ul id="designPageList" class="design-list"></ul></details>
       </aside>
     </div>
@@ -416,11 +444,12 @@
           <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
           <p id="designProviderNotice" class="design-help"></p>
           <p id="designGenerateHelp" class="design-help"></p>
+          <p id="designInspectorImportHelp" class="design-help"></p>
           <p id="designInspectorFeedback" class="analysis-summary hidden" role="status"></p>
           <div class="design-actions">
+            <button class="quiet" id="designInspectorImport" type="button" aria-describedby="designInspectorImportHelp" data-en="Import image for this page">为本页导入图片</button>
             <button class="quiet" id="saveDesignNotes" type="button" data-en="Save page requirements">保存本页要求</button>
             <button class="quiet hidden" id="regenerateCurrentDesign" type="button" data-en="Regenerate from latest briefs">按最新文档重新生成</button>
-            <button class="quiet hidden" id="randomDesignBtn" type="button" data-en="Try another visual style">换一种风格再生成</button>
             <button class="primary" id="generateBtn" type="button" aria-describedby="designProviderNotice designGenerateHelp">生成一张设计稿</button>
           </div>
     </dialog>
@@ -450,7 +479,7 @@
     <section aria-labelledby="implementationScopeTitle">
       <h3 id="implementationScopeTitle"><span aria-hidden="true">▤</span><span data-en="Project and scope">项目与范围</span></h3>
       <p id="implementationProject">—</p><p id="implementationScope" class="impl-meta">—</p>
-      <details><summary data-en="Target pages">目标页面</summary><p id="implementationTargets">—</p></details>
+      <details><summary data-en="Target pages and handoff inputs">目标页面与交接输入</summary><p id="implementationTargets">—</p><p id="handoffIntro" class="impl-meta"></p><ul id="implementationInputTags" class="impl-input-tags" aria-label="方案输入"></ul><details id="implementationInputs" class="hidden"><summary data-en="Designs and briefs in scope">查看范围内的设计稿与文档</summary><div id="handoffGrid"></div></details></details>
     </section>
     <section aria-labelledby="implementationPrerequisiteTitle">
       <h3 id="implementationPrerequisiteTitle"><span aria-hidden="true">✓</span><span data-en="Prerequisites">前置条件</span></h3>
@@ -463,42 +492,20 @@
       <p id="implementationState" class="impl-state" role="status" aria-atomic="true" tabindex="-1"></p>
       <p id="implementationStatusNote" class="impl-meta"></p>
     </section>
-    <section aria-labelledby="implementationReviewSummaryTitle">
-      <h3 id="implementationReviewSummaryTitle"><span aria-hidden="true">i</span><span data-en="Review results">审阅结果</span></h3>
-      <p id="implementationReviewSummary"></p>
-      <a class="impl-link" href="#implementationReview" data-en="Go to review →">查看详情 →</a>
+    <section class="impl-command" aria-labelledby="implementationGenerationTitle">
+      <h3 id="implementationGenerationTitle" class="impl-visually-hidden" data-en="Generation and progress">生成与进度</h3>
+      <div class="impl-job"><button class="primary impl-action" id="planImplementation" type="button" disabled aria-describedby="implementationState implementationJobHelp">生成改动方案</button><a class="quiet impl-action" href="#implementationActionsTitle" data-en="Export options">前往导出</a><p id="implementationJobHelp" class="impl-meta"></p><div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed" class="impl-meta"></span></div></div>
     </section>
   </div>
-  <div class="impl-board">
-  <div class="impl-delivery">
-    <section class="impl-card impl-summary" aria-labelledby="handoffTitle">
-      <h3 id="handoffTitle"><span class="impl-section-icon" aria-hidden="true">▤</span><span data-en="Handoff summary">交接摘要</span></h3>
-      <p id="handoffIntro"></p>
-      <ul id="implementationInputTags" class="impl-input-tags" aria-label="方案输入"></ul>
-      <details id="implementationInputs" class="hidden"><summary data-en="Designs and briefs in scope">查看范围内的设计稿与文档</summary><div id="handoffGrid"></div></details>
-    </section>
-    <section class="impl-card impl-generation" aria-labelledby="implementationGenerationTitle">
-      <h3 id="implementationGenerationTitle"><span class="impl-section-icon" aria-hidden="true">◷</span><span data-en="Generation and progress">生成与进度</span></h3>
-      <div class="impl-job"><div class="impl-job-copy"><span id="implementationJobMark" class="impl-job-mark" aria-hidden="true">○</span><div><strong id="implementationJobTitle"></strong><p id="implementationJobHelp" class="impl-meta"></p></div></div><button class="primary impl-action" id="planImplementation" type="button" disabled aria-describedby="implementationState implementationJobHelp">生成改动方案</button><div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed" class="impl-meta"></span></div><p id="implementationFeedback" role="status" tabindex="-1" class="impl-feedback hidden"></p></div>
-    </section>
-
-    <section class="impl-card" aria-labelledby="implementationCheckTitle">
-      <div class="impl-card-heading"><h3 id="implementationCheckTitle"><span class="impl-section-icon" aria-hidden="true">✓</span><span data-en="Check coverage">检查说明</span></h3><button class="impl-detail-link hidden" id="implementationOpenChecks" type="button" aria-controls="implementationChecksPanel" data-en="View check details →">查看检查详情 →</button></div>
-      <div class="impl-check-guide"><div><h4 data-en="Automated checks">已执行的检查</h4><p id="implementationCheckSummary"></p></div><div><h4 data-en="Not covered">未覆盖的验证</h4><p data-en="The syntax report does not verify builds, runtime behavior, accessibility, or cross-browser compatibility. Verify those separately before release.">语法检查不验证构建、运行效果、无障碍或跨浏览器兼容性。请在发布前另行验证。</p></div></div>
-    </section>
-    <section class="impl-card" aria-labelledby="implementationActionsTitle">
-      <h3 id="implementationActionsTitle"><span class="impl-section-icon" aria-hidden="true">↓</span><span data-en="Apply and export">应用与导出</span></h3><div class="impl-actions"><div><button class="primary impl-action" id="applyImplementation" type="button" disabled aria-describedby="implementationWriteHelp">写入项目</button><p id="implementationWriteHelp" class="impl-meta"></p></div><div><button class="quiet impl-action impl-export" id="exportBtn" type="button" disabled aria-describedby="implementationExportHelp" data-en="Export design package">导出设计包</button><p id="implementationExportHelp" class="impl-meta" data-en="Downloads approved designs and briefs independently of project writes.">下载已确认设计稿与功能文档，无需写入项目。</p></div></div>
-      <details class="impl-export-options"><summary data-en="More export options">更多导出选项</summary><button class="quiet" id="exportAllBtn" type="button" disabled data-en="Download all design versions">下载全部设计版本</button></details>
-    </section>
-  </div>
+  <p id="implementationFeedback" role="status" tabindex="-1" class="impl-feedback hidden"></p>
   <section class="impl-card" id="implementationReview" tabindex="-1" aria-labelledby="implementationReviewTitle">
-    <div class="impl-review-header"><h3 id="implementationReviewTitle"><span class="impl-section-icon" aria-hidden="true">▧</span><span data-en="Diff review">差异审阅</span></h3></div>
+    <div class="impl-review-header"><h3 id="implementationReviewTitle"><span class="impl-section-icon" aria-hidden="true">▧</span><span data-en="Diff review">差异审阅</span></h3><p id="implementationReviewSummary" class="impl-meta"></p></div>
     <div id="implementationReviewControls" class="impl-views hidden" role="group" aria-labelledby="implementationReviewTitle"><button type="button" data-impl-view="diff" aria-pressed="true" aria-controls="implementationDiffPanel"><span data-en="Code diff">代码差异</span> <span id="implementationDiffCount"></span></button><button type="button" data-impl-view="checks" aria-pressed="false" aria-controls="implementationChecksPanel"><span data-en="Check results">检查结果</span> <span id="implementationCheckedCount"></span></button><button type="button" data-impl-view="skipped" aria-pressed="false" aria-controls="implementationSkippedPanel"><span data-en="Files not checked">未自动检查文件</span> <span id="implementationSkippedCount"></span></button></div>
     <p id="implementationStaleReview" class="impl-stale-review hidden" data-en="This proposal is out of date. The diff is available for reference only; generate a new proposal before writing.">当前方案已失效。以下审阅内容仅供参考，写入前须重新生成。</p>
     <p id="implementationReviewEmpty" class="impl-empty" data-en="The diff and check results appear here when a proposal is ready.">方案生成后，此处会显示代码差异与检查结果。</p>
     <div id="implementationDiffPanel" class="impl-diff-grid hidden">
       <p class="impl-diff-help" data-en="Select a changed file to review its diff. Check results and files not checked automatically are shown in their own review views.">选择改动文件查看差异；检查结果与未自动检查的文件分别在对应审阅面板中查看。</p>
-      <details id="implementationFiles" class="impl-files hidden"><summary data-en="Choose a changed file">选择改动文件</summary><ul id="implementationFileList"></ul></details>
+      <details id="implementationFiles" class="impl-files hidden" open><summary data-en="Changed files">改动文件</summary><ul id="implementationFileList"></ul></details>
       <details class="impl-diff-frame" open><summary><span id="implementationDiffTitle"></span><span id="implementationDiffStats" class="impl-diff-stats"></span></summary>
         <div id="implementationDiff" tabindex="0" role="region" aria-labelledby="implementationDiffTitle"><div id="implementationComparison" class="hidden"></div><pre id="implementationRawDiff"><code id="implementationDiffCode"></code></pre></div>
         <details id="implementationRawDisclosure" class="impl-raw-disclosure hidden"><summary data-en="Show raw diff">查看差异原文</summary><pre id="implementationRawText" tabindex="0"></pre></details>
@@ -508,6 +515,15 @@
     <div id="implementationSkippedPanel" class="hidden"><p id="implementationSkippedSummary"></p><ul id="implementationSkippedFiles" class="impl-paths"></ul></div>
     <aside class="impl-review-note"><strong data-en="Before writing">写入前建议</strong><p data-en="Review the changes and verify build and runtime behavior separately. Writing files does not deploy the project.">请核对差异并另行验证构建与运行效果。写入文件不会自动部署项目。</p></aside>
   </section>
+  <div class="impl-bottom">
+    <section class="impl-card" aria-labelledby="implementationCheckTitle">
+      <div class="impl-card-heading"><h3 id="implementationCheckTitle"><span class="impl-section-icon" aria-hidden="true">✓</span><span data-en="Check coverage">检查说明</span></h3><button class="quiet impl-detail-link hidden" id="implementationOpenChecks" type="button" aria-controls="implementationChecksPanel" data-en="View check details →">查看检查详情 →</button></div>
+      <div class="impl-check-guide"><div><h4 data-en="Automated checks">已执行的检查</h4><p id="implementationCheckSummary"></p></div><div><h4 data-en="Not covered">未覆盖的验证</h4><p data-en="Syntax checks do not run the project build or verify runtime behavior, accessibility, or browser compatibility. Compare the result against the approved designs manually.">语法检查不运行项目构建，也不验证运行效果、无障碍或浏览器兼容性。请另行验证，并人工对照确认稿验收。</p></div></div>
+    </section>
+    <section class="impl-card" aria-labelledby="implementationActionsTitle">
+      <h3 id="implementationActionsTitle" tabindex="-1"><span class="impl-section-icon" aria-hidden="true">↓</span><span data-en="Apply and export">应用与导出</span></h3><div class="impl-actions"><div><button class="primary impl-action" id="applyImplementation" type="button" disabled aria-describedby="implementationWriteHelp">写入项目</button><p id="implementationWriteHelp" class="impl-meta"></p></div><div><button class="quiet impl-action impl-export" id="exportBtn" type="button" disabled aria-describedby="implementationExportHelp" data-en="Export design package">导出设计包</button><p id="implementationExportHelp" class="impl-meta"></p></div></div>
+      <details class="impl-export-options"><summary data-en="More export options">更多导出选项</summary><button class="quiet impl-action" id="exportAllBtn" type="button" disabled data-en="Download all design versions">下载全部设计版本</button></details>
+    </section>
   </div>
   <section class="impl-card impl-record" aria-labelledby="implementationRecordTitle">
     <h3 id="implementationRecordTitle"><span class="impl-section-icon" aria-hidden="true">◷</span><span data-en="Activity log">操作记录</span></h3><p id="implementationReceipt" role="status"></p><details id="implementationReceiptDetails" class="hidden"><summary data-en="View write details">查看写入详情</summary><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></details><button class="quiet hidden" id="deployImplementation" type="button" data-en="Redeploy current project">重新部署当前项目</button>
@@ -615,5 +631,5 @@
   <form method="dialog" class="model-footer"><p id="relayStatus" role="status" class="hidden"></p><button class="primary" data-en="Done">完成</button></form>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=4" defer></script>
-<script src="/static/app.js?v=61" defer></script>
+<script src="/static/app.js?v=65" defer></script>
 </body></html>

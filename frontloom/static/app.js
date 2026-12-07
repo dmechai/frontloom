@@ -17,6 +17,7 @@ let designInspectorReturn;
 let designPreviewReturn;
 let designPreviewNext;
 let designPreviewId;
+let designImportJob;
 let generating = false;
 let overview = false;
 let overviewPageCount = 0;
@@ -24,6 +25,7 @@ let implementation;
 let implementationView = 'diff';
 let implementationFile = 0;
 let implementationBusy = false;
+let implementationOperation;
 let implementationReceipt;
 let deploymentJob;
 const designCanvas = window.mountDesignCanvas($('canvasViewport'), $('artifactGrid'), $('canvasZoom'), {grid: true});
@@ -217,8 +219,10 @@ let pageSelectionBusy = false;
 let sharedBriefDrafts = new Map();
 let analysisAdding = false;
 const briefKey = (projectId, pageId) => JSON.stringify([projectId, pageId]);
-const currentAnalysisScope = () => $('analysisScope').querySelector('input:checked').value;
+const currentAnalysisScope = () => $('analysisScope').value;
 let briefsSelectedOnly = false;
+let inventoryExpanded = false;
+const inventoryInitialLimit = 4;
 let briefsDocumentView = 'shared';
 let briefsSharedEditing = true;
 const inventoryEvidenceOpen = new Set();
@@ -297,8 +301,25 @@ function updateBriefsInventoryFilter() {
   const empty = briefsSelectedOnly && !selected && pages.length > 0;
   $('pageList').classList.toggle('hidden', empty);
   $('briefsFilteredEmpty').classList.toggle('hidden', !empty);
-  for (const row of $('pageList').querySelectorAll('.inventory-type')) row.hidden = briefsSelectedOnly && row.dataset.selected !== 'true';
+  let matches = 0;
+  for (const row of $('pageList').querySelectorAll('.inventory-type')) {
+    const included = !briefsSelectedOnly || row.dataset.selected === 'true';
+    row.hidden = !included || (++matches > inventoryInitialLimit && !inventoryExpanded);
+  }
+  const more = $('inventoryMore');
+  more.hidden = matches <= inventoryInitialLimit;
+  more.setAttribute('aria-expanded', String(inventoryExpanded));
+  more.textContent = inventoryExpanded ? tr('收起更多类型', 'Show fewer types')
+    : tr(`展开更多（${matches - inventoryInitialLimit} 种类型）`, `Show more (${matches - inventoryInitialLimit} types)`);
 }
+$('inventoryMore').onclick = () => {
+  inventoryExpanded = !inventoryExpanded;
+  updateBriefsInventoryFilter();
+  if (inventoryExpanded) {
+    const rows = [...$('pageList').querySelectorAll('.inventory-type:not([hidden])')];
+    rows[inventoryInitialLimit]?.querySelector('input:not(:disabled),button:not(:disabled)')?.focus();
+  }
+};
 $('briefsAllPages').onclick = () => { briefsSelectedOnly = false; updateBriefsInventoryFilter(); };
 $('briefsSelectedPages').onclick = () => { briefsSelectedOnly = true; updateBriefsInventoryFilter(); };
 function updateBriefsDocumentView(view = briefsDocumentView, edit = briefsSharedEditing) {
@@ -374,16 +395,29 @@ function renderBriefsPreview(value) {
   }
   if (fence) appendCode();
   flush();
+  const grouped = document.createDocumentFragment();
+  let group;
+  for (const child of [...preview.childNodes]) {
+    if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'H4') {
+      group = node('details', '', 'briefs-summary-group');
+      group.open = false;
+      const summary = node('summary', child.textContent);
+      group.append(summary);
+      grouped.append(group);
+    } else if (group) group.append(child);
+    else grouped.append(child);
+  }
+  preview.replaceChildren(grouped);
 }
 function renderBriefsNext() {
   const selected = project?.pages.filter(page => page.selected) || [];
-  const ready = selected.filter(page => page.document?.trim()).length;
-  const shared = Boolean(project?.analysis?.design_brief?.trim());
+  const ready = selected.filter(page => page.document?.trim() && !briefDrafts.has(briefKey(project.id, page.id))).length;
+  const shared = Boolean(project?.analysis?.design_brief?.trim() && !sharedBriefDrafts.has(project.id));
   const hasPages = Boolean(project?.pages.length);
   const help = !project ? tr('先接入项目，再选择盘点范围。', 'Connect a project, then choose the inventory scope.')
     : !hasPages ? tr('先盘点源码，或手动补充页面。', 'Inventory the source or add a page manually.')
     : !selected.length ? tr('核对源码证据，并勾选需要设计的页面。', 'Review the source evidence and select pages for design.')
-    : !shared ? tr('先保存共享设计总纲，再准备入选页面的功能文档。', 'Save the shared design brief, then prepare the briefs for selected pages.')
+    : !shared ? tr('先保存共享设计总纲及其修改，再准备入选页面的功能文档。', 'Save the shared design brief and any edits before preparing selected page briefs.')
     : ready < selected.length ? tr(`${ready}/${selected.length} 份入选页面文档已保存，请补齐后进入设计队列。`, `${ready}/${selected.length} selected page briefs saved. Complete them before continuing to the design queue.`)
     : tr('已选页面的功能文档与全站总纲已保存，可进入设计阶段。', 'The selected page briefs and shared design brief are saved. Continue to design.');
   if ($('briefsNextHelp').textContent !== help) $('briefsNextHelp').textContent = help;
@@ -401,6 +435,7 @@ function updateAnalysisScope() {
   const single = currentAnalysisScope() === 'single';
   $('targetPage').disabled = !single;
   $('targetPage').required = single;
+  $('inventoryTargetFields').hidden = !single;
   $('briefsTargetHelp').textContent = single
     ? tr('填写路径或页面名称；其他页面仅供一致性参考。', 'Enter a route or page name. Other pages are references for consistency.')
     : tr('切换到单页模式后填写。', 'Switch to single-page mode to enter a target.');
@@ -472,7 +507,7 @@ function renderAvailability() {
   const textHint = $('textModelHint');
   textHint.classList.toggle('hidden', !project || textOk);
   $('inventoryModelSettings').classList.toggle('hidden', !project || textOk);
-  $('inventorySharedModelHelp').textContent = project && !textOk ? tr('AI 起草需要文本模型；可使用页头的模型设置，或手写总纲。', 'AI drafting needs a text model. Use Model settings in the header or write the brief manually.') : '';
+  $('inventorySharedModelHelp').textContent = project && !textOk ? tr('生成总纲需要文本模型；可在页头的模型设置中配置。', 'Generating the shared brief requires a text model. Configure it in Model settings.') : '';
   textHint.dataset.ready = String(textOk);
   const textMessage = textOk ? tr('文本模型可用，可进行源码盘点与文档起草。', 'Text model ready for source inventory and brief drafting.') : config?.channel_configurable
     ? tr('文本模型未就绪。请检查模型设置；仍可手写、编辑和保存文档。', 'The text model is not ready. Check Model settings. You can still write, edit, and save briefs.')
@@ -509,7 +544,7 @@ function renderAvailability() {
   const operationBusy = Boolean(analysisRun || briefWrite || sharedBriefBusy || pageBriefBatchBusy || pageSelectionBusy || analysisAdding);
   $('analyzeBtn').disabled = !project || projectConnecting || !textOk || targetNeeded || operationBusy;
   $('analyzeBtn').setAttribute('aria-busy', String(inventoryBusy()));
-  for (const input of $('analysisScope').querySelectorAll('input')) input.disabled = inventoryBusy();
+  $('analysisScope').disabled = inventoryBusy();
   $('targetPage').disabled = !singleScope || inventoryBusy();
   $('analysisNotes').readOnly = inventoryBusy();
   const blocker = !project ? tr('连接项目后可盘点。', 'Connect a project to start an inventory.')
@@ -525,11 +560,18 @@ function renderAvailability() {
   $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
   const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
-  $('importDesign').disabled = !hasTarget;
+  const importing = Boolean(designImportJob);
+  $('importDesign').disabled = !hasTarget || importing;
+  $('designInspectorImport').disabled = !hasTarget || importing;
+  const importScope = importing ? tr(`正在导入：${designImportJob.title}`, `Importing: ${designImportJob.title}`)
+    : hasTarget ? tr(`导入目标：${selectedPage.title} · 将新增版本，无需图片模型。`, `Import into ${selectedPage.title} as a new version. No image model needed.`)
+      : selectedPage ? tr(`导入前请保存「${selectedPage.title}」的功能文档。`, `Save the functional brief for “${selectedPage.title}” before importing.`)
+        : tr('请先选择要导入图片的页面。', 'Select a page to import an image into.');
+  for (const id of ['designImportScope', 'designInspectorImportHelp']) {
+    if ($(id).textContent !== importScope) $(id).textContent = importScope;
+  }
   $('regenerateCurrentDesign').classList.toggle('hidden', !selectedPage || !pageDesigns(selectedPage.id).length);
   $('regenerateCurrentDesign').disabled = generating || !canGenerate || !hasTarget;
-  $('randomDesignBtn').classList.toggle('hidden', !hasTarget);
-  $('randomDesignBtn').disabled = generating || !canGenerate || Boolean(referenceId);
   const pending = pendingDesignPages();
   $('batchDesign').disabled = generating || pageSelectionBusy || !canGenerate || !pending.length || (!textOk && pending.some(page => !page.document?.trim()));
   $('designQueueCount').textContent = tr(`${pending.length} 页待补稿`, `${pending.length} ${pending.length === 1 ? 'page' : 'pages'} to fill`);
@@ -544,11 +586,14 @@ function renderAvailability() {
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : missingNotes ? tr('请输入细修要求。', 'Enter revision instructions.') : '';
   $('editDesignRequirements').disabled = !hasTarget;
+  $('designPageSettings').disabled = !hasTarget;
   $('openDesignRevision').disabled = !hasTarget;
+  $('designSidebarBase').disabled = !hasTarget;
+  $('designRevisionModelHelp').textContent = hasTarget && !imageOk ? $('imageModelHint').textContent : '';
   const reviewed = project && findArtifact(reviewedDesignId);
   $('designPreviewBtn').disabled = !reviewed;
   const staleTarget = hasStaleDesign(selectedPage);
-  $('openDesignRevision').textContent = reviewed ? tr('细修设计', 'Refine design') : tr('生成设计稿', 'Generate design');
+  renderDesignRevisionAction(reviewed);
   $('openDesignRevision').title = staleTarget
     ? tr('在页面设置中选择细修或按最新文档重新生成；也可核对旧稿后直接重新确认。', 'Use page settings to refine or regenerate from the latest briefs, or review and reapprove the existing draft.')
     : '';
@@ -567,6 +612,9 @@ function renderAvailability() {
   const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
   $('exportBtn').disabled = !canExportApproved;
   $('exportAllBtn').disabled = !project;
+  implementationText('implementationExportHelp', !project ? tr('先连接项目。', 'Connect a project first.') : canExportApproved
+    ? tr('独立下载确认稿与功能文档的 ZIP 包，无需写入权限。', 'Download a ZIP of approved designs and briefs without write access.')
+    : tr('暂无可导出的确认稿。可在更多选项中导出全部版本。', 'No approved designs to export yet. Use More export options for all versions.'));
 }
 function translate() {
   document.documentElement.lang = tr('zh-CN', 'en');
@@ -847,6 +895,15 @@ async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`));
 function openProject(data) {
   if (project?.id !== data.id) {
     updateBriefsDocumentView('shared', true);
+    briefsSelectedOnly = false;
+    inventoryExpanded = false;
+    $('analysisScope').value = data.analysis?.scope === 'single' ? 'single' : 'full';
+    $('targetPage').value = data.analysis?.target_page || '';
+    $('analysisNotes').value = typeof data.analysis?.instructions === 'string' ? data.analysis.instructions : '';
+    $('analysisNotes').closest('details').open = currentAnalysisScope() === 'single';
+    $('sharedDesignBriefError').textContent = '';
+    $('sharedDesignBriefError').classList.add('hidden');
+    updateAnalysisScope();
     overviewPageCount = (data.pages || []).filter(page => page.selected).length;
     overview = overviewPageCount > 1;
     designQueuePageIds = new Set((data.pages || []).filter(page => page.selected).map(page => page.id));
@@ -914,6 +971,9 @@ function renderInventoryStatus() {
   const task = inventoryBusy() ? analysisRun : analysisOutcome?.owner === project ? analysisOutcome : null;
   const state = task?.state || (project?.analysis ? 'ready' : 'idle');
   $('analysisProgress').dataset.state = state;
+  const resultState = $('inventoryResultState');
+  resultState.hidden = state !== 'ready';
+  resultState.textContent = tr('已完成', 'Inventory complete');
   $('briefsAnalysisMeter').classList.toggle('hidden', !['running', 'ready'].includes(state));
   $('briefsAnalysisMeter').max = 100;
   if (state === 'ready') $('briefsAnalysisMeter').value = 100;
@@ -930,7 +990,7 @@ function renderInventoryStatus() {
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
   $('briefsElapsed').textContent = state === 'running' ? tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`) : '';
-  $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('源码盘点中…', 'Source inventory in progress…') : state === 'error' ? tr('重试源码盘点', 'Retry source inventory') : tr('启动源码盘点', 'Start source inventory');
+  $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('正在盘点…', 'Inventory in progress…') : state === 'error' ? tr('重试盘点', 'Retry inventory') : tr('开始盘点', 'Start inventory');
 }
 function renderPageSelectionActions() {
   const button = $('selectAllPageTypes');
@@ -981,28 +1041,30 @@ $('selectAllPageTypes').onclick = async () => {
 function updateBriefsSelection() {
   const count = project?.pages.filter(page => page.selected).length || 0;
   const total = project?.pages.length || 0;
-  const text = tr(`发现 ${total} 项 · 已选 ${count} 项`, `${total} found · ${count} selected`);
+  const text = tr(`${total} 种代表性页面类型 · ${count} 种已入选`, `${total} representative page types · ${count} selected`);
   if ($('briefsSelectedCount').textContent !== text) $('briefsSelectedCount').textContent = text;
   updateBriefsInventoryFilter();
 }
 function renderPageBriefBatch() {
   const button = $('draftMissingPageBriefs');
   if (!button) return;
-  const pages = project?.pages || [];
+  const pages = project?.pages.filter(page => page.selected) || [];
   const saved = pages.filter(page => page.document?.trim()).length;
   const missing = pages.filter(page => !page.document?.trim());
   const dirty = pages.some(page => briefDrafts.has(briefKey(project.id, page.id)));
   const textReady = Boolean(config?.ai_configured || relayReady('text'));
-  const sharedReady = Boolean(project?.analysis?.design_brief?.trim());
+  const sharedReady = Boolean(project?.analysis?.design_brief?.trim() && !sharedBriefDrafts.has(project.id));
+  $('inventoryBatchHelp').textContent = project && !textReady
+    ? tr('批量起草需要文本模型。请查看页头的模型设置，或手写入选页面的文档。', 'Batch drafting needs a text model. Open Model settings in the header or write the selected briefs manually.') : '';
   button.textContent = pageBriefBatchBusy ? tr('正在逐页起草…', 'Drafting page briefs…')
-    : tr(`逐页起草所有缺失文档（${missing.length}）`, `Draft missing briefs one by one (${missing.length})`);
+    : tr(`起草缺失的入选文档（${missing.length}）`, `Draft missing selected briefs (${missing.length})`);
   button.disabled = !project || !missing.length || !textReady || !sharedReady || dirty || pageBriefBatchBusy || Boolean(briefWrite) || inventoryBusy() || sharedBriefBusy;
   const coverage = pageBriefBatchBusy ? pageBriefBatchProgress
     : !sharedReady ? tr('先在上方起草并保存全站设计总纲；随后再逐页起草功能文档。', 'Draft and save the shared design brief above before drafting page-specific briefs.')
       : pageBriefBatchOwner === project?.id && pageBriefBatchResult ? pageBriefBatchResult : (pages.length
       ? missing.length ? tr(`功能文档已保存 ${saved}/${pages.length}；还缺 ${missing.length} 页。`, `${saved}/${pages.length} page briefs saved; ${missing.length} still missing.`)
-        : tr(`✓ 所有页面类型的功能文档已齐全：${saved}/${pages.length}。`, `✓ All page-type briefs are complete: ${saved}/${pages.length}.`)
-      : tr('等待页面清单。', 'Waiting for page inventory.'));
+        : tr(`✓ 入选页面文档已齐全：${saved}/${pages.length}。`, `✓ All selected briefs are saved: ${saved}/${pages.length}.`)
+      : tr('勾选页面类型后即可批量起草。', 'Select page types before drafting in batches.'));
   $('pageBriefCoverage').textContent = dirty && !pageBriefBatchBusy
     ? tr('请先保存当前未提交的文档修改，再批量起草。', 'Save the current unsaved brief edits before drafting missing pages.')
     : coverage;
@@ -1010,9 +1072,9 @@ function renderPageBriefBatch() {
 $('draftMissingPageBriefs').onclick = async () => {
   const id = project?.id;
   if (!id || pageBriefBatchBusy || briefWrite || sharedBriefBusy || inventoryBusy()) return;
-  const missing = project.pages.filter(page => !page.document?.trim());
-  if (!missing.length || missing.some(page => briefDrafts.has(briefKey(id, page.id)))) return;
-  if (!confirm(tr(`将按页面类型清单逐页起草并保存 ${missing.length} 份缺失的功能文档。已有文档不会覆盖。继续？`, `Draft and save ${missing.length} missing functional briefs one at a time, following the page-type list. Existing briefs will not be overwritten. Continue?`))) return;
+  const missing = project.pages.filter(page => page.selected && !page.document?.trim());
+  if ($('draftMissingPageBriefs').disabled || !missing.length) return;
+  if (!confirm(tr(`向已配置的文本模型发送相关页面输入，逐页起草并保存 ${missing.length} 份缺失的入选文档？已有文档不会覆盖。`, `Send relevant page inputs to the configured text model to draft and save ${missing.length} missing selected briefs? Saved briefs will not be overwritten.`))) return;
   pageBriefBatchBusy = true;
   pageBriefBatchOwner = id;
   pageBriefBatchResult = '';
@@ -1071,7 +1133,9 @@ function renderPages() {
     row.dataset.selected = String(Boolean(page.selected));
     row.dataset.open = String(page === active && briefsDocumentView === 'page');
     const type = node('div', '', 'inventory-type-body');
-    type.append(node('h4', page.title));
+    const title = node('h4', page.title);
+    title.id = `inventory-type-title-${body.children.length}`;
+    type.append(title);
     if (page.path) type.append(node('code', page.path, 'briefs-route'));
     if (project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考页面', 'Reference page'), 'briefs-page-role'));
     if (page.recommended) type.append(node('small', tr('★ 系统推荐', '★ System recommendation'), 'briefs-recommendation'));
@@ -1079,21 +1143,32 @@ function renderPages() {
     const flows = Array.isArray(page.flows) ? page.flows.filter(flow => typeof flow === 'string') : [];
     if (flows.length) type.append(node('small', tr(`主要功能：${flows.join(' · ')}`, `Key functions: ${flows.join(' · ')}`)));
     const actions = node('div', '', 'inventory-type-actions');
-    const open = node('button', tr('打开文档', 'Open brief'), 'quiet');
-    open.type = 'button';
-    open.dataset.briefControl = `open:${page.id}`;
-    open.setAttribute('aria-controls', 'briefsEditor');
-    open.setAttribute('aria-label', tr(`打开文档：${page.title}`, `Open brief: ${page.title}`));
-    open.onclick = () => openInventoryBrief(page.id);
-    actions.append(open);
-    if (pageDesigns(page.id).length) {
-      const draft = node('button', tr('查看最新版', 'View latest design'), 'quiet');
-      draft.type = 'button';
-      draft.dataset.briefControl = `design:${page.id}`;
-      draft.setAttribute('aria-haspopup', 'dialog');
-      draft.setAttribute('aria-label', tr(`查看最新版设计：${page.title}`, `View latest design: ${page.title}`));
-      draft.onclick = () => showInventoryDraft(page.id);
-      actions.append(draft);
+    const hasBrief = Boolean(page.document?.trim());
+    const versions = pageDesigns(page.id);
+    const latest = versions.at(-1);
+    const approved = Boolean(latest && isCurrentApproval(latest));
+    const primaryAction = node('button', !hasBrief ? tr('生成此页文档', 'Create page brief')
+      : !versions.length ? tr('生成设计稿', 'Generate design')
+        : approved ? tr('查看已确认稿', 'View approved design') : tr('审阅设计', 'Review design'), 'quiet');
+    primaryAction.type = 'button';
+    primaryAction.dataset.briefControl = `primary:${page.id}`;
+    primaryAction.onclick = () => {
+      if (!hasBrief) {
+        openInventoryBrief(page.id);
+        const generation = $('inventoryAiDraft');
+        if (generation?.disabled) $('briefsMarkdown')?.focus({preventScroll: true});
+        else generation?.click();
+      } else if (!versions.length) openDesignRevision(page.id);
+      else reviewLatestDesign(page.id);
+    };
+    actions.append(primaryAction);
+    if (hasBrief) {
+      const edit = node('button', tr('编辑文档', 'Edit brief'), 'quiet');
+      edit.type = 'button';
+      edit.dataset.briefControl = `open:${page.id}`;
+      edit.setAttribute('aria-controls', 'briefsEditor');
+      edit.onclick = () => openInventoryBrief(page.id);
+      actions.append(edit);
     }
     type.append(actions);
     const evidenceCell = node('details', '');
@@ -1122,7 +1197,7 @@ function renderPages() {
     choice.checked = Boolean(page.selected);
     choice.disabled = inventoryBusy() || pageSelectionBusy;
     choice.dataset.briefControl = `select:${page.id}`;
-    choice.setAttribute('aria-label', tr(`将「${page.title}」纳入设计范围`, `Include ${page.title} in the design scope`));
+    choice.setAttribute('aria-labelledby', title.id);
     const choiceLabel = node('label', '');
     choiceLabel.append(choice);
     row.append(choiceLabel, type);
@@ -1206,8 +1281,10 @@ function briefEditor(page) {
   draftHelp.id = 'inventoryPageModelHelp';
   const save = node('button', tr('保存', 'Save'), 'primary briefs-primary');
   save.type = 'button';
-  const draft = node('button', tr('AI 起草此页', 'Draft this page with AI'), 'quiet');
+  const draft = node('button', tr('生成此页文档', 'Create page brief'), 'quiet');
   draft.type = 'button';
+  draft.id = 'inventoryAiDraft';
+  draft.dataset.briefControl = `draft:${page.id}`;
   draft.dataset.draftBrief = 'true';
   draft.setAttribute('aria-describedby', 'briefsEditorStatus inventoryPageModelHelp');
   save.setAttribute('aria-describedby', 'briefsEditorStatus inventoryBriefError');
@@ -1222,8 +1299,9 @@ function briefEditor(page) {
     const sharedReady = Boolean(project?.analysis?.design_brief?.trim());
     save.disabled = !dirty || !sharedReady || locked || Boolean(briefWrite);
     const textReady = Boolean(config?.ai_configured || relayReady('text'));
+    draft.hidden = Boolean(page.document?.trim());
     draft.disabled = locked || Boolean(briefWrite) || !sharedReady || !textReady;
-    draftHelp.textContent = !textReady ? tr('AI 起草需要文本模型。可在页头打开模型设置，或手写文档。', 'AI drafting needs a text model. Open Model settings in the header or write the brief manually.') : '';
+    draftHelp.textContent = !textReady ? tr('生成文档需要文本模型。可在页头打开模型设置，或手动编写。', 'Generating a brief requires a text model. Open Model settings or write it manually.') : '';
     text.readOnly = busy() || locked || (!sharedReady && !page.document?.trim());
     openDesign.hidden = !pageDesigns(page.id).length;
     openDesign.setAttribute('aria-haspopup', 'dialog');
@@ -1232,7 +1310,7 @@ function briefEditor(page) {
       : inventoryBriefErrors.has(key) ? tr('保存失败；可重试。', 'Save failed; you can retry.')
       : !sharedReady ? tr('先保存共享设计总纲，再保存本页功能文档。', 'Save the shared design brief before saving this page’s brief.')
         : dirty ? tr('有未保存的修改', 'Unsaved changes')
-      : page.document?.trim() ? tr('✓ 文档已保存', '✓ Brief saved') : tr('文档缺失。可手写或通过 AI 起草。', 'No brief yet. Write one manually or draft with AI.'));
+      : page.document?.trim() ? tr('✓ 文档已保存', '✓ Brief saved') : tr('文档缺失。可手写或生成文档。', 'No brief yet. Write one manually or generate it.'));
   }
   text.oninput = () => {
     if (text.value === (page.document || '')) briefDrafts.delete(key);
@@ -1241,6 +1319,8 @@ function briefEditor(page) {
     error.textContent = '';
     update();
     renderInventoryOverview();
+    renderBriefsNext();
+    renderPageBriefBatch();
   };
   async function write(asDraft, control) {
     if (briefWrite || sharedBriefBusy || pageBriefBatchBusy || inventoryBusy() || project?.id !== id) return;
@@ -1281,16 +1361,15 @@ function briefEditor(page) {
       error.textContent = failureText;
     } finally {
       briefWrite = undefined;
-      if (project?.id === id && !editor.isConnected) renderPages();
-      else update(message);
+      if (project?.id === id) renderPages();
       renderAvailability();
       if (control.isConnected && document.activeElement === document.body) (control.disabled ? text : control).focus({preventScroll: true});
     }
   }
   save.onclick = () => write(false, save);
   draft.onclick = () => write(true, draft);
-  openDesign.textContent = tr('查看最新版设计', 'View latest design');
-  openDesign.onclick = () => showInventoryDraft(page.id);
+  openDesign.textContent = tr('审阅设计', 'Review design');
+  openDesign.onclick = () => reviewLatestDesign(page.id);
   actions.append(draft, save);
   toolbar.append(node('strong', page.title), actions);
   footer.append(status, openDesign);
@@ -1300,12 +1379,13 @@ function briefEditor(page) {
 }
 function reviewLatestDesign(pageId) {
   const page = project?.pages.find(item => item.id === pageId);
-  if (!page?.selected || !page.document?.trim()) return;
   const latest = pageDesigns(pageId).at(-1);
-  if (!latest) return;
+  if (!page || !latest) return;
   location.hash = 'design';
   selectDesignTarget(pageId);
-  previewReviewVersion(latest);
+  selectReviewVersion(latest);
+  setDesignPageMode(true);
+  $('designHint').focus({preventScroll: true});
 }
 function openDesignRevision(pageId) {
   const page = project?.pages.find(item => item.id === pageId);
@@ -1316,15 +1396,32 @@ function openDesignRevision(pageId) {
   $('designNotes').focus({preventScroll: true});
   $('designNotes').scrollIntoView({block: 'center'});
 }
+function inferSharedStyleChoices() {
+  const recommendation = project?.analysis?.design_recommendation || '';
+  const normalized = recommendation.toLocaleLowerCase();
+  const terms = {
+    '品牌气质': /品牌|brand|professional|trust|playful|温暖|稳重|活泼/,
+    '色彩倾向': /色彩|颜色|配色|color|palette|暖色|冷色|中性/,
+    '留白感': /留白|间距|密度|whitespace|spacing|airy|compact/,
+    '圆角质感': /圆角|边角|质感|radius|rounded|soft/,
+  };
+  for (const input of document.querySelectorAll('input[name="sharedStyle"]')) {
+    input.checked = Boolean(normalized && terms[input.value]?.test(normalized));
+  }
+  $('sharedStyleControls').dataset.projectId = String(project?.id || '');
+}
 function renderSharedDesignBrief() {
   const textarea = $('sharedDesignBrief');
   if (!textarea) return;
   const id = project?.id;
+  if ($('sharedStyleControls').dataset.projectId !== String(id || '')) inferSharedStyleChoices();
   const saved = project?.analysis?.design_brief || '';
   const value = id ? sharedBriefDrafts.get(id) ?? saved : '';
   if ((textarea.dataset.projectId !== String(id ?? '') || document.activeElement !== textarea) && textarea.value !== value) textarea.value = value;
   textarea.dataset.projectId = String(id ?? '');
   const dirty = Boolean(id && textarea.value !== saved);
+  textarea.readOnly = !project || inventoryBusy() || sharedBriefBusy || pageBriefBatchBusy;
+  $('sharedDesignBriefStatus').parentElement.dataset.state = $('sharedDesignBriefError').textContent && !$('sharedDesignBriefError').classList.contains('hidden') ? 'error' : dirty ? 'dirty' : saved ? 'saved' : 'empty';
   if (!briefsSharedEditing) renderBriefsPreview(value);
   const affected = (project?.pages || []).filter(page => project.artifacts.some(item => item.page_id === page.id && (item.approved ? !isCurrentApproval(item) : item.brief_revision != null && item.brief_revision !== page.brief_revision)));
   $('briefsReviewNotice').classList.toggle('hidden', !affected.length);
@@ -1349,11 +1446,12 @@ function renderSharedDesignBrief() {
       return item;
     }));
   }
-  $('draftSharedDesignBrief').disabled = !id || !project.analysis || !project.pages.length || sharedBriefBusy || pageBriefBatchBusy || pageSelectionBusy || inventoryBusy() || !(config?.ai_configured || relayReady('text'));
-  $('saveSharedDesignBrief').disabled = !id || !project.analysis || !dirty || sharedBriefBusy || pageBriefBatchBusy || pageSelectionBusy || inventoryBusy();
+$('draftSharedDesignBrief').disabled = !id || !project.analysis || !project.pages.length || sharedBriefBusy || pageBriefBatchBusy || pageSelectionBusy || inventoryBusy() || !(config?.ai_configured || relayReady('text'));
+  $('saveSharedDesignBrief').disabled = !id || !project.pages.length || !dirty || sharedBriefBusy || pageBriefBatchBusy || pageSelectionBusy || inventoryBusy();
   $('sharedDesignBriefStatus').textContent = !project ? tr('连接并盘点项目后，可起草共享总纲。', 'Connect and inventory a project to draft a shared brief.')
-    : !project.analysis ? tr('请先完成源码盘点。', 'Complete source inventory first.')
-      : sharedBriefBusy ? tr('正在生成并保存共享总纲…', 'Drafting and saving the shared brief…')
+    : !$('sharedDesignBriefError').classList.contains('hidden') && $('sharedDesignBriefError').textContent ? tr('保存失败，可检查后重试。', 'Save failed. Check the issue and retry.')
+    : !project.pages.length ? tr('先盘点或手动补充页面，再保存共享总纲。', 'Inventory the source or add a page manually before saving the shared brief.')
+      : sharedBriefBusy ? tr('正在处理共享总纲…', 'Working on the shared brief…')
         : dirty ? tr('有未保存的修改。保存后，现有设计稿会标记为需要复审。', 'Unsaved changes. Saving will mark existing designs for review.')
           : saved ? tr('✓ 全站总纲已保存，并会随每页功能文档一起用于生图。', '✓ Shared brief saved and included with each page brief for design generation.')
             : tr('尚未起草。建议先生成并核对全站总纲，再起草各页面功能文档。', 'Not drafted yet. Draft and review the shared brief before page-specific briefs.');
@@ -1363,40 +1461,76 @@ $('sharedDesignBrief').oninput = () => {
   if (!project) return;
   if ($('sharedDesignBrief').value === (project.analysis?.design_brief || '')) sharedBriefDrafts.delete(project.id);
   else sharedBriefDrafts.set(project.id, $('sharedDesignBrief').value);
-  renderSharedDesignBrief();
+  $('sharedDesignBriefError').textContent = '';
+  $('sharedDesignBriefError').classList.add('hidden');
+  renderAvailability();
 };
 async function saveSharedDesignBrief(value) {
   const id = project?.id;
   if (!id) return;
-  const result = await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: value}));
+  await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: value}));
+  if (project?.id !== id) return;
+  const data = await api(`/projects/${enc(id)}`);
   if (project?.id !== id) return;
   sharedBriefDrafts.delete(id);
-  project.analysis.design_brief = result.design_brief;
-  openProject(await api(`/projects/${enc(id)}`));
+  openProject(data);
 }
-$('saveSharedDesignBrief').onclick = () => run($('saveSharedDesignBrief'), async () => {
-  $('sharedDesignBriefError').textContent = '';
-  await saveSharedDesignBrief($('sharedDesignBrief').value);
-}, $('sharedDesignBriefError'));
-$('draftSharedDesignBrief').onclick = () => run($('draftSharedDesignBrief'), async () => {
-  if (!confirm(tr('将相关源码证据片段、页面清单、源码盘点结果、功能点和跨页流程发送给当前文本模型，起草并保存共享总纲？不会发送整个仓库。服务商可能收费。', 'Send relevant source-evidence excerpts, page inventory, source-analysis findings, features, and cross-page journeys to the text model to draft and save a shared brief? This does not send the whole repository. Provider charges may apply.'))) return;
+$('saveSharedDesignBrief').onclick = async () => {
+  if ($('saveSharedDesignBrief').disabled || sharedBriefBusy) return;
   const id = project.id;
+  const errorArea = $('sharedDesignBriefError');
+  errorArea.textContent = '';
+  errorArea.classList.add('hidden');
   sharedBriefBusy = true;
+  renderAvailability();
+  try {
+    await saveSharedDesignBrief($('sharedDesignBrief').value);
+  } catch (error) {
+    if (project?.id === id) notice(errorArea, tr(`无法确认总纲已保存：${error.message}。请检查后重试。`, `Could not verify the shared brief was saved: ${error.message}. Check the issue and retry.`));
+  } finally {
+    sharedBriefBusy = false;
+    renderAvailability();
+    if (project?.id === id && document.activeElement === document.body && briefsDocumentView === 'shared' && briefsSharedEditing) {
+      ($('saveSharedDesignBrief').disabled ? $('sharedDesignBrief') : $('saveSharedDesignBrief')).focus({preventScroll: true});
+    }
+  }
+};
+$('draftSharedDesignBrief').onclick = async () => {
+  if ($('draftSharedDesignBrief').disabled || sharedBriefBusy) return;
+  const existing = Boolean(project?.analysis?.design_brief?.trim());
+  if (existing && !confirm(tr('重新生成会替换当前总纲；页面功能文档不会被覆盖，但会标记为需要复核。继续吗？', 'Regenerating replaces the current shared brief. Page briefs will not be overwritten, but will be marked for review. Continue?'))) return;
+  const id = project.id;
+  const preferences = [...document.querySelectorAll('input[name="sharedStyle"]:checked')].map(input => input.value);
+  const notes = $('sharedStyleNotes').value.trim();
+  const addition = [preferences.length ? `- 设计倾向：结合盘点建议重点体现${preferences.join('、')}。` : '', notes ? `- 风格或禁忌：${notes}` : ''].filter(Boolean);
+  sharedBriefBusy = true;
+  $('draftSharedDesignBrief').textContent = tr('正在生成设计总纲…', 'Generating shared design brief…');
+  notice($('sharedDesignBriefStatus'), tr('正在结合源码盘点生成总纲；完成后可编辑和保存。', 'Generating the shared brief from the inventory. You can edit it after generation.'));
   renderSharedDesignBrief();
   renderAvailability();
   try {
     const result = await api(`/projects/${enc(id)}/design-brief`, json('POST', {language}), 'text');
     if (project?.id !== id) return;
+    const content = [result.design_brief, addition.length ? `\n\n## 用户补充的风格与禁忌\n${addition.join('\n')}` : ''].join('');
+    await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: content}));
+    if (project?.id !== id) return;
+    const data = await api(`/projects/${enc(id)}`);
+    if (project?.id !== id) return;
     sharedBriefDrafts.delete(id);
-    openProject(await api(`/projects/${enc(id)}`));
-    (briefsSharedEditing ? $('sharedDesignBrief') : $('briefsSharedPreview')).focus({preventScroll: true});
+    $('sharedStyleNotes').value = '';
+    openProject(data);
+    briefsSharedEditing = false;
+    updateBriefsDocumentView('shared');
+    notice($('sharedDesignBriefStatus'), tr('✓ 设计总纲已生成并保存；页面功能文档未覆盖。', '✓ Shared brief generated and saved; page briefs were not overwritten.'));
+  } catch (error) {
+    if (project?.id === id) notice($('sharedDesignBriefError'), tr(`总纲生成或保存失败：${error.message}。可检查后重试。`, `Could not generate or save the brief: ${error.message}. Check and retry.`));
   } finally {
     sharedBriefBusy = false;
+    $('draftSharedDesignBrief').textContent = tr('生成设计总纲', 'Generate design brief');
     renderSharedDesignBrief();
     renderAvailability();
   }
-}, $('sharedDesignBriefError'));
-async function savePage(page, changes) {
+};async function savePage(page, changes) {
   Object.assign(page, await api(`/pages/${enc(project.id)}/${enc(page.id)}`, json('PATCH', changes)));
 }
 $('analyzeBtn').onclick = async () => {
@@ -1534,6 +1668,7 @@ function renderDesignTargets() {
 }
 function selectDesignTarget(id, preserveOverview = false) {
   if (!preserveOverview) overview = false;
+  if ($('designNotes').dataset.pageId !== id) setDesignPageMode(false);
   $('designTarget').value = id;
   if ($('designNotes').dataset.pageId !== id) {
     $('designNotes').value = project.pages.find(page => page.id === id)?.design_notes || '';
@@ -1730,6 +1865,19 @@ function locateDesignPage(page, preserveOverview = false) {
   updateBriefsDocumentView('page');
   $('briefsMarkdown')?.focus();
 }
+function setDesignPageMode(review) {
+  $('designPagePreviewMode').setAttribute('aria-pressed', String(!review));
+  $('designPageReviewMode').setAttribute('aria-pressed', String(review));
+  $('designCurrentPreview').hidden = review;
+  $('designPageReview').hidden = !review;
+}
+$('designPagePreviewMode').onclick = () => setDesignPageMode(false);
+$('designPageReviewMode').onclick = () => setDesignPageMode(true);
+function renderDesignRevisionAction(selected) {
+  $('openDesignRevision').textContent = selected && $('designSidebarBase').value
+    ? tr('细修设计', 'Refine design') : tr('生成设计稿', 'Generate design');
+}
+$('designSidebarBase').onchange = () => renderDesignRevisionAction(findArtifact(reviewedDesignId));
 function renderDesignSidebar(pages, page, versions, selected) {
   const list = $('designPageList');
   list.replaceChildren();
@@ -1756,11 +1904,24 @@ function renderDesignSidebar(pages, page, versions, selected) {
     choices.append(designChoice(name, state, () => selectReviewVersion(item), `version:${item.id}`, item === selected, thumb));
   }
   const latest = versions.at(-1);
+  const base = $('designSidebarBase');
+  const baseContext = JSON.stringify([project.id, page?.id, selected?.id]);
+  const baseOptions = JSON.stringify([language, versions.map(item => item.id)]);
+  if (base.dataset.options !== baseOptions || base.dataset.context !== baseContext) {
+    const previousBase = base.dataset.context === baseContext ? base.value : selected?.id;
+    base.replaceChildren(new Option(tr('不使用底稿', 'No revision base'), ''), ...[...versions].reverse().map(item => new Option(
+      `${designVersionName(item, versions)}${item === latest ? tr(' · 最新版', ' · Latest') : ''}`, item.id,
+    )));
+    base.value = versions.some(item => item.id === previousBase) ? previousBase : '';
+    base.dataset.options = baseOptions;
+    base.dataset.context = baseContext;
+  }
+  $('designBaseField').hidden = !versions.length;
   const approval = $('designApprovalSummary');
   approval.replaceChildren(node('span', selected ? `${designVersionName(selected, versions)} · ${selected === latest ? tr('本页最新版', 'Latest for this page') : tr('历史版本', 'Earlier version')}` : tr('暂无版本', 'No version yet')));
   approval.dataset.approved = String(Boolean(selected && isCurrentApproval(selected)));
   if (latest && selected !== latest) {
-    const open = node('button', tr('查看最新版', 'Show latest'), 'quiet');
+    const open = node('button', tr('切换到最新版', 'Select latest'), 'quiet');
     open.type = 'button';
     open.dataset.designFocus = 'latest';
     open.onclick = () => { selectReviewVersion(latest); $('designPreviewBtn').focus({preventScroll: true}); };
@@ -1838,7 +1999,9 @@ function renderArtifacts() {
     : page ? tr(`${page.title} · ${versions.length} 个版本`, `${page.title} · ${versions.length} ${versions.length === 1 ? 'version' : 'versions'}`)
       : tr('请先选择已保存功能文档的页面。', 'Choose a page with a saved brief first.');
   if ($('designHint').textContent !== hint) $('designHint').textContent = hint;
-  const selection = designApprovalHelp(selected);
+  const selection = selected && designNeedsReview(selected)
+    ? tr(`${designVersionName(selected, versions)} · 基于旧文档，需复核后再确认。`, `${designVersionName(selected, versions)} · Based on older briefs; review before approving.`)
+    : designApprovalHelp(selected);
   if ($('designSelection').textContent !== selection) $('designSelection').textContent = selection;
   renderDesignSidebar(pages, page, versions, selected);
   renderOrphanDesignArchive();
@@ -1892,6 +2055,28 @@ function renderArtifacts() {
       const footer = node('div', '', 'design-card-footer');
       if (name) footer.append(node('strong', name));
       footer.append(node('span', artifact ? designVersionState(artifact) : tr('无稿件', 'No draft'), artifact && isCurrentApproval(artifact) ? 'current-tag' : artifact && designNeedsReview(artifact) ? 'review-tag' : 'design-draft-tag'));
+      if (artifact) {
+        const open = node('button', tr('审阅', 'Review'), 'quiet design-card-link');
+        open.type = 'button';
+        open.dataset.designFocus = `overview-review:${entry.id}`;
+        open.setAttribute('aria-haspopup', 'dialog');
+        open.setAttribute('aria-label', tr(`审阅 ${title} · ${name}`, `Review ${title} · ${name}`));
+        open.onclick = () => {
+          selectReviewVersion(artifact);
+          previewReviewVersion(artifact);
+        };
+        footer.append(open);
+      }
+      const failureLink = node('button', tr('查看失败详情', 'View failure'), 'quiet design-card-link');
+      failureLink.type = 'button';
+      failureLink.dataset.designFocus = `overview-failure:${entry.id}`;
+      failureLink.dataset.cardFailure = '';
+      failureLink.hidden = true;
+      failureLink.onclick = () => {
+        const target = [...$('designFailureList').children].find(row => row.dataset.failedPage === entry.id);
+        target?.focus();
+      };
+      footer.append(failureLink);
       card.append(status, surface, footer);
       return card;
     }
@@ -1966,25 +2151,23 @@ function updateImplementationControls() {
   const textOk = Boolean(config?.ai_configured || relayReady('text'));
   const writable = Boolean(project?.writable);
   const ready = Boolean(proposal && !stale);
-  const state = implementationBusy ? ['busy', tr('处理中', 'In progress')] : stale ? ['stale', tr('方案已失效 · 需要重新生成', 'Proposal stale · regenerate')]
+  const state = implementationBusy ? ['busy', implementationOperation === 'write' ? tr('复查与写入中', 'Rechecking and writing') : tr('方案生成中', 'Generating proposal')] : stale ? ['stale', tr('方案已失效 · 需要重新生成', 'Proposal stale · regenerate')]
     : ready ? ['ready', tr('方案已就绪 · 可审阅', 'Proposal ready for review')]
       : implementationReceipt ? ['written', tr('已写入项目', 'Written to project')]
         : writable && selected.length && !remaining.length && textOk ? ['idle', tr('待生成', 'Ready to generate')] : ['blocked', tr('未满足生成条件', 'Generation requirements not met')];
   $('implementationState').dataset.state = state[0];
   implementationText('implementationState', state[1]);
-  const job = $('implementationJobTitle').closest('.impl-job');
-  job.dataset.state = state[0];
-  implementationText('implementationJobTitle', ready && !implementationBusy ? tr('方案生成完成', 'Proposal generated') : state[1]);
-  implementationText('implementationJobMark', ({ready: '✓', written: '✓', busy: '…', stale: '!', blocked: '!'})[state[0]] || '○');
+  $('planImplementation').setAttribute('aria-busy', String(implementationBusy && implementationOperation === 'generate'));
+  $('applyImplementation').setAttribute('aria-busy', String(implementationBusy && implementationOperation === 'write'));
   $('implementationStaleReview').classList.toggle('hidden', !stale);
   implementationCondition('implementationApproval', selected.length && !remaining.length ? 'ready' : 'warning', !selected.length
     ? tr('待选择 · 请在页面盘点中勾选目标页面。', 'Pages needed · select target pages in inventory.') : remaining.length
       ? tr(`待确认 · ${remaining.map(page => page.title).join('、')}`, `Approval needed · ${remaining.map(page => page.title).join(', ')}`)
       : tr(`✓ 已确认 ${selected.length}/${selected.length} 个页面的最新版`, `✓ Latest designs approved for ${selected.length}/${selected.length} pages`));
   const link = $('implementationPrerequisiteLink');
-  link.classList.toggle('hidden', !project || Boolean(selected.length && !remaining.length));
-  link.href = selected.length ? '#design' : '#briefs';
-  implementationText('implementationPrerequisiteLink', selected.length ? tr('前往设计审稿', 'Go to design review') : tr('前往页面盘点', 'Go to page inventory'));
+  link.classList.toggle('hidden', Boolean(selected.length && !remaining.length));
+  link.href = !project ? '#project' : selected.length ? '#design' : '#briefs';
+  implementationText('implementationPrerequisiteLink', !project ? tr('连接或打开项目', 'Connect or open a project') : selected.length ? tr('前往设计审稿', 'Go to design review') : tr('前往页面盘点', 'Go to page inventory'));
   implementationCondition('implementationModel', textOk ? 'ready' : 'warning', textOk ? tr('✓ 已配置文本模型。生成需要模型支持图片输入。', '✓ Text model configured. Generation requires image input support.') : tr('未就绪 · 请在模型设置中检查文本模型。', 'Not ready · check the text model in Model settings.'));
   const fresh = proposal?.invalid === 'scope' ? tr('改动范围已变更，请重新生成。', 'The scope changed. Generate a new proposal.')
     : proposal?.invalid === 'designs' || (proposal && remaining.length) ? tr('功能文档或确认稿已变更，请核对后重新生成。', 'Briefs or approved designs changed. Review them and regenerate.')
@@ -1994,7 +2177,7 @@ function updateImplementationControls() {
   $('planImplementation').disabled = implementationBusy || !writable || !selected.length || Boolean(remaining.length) || !textOk;
   implementationText('planImplementation', stale || ready ? tr('重新生成方案', 'Regenerate proposal') : implementationReceipt ? tr('生成下一次改动', 'Generate another change') : tr('生成改动方案', 'Generate proposal'));
   implementationText('implementationStatusNote', stale ? fresh : ready ? tr('请核对差异与检查范围。', 'Review the diff and check coverage.') : '');
-  implementationText('implementationJobHelp', implementationBusy ? tr('后台正在处理。重新打开同一项目可继续查询生成任务。', 'Work is in progress. Reopen this project to check a generation job.')
+  implementationText('implementationJobHelp', implementationBusy ? (implementationOperation === 'write' ? tr('服务器正在复查并写入，完成后请查看写入记录。', 'The server is rechecking and writing files. See the write record when it finishes.') : tr('后台生成中。重新打开同一项目可继续查询。', 'Generation continues in the background. Reopen this project to check its status.'))
     : !project ? tr('请先连接项目。', 'Connect a project first.')
       : !writable ? tr('当前项目为只读，无法生成改动方案；仍可导出可用设计稿。', 'This project is read-only and cannot generate a proposal. Available designs can still be exported.')
         : !selected.length ? tr('请先选择目标页面。', 'Select target pages first.')
@@ -2088,33 +2271,39 @@ function implementationComparison(text) {
   flush();
   return {hunks, added, removed};
 }
-function renderImplementationComparison(comparison) {
-  const table = node('table', '', 'impl-compare-table');
+function renderImplementationComparison(text) {
+  const table = node('table', '', 'impl-unified');
   table.setAttribute('aria-labelledby', 'implementationDiffTitle');
   const labels = table.createTHead().insertRow();
-  for (const label of [tr('原文件', 'Original'), tr('新版本', 'Proposed')]) {
+  for (const label of [tr('原行', 'Old'), tr('新行', 'New'), tr('代码（− 删除，+ 添加）', 'Code (− removed, + added)')]) {
     const heading = node('th', label);
     heading.scope = 'col';
     labels.append(heading);
   }
-  for (const hunk of comparison.hunks) {
-    const body = table.createTBody();
-    const header = body.insertRow().insertCell();
-    header.colSpan = 2;
-    header.className = 'impl-hunk';
-    header.textContent = hunk.heading;
-    for (const pair of hunk.rows) {
-      const row = body.insertRow();
-      for (const entry of pair) {
-        const cell = row.insertCell();
-        if (!entry) { cell.className = 'impl-no-line'; continue; }
-        if (entry.kind) cell.className = `impl-${entry.kind}`;
-        const line = node('div', '', 'impl-compare-line');
-        const number = node('span', `${entry.kind === 'add' ? '+' : entry.kind === 'remove' ? '−' : ''}${entry.number}`, 'impl-line-number');
-        line.append(number, node('code', entry.text));
-        cell.append(line);
+  const body = table.createTBody();
+  let oldLine = 0, newLine = 0, inHunk = false;
+  for (const line of text.split(/\r?\n/)) {
+    const header = line.match(implementationHunk);
+    if (!line) continue;
+    const row = body.insertRow();
+    if (header || !inHunk || line[0] === '\\') {
+      if (header) {
+        inHunk = true;
+        oldLine = Number(header[1]);
+        newLine = Number(header[3]);
       }
+      const meta = row.insertCell();
+      meta.colSpan = 3;
+      meta.className = 'impl-diff-meta';
+      meta.textContent = line;
+      continue;
     }
+    const removed = line[0] === '-';
+    const added = line[0] === '+';
+    if (removed || added) row.className = removed ? 'impl-remove' : 'impl-add';
+    row.insertCell().textContent = added ? '' : oldLine++;
+    row.insertCell().textContent = removed ? '' : newLine++;
+    row.insertCell().append(node('code', line));
   }
   return table;
 }
@@ -2154,7 +2343,7 @@ function renderImplementationReview(proposal) {
       : tr('服务端未提供检查覆盖范围。', 'The server did not report check coverage.'));
   implementationList('implementationCheckedFiles', checked, true);
   implementationList('implementationSkippedFiles', skipped, true);
-  implementationList('implementationCoverageList', coverage.map(page => `${page.title} (${page.component}): ${page.summary} · ${tr('一致性检查', 'Consistency')}: ${page.consistency} · ${page.files}`));
+  implementationList('implementationCoverageList', coverage.map(page => `${page.title} (${page.component}): ${page.summary} · ${tr('模型的一致性说明（需人工核对）', 'Model consistency note (verify manually)')}: ${page.consistency} · ${page.files}`));
   $('implementationCoverage').classList.toggle('hidden', !coverage.length);
   const list = $('implementationFileList');
   const focusIndex = document.activeElement?.dataset.implFile;
@@ -2170,7 +2359,7 @@ function renderImplementationReview(proposal) {
     // Only align hunks when the file boundary and line counts are known.
     if (code.dataset.text !== text || code.dataset.language !== language || code.dataset.framed !== String(Boolean(file))) {
       const comparison = file && implementationComparison(text);
-      panel.replaceChildren(...(comparison ? [renderImplementationComparison(comparison)] : []));
+      panel.replaceChildren(...(comparison ? [renderImplementationComparison(text)] : []));
       panel.classList.toggle('hidden', !comparison);
       $('implementationRawDiff').classList.toggle('hidden', Boolean(comparison));
       $('implementationRawDisclosure').classList.toggle('hidden', !comparison);
@@ -2189,8 +2378,16 @@ function renderImplementationReview(proposal) {
   }
   list.replaceChildren(...files.map((file, index) => {
     const item = node('li', '');
-    const control = node('button', file.name);
+    const control = node('button', '', 'quiet');
     control.type = 'button';
+    const path = node('code', file.name);
+    control.append(path);
+    const normalized = value => String(value).replace(/^\.\//, '');
+    if (skipped.some(path => normalized(path) === normalized(file.name))) {
+      control.append(node('span', tr('未自动检查', 'Not checked'), 'impl-file-status'));
+    } else if (checked.some(path => normalized(path) === normalized(file.name))) {
+      control.append(node('span', tr('语法检查通过', 'Syntax check passed'), 'impl-file-status'));
+    }
     control.dataset.implFile = index;
     control.setAttribute('aria-controls', 'implementationDiff');
     control.onclick = () => showFile(index, true);
@@ -2289,12 +2486,18 @@ for (const [id, mode] of [['canvasOverview', 'overview'], ['canvasCompare', 'com
   };
 }
 $('designTarget').onchange = () => selectDesignTarget($('designTarget').value, true);
-$('editDesignRequirements').onclick = () => setDesignInspector(true);
+$('editDesignRequirements').onclick = $('designPageSettings').onclick = event => setDesignInspector(true, event.currentTarget);
 $('openDesignRevision').onclick = event => {
   if (!project) return;
-  const item = findArtifact(reviewedDesignId);
-  if (item) chooseReference(item.id, event.currentTarget);
-  else setDesignInspector(true, event.currentTarget);
+  const id = $('designSidebarBase').value;
+  if (id) chooseReference(id, event.currentTarget);
+  else {
+    chooseReference(undefined);
+    setDesignInspector(true, event.currentTarget);
+  }
+};
+$('designInspectorImport').onclick = () => {
+  if (!$('importDesign').disabled) $('importDesign').click();
 };
 $('designPreviewBtn').onclick = () => previewReviewVersion(findArtifact(reviewedDesignId));
 async function approveReviewedVersion(item, control, inPreview = false) {
@@ -2493,19 +2696,6 @@ $('regenerateCurrentDesign').onclick = () => run($('regenerateCurrentDesign'), (
   renderAvailability();
   return generateDesign(payload);
 }, $('designFeedback'));
-$('randomDesignBtn').onclick = () => run($('randomDesignBtn'), () => {
-  const styles = [
-    tr('尝试编辑感强的杂志式布局：大胆标题、非对称网格、精致留白。', 'Try an editorial layout: bold headlines, asymmetric grids, generous whitespace.'),
-    tr('尝试温暖柔和的风格：自然色彩、圆润卡片、亲和的层次。', 'Try a warm, approachable style: natural colors, soft cards, friendly hierarchy.'),
-    tr('尝试简洁现代的产品风格：清晰网格、克制配色、突出操作。', 'Try a clean modern product style: precise grid, restrained palette, clear actions.'),
-    tr('尝试鲜明活泼的风格：高对比色彩、有表现力的图形和轻快节奏。', 'Try a vivid expressive style: high-contrast colors, graphic details, energetic rhythm.'),
-  ];
-  const style = styles[Math.floor(Math.random() * styles.length)];
-  $('designNotes').value = [$('designNotes').value.trim(), style].filter(Boolean).join('\n');
-  clearPrompt();
-  renderAvailability();
-  return generateDesign();
-}, $('designFeedback'));
 $('generateBtn').onclick = () => run($('generateBtn'), () => generateDesign(), $('designFeedback'));
 function designProvider(kind) {
   if (relayReady(kind)) {
@@ -2530,6 +2720,8 @@ function markWorkingDesignPage() {
     badge.hidden = !(running || failed);
     badge.dataset.state = failed ? 'failed' : 'running';
     badge.textContent = running ? tr('生成中', 'Generating') : failed ? tr('生成失败', 'Generation failed') : '';
+    const failureLink = card.querySelector('[data-card-failure]');
+    if (failureLink) failureLink.hidden = !failed;
   }
 }
 function renderDesignTask() {
@@ -2570,8 +2762,11 @@ function renderDesignTask() {
   if ($('designTaskScope').textContent !== scope) $('designTaskScope').textContent = scope;
   const list = $('designFailureList');
   const focus = document.activeElement?.dataset.failureControl;
+  const focusedRow = document.activeElement?.dataset.failedPage;
   list.replaceChildren(...failures.map(({page, failure}) => {
     const row = node('li', '');
+    row.dataset.failedPage = page.id;
+    row.tabIndex = -1;
     row.append(node('span', tr(`${page.title}：${failure.reason}`, `${page.title}: ${failure.reason}`)));
     const locate = node('button', tr('定位页面', 'Locate page'), 'quiet');
     locate.type = 'button';
@@ -2597,6 +2792,8 @@ function renderDesignTask() {
   if (focus) {
     const control = [...list.querySelectorAll('button')].find(item => item.dataset.failureControl === focus && !item.disabled);
     (control || $('designTaskTitle')).focus({preventScroll: true});
+  } else if (focusedRow) {
+    ([...list.children].find(row => row.dataset.failedPage === focusedRow) || $('designTaskTitle')).focus({preventScroll: true});
   }
   markWorkingDesignPage();
 }
@@ -2660,16 +2857,37 @@ async function generateDesign(payload = project && designPayload()) {
     if (project?.id === id && document.activeElement === document.body) $('designTaskTitle').focus({preventScroll: true});
   }
 }
-$('importDesign').onchange = () => run($('importDesign'), async () => {
+$('importDesign').onchange = async () => {
   const file = $('importDesign').files[0];
-  if (!file) return;
   $('importDesign').value = '';
+  if (!file || !project || designImportJob) return;
   const payload = designPayload();
-  const query = new URLSearchParams({notes: payload.prompt});
-  if (payload.base_artifact_id) query.set('base_artifact_id', payload.base_artifact_id);
-  const artifact = await api(`/designs/import/${enc(payload.project_id)}/${enc(payload.page_id)}?${query}`, {method: 'POST', body: file});
-  addDesignVersion(payload, artifact);
-}, $('designFeedback'));
+  const page = project.pages.find(item => item.id === payload.page_id && item.selected);
+  if (!page?.document?.trim()) return;
+  const inInspector = $('canvasInspector').open;
+  const feedback = () => inInspector && $('canvasInspector').open && $('designTarget').value === payload.page_id
+    ? $('designInspectorFeedback') : $('designFeedback');
+  feedback().classList.add('hidden');
+  designImportJob = {title: page.title};
+  renderAvailability();
+  try {
+    const query = new URLSearchParams({notes: payload.prompt});
+    if (payload.base_artifact_id) query.set('base_artifact_id', payload.base_artifact_id);
+    const artifact = await api(`/designs/import/${enc(payload.project_id)}/${enc(payload.page_id)}?${query}`, {method: 'POST', body: file});
+    if (project?.id !== payload.project_id) return;
+    addDesignVersion(payload, artifact);
+    notice(feedback(), tr(`图片已导入「${page.title}」：${designVersionName(artifact)}，仍需审阅。`, `Image imported into “${page.title}” as ${designVersionName(artifact)}. Review is still needed.`));
+  } catch (error) {
+    if (project?.id === payload.project_id) notice(feedback(), tr(`未能导入「${page.title}」的图片：${error.message}`, `Could not import the image for “${page.title}”: ${error.message}`));
+  } finally {
+    designImportJob = undefined;
+    renderAvailability();
+    if (project?.id === payload.project_id && (document.activeElement === document.body || document.activeElement === $('canvasInspector'))) {
+      const trigger = inInspector && $('canvasInspector').open ? $('designInspectorImport') : $('importDesign');
+      restoreDesignFocus(trigger, $('designTaskTitle'));
+    }
+  }
+};
 function addDesignVersion(payload, artifact) {
   if (project.id !== payload.project_id) return;
   project.artifacts.push(artifact);
@@ -2742,7 +2960,7 @@ async function runDesignBatch(pages) {
   }
 }
 
-async function withImplementationProgress(message, action) {
+async function withImplementationProgress(message, action, operation = 'generate') {
   const progress = $('implementationProgress');
   const meter = progress.querySelector('progress');
   const id = project.id;
@@ -2762,6 +2980,7 @@ async function withImplementationProgress(message, action) {
       implementationText('implementationProgressText', tr(`${message} 已处理 ${state.completed}/${state.total} 页${page}`, `${message} ${state.completed}/${state.total} pages processed${page}`));
     }
   };
+  implementationOperation = operation;
   implementationBusy = true;
   meter.removeAttribute('value');
   implementationText('implementationProgressText', message);
@@ -2774,6 +2993,7 @@ async function withImplementationProgress(message, action) {
     clearInterval(timer);
     progress.classList.add('hidden');
     implementationBusy = false;
+    implementationOperation = undefined;
     renderHandoff();
     if (project && project.id !== id && project.writable && !implementation) restoreImplementation(project.id);
   }
@@ -2845,6 +3065,7 @@ $('applyImplementation').onclick = () => run($('applyImplementation'), async () 
     receipt = await withImplementationProgress(
       tr('正在复查并写入项目文件…', 'Rechecking and writing project files…'),
       () => api(`/implementation/${enc(projectId)}/apply`, json('POST', {token})),
+      'write',
     );
   } catch (error) {
     if (project?.id !== projectId) return;
