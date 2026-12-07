@@ -1590,7 +1590,7 @@ async def run_implementation_job(project_id: str, request: Request) -> dict[str,
 async def implementation_job_status(project_id: str) -> dict[str, Any]:
     project_record(project_id)
     progress = implementation_progress.get(implementation_plan_file(project_id), {})
-    if progress.get("status") in {"writing", "complete", "write_failed"}:
+    if progress.get("status") in {"writing", "complete", "write_failed", "partial_failure"}:
         return progress
     task = implementation_jobs.get(implementation_plan_file(project_id))
     if task is None:
@@ -1626,6 +1626,7 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
         implementation_progress[plan_path]["stage"] = "writing"
         staged = []
         applied = []
+        rollback_preserve: set[Path] = set()
         file_started: dict[str, float] = {}
         page_by_file: dict[str, list[str]] = {}
         for page in plan.get("coverage", []):
@@ -1661,15 +1662,27 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
             implementation_log("write_rejected", stage="reviewing", http_status=exc.status_code, applied_file_count=len(applied), error_type="HTTPException", rollback="not_needed")
             raise
         except OSError as exc:
-            implementation_progress[plan_path] = {"status": "write_failed", "stage": "write_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
-            implementation_log("write_failed", stage="write", http_status=422, error_type=type(exc).__name__, applied_file_count=len(applied), rollback="attempted")
+            rollback_failed = []
+            rollback_backups = {}
             for path, backup in reversed(applied):
-                backup.replace(path)
-            raise HTTPException(422, "Could not write the proposal. Check project file and directory permissions.") from exc
+                try:
+                    backup.replace(path)
+                except OSError:
+                    name = path.relative_to(root).as_posix()
+                    rollback_failed.append(name)
+                    rollback_backups[name] = str(backup)
+                    rollback_preserve.add(backup)
+            partial = bool(rollback_failed)
+            implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups}
+            implementation_log("write_failed", stage="write", http_status=500 if partial else 422, error_type=type(exc).__name__, applied_file_count=len(applied), rollback="incomplete" if partial else "complete", rollback_failed_files=rollback_failed, recovery_backups=rollback_backups)
+            if partial:
+                raise HTTPException(500, f"Partial write: rollback failed for {', '.join(rollback_failed)}. Check those project files before retrying.") from exc
+            raise HTTPException(422, "Could not write the proposal. Changes were rolled back. Check project file and directory permissions.") from exc
         finally:
             for _, pair in staged:
                 for temporary in pair:
-                    temporary.unlink(missing_ok=True)
+                    if temporary not in rollback_preserve:
+                        temporary.unlink(missing_ok=True)
     implementation_jobs.pop(plan_path, None)
     files = list(plan["files"])
     receipt = {"files": files, "pages": plan.get("coverage", []), "at": datetime.now(timezone.utc).isoformat()}
