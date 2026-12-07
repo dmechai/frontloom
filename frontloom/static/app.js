@@ -88,6 +88,7 @@ function relayHeaders(kind) {
 $('canvasZoomIn').onclick = designCanvas.zoomIn;
 $('canvasZoomOut').onclick = designCanvas.zoomOut;
 $('canvasFit').onclick = designCanvas.fit;
+$('canvasFitCurrent').onclick = () => designCanvas.fitCurrent($('artifactGrid').querySelector('.selected-artifact')?.dataset.canvasId || `page:${$('designTarget').value}`);
 $('canvasPan').onclick = () => $('canvasViewport').focus({preventScroll: true});
 function notice(area, text) {
   area.textContent = text;
@@ -553,6 +554,15 @@ function renderAvailability() {
   renderPageSelectionActions();
   const hasSharedBrief = Boolean(project?.analysis?.design_brief?.trim());
   const canGenerate = imageOk && hasSharedBrief;
+  const pageNotes = $('designNotes').value.trim();
+  const sharedStyleText = project?.analysis?.design_system?.mood || project?.analysis?.design_brief || '';
+  const styleTokens = sharedStyleText.toLowerCase().match(/#[0-9a-f]{3,8}|\b(?:minimal|playful|formal|warm|冷淡|简约|活泼|正式|温暖|克制|渐变|圆角)\b/g) || [];
+  const conflictTokens = pageNotes.toLowerCase().match(/#[0-9a-f]{3,8}|\b(?:minimal|playful|formal|warm|冷淡|简约|活泼|正式|温暖|克制|渐变|圆角)\b/g) || [];
+  const conflicts = conflictTokens.filter(token => styleTokens.includes(token));
+  $('designStyleSummary').textContent = hasSharedBrief ? tr(`全局总纲生效；本页补充仅影响「${selectedPage?.title || ''}」，旧稿不会自动重绘。`, `The shared brief applies globally; these notes affect only “${selectedPage?.title || ''}”. Existing drafts are not redrawn.`) : tr('先保存全局总纲；本页说明仅作为当前页面补充。', 'Save the shared brief first; these notes are limited to this page.');
+  $('designStyleConflict').classList.toggle('hidden', !conflicts.length);
+  $('designStyleConflict').textContent = conflicts.length ? tr(`可能与总纲中的风格关键词冲突：${[...new Set(conflicts)].join('、')}。请明确本页是否作为例外继续。`, `Possible style conflict with shared brief: ${[...new Set(conflicts)].join(', ')}. Explicitly treat this page as an exception before continuing.`) : '';
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || (designMode === 'refine' && !referenceId) || !Boolean(selectedPage?.selected && selectedPage.document?.trim()) || Boolean(conflicts.length);
   $('sharedBriefDesignHint').textContent = hasSharedBrief
     ? tr('使用已保存的共享总纲和逐页功能文档。缺少功能文档时，先调用文本模型起草。', 'Uses the saved shared brief and each page’s brief. A text model drafts missing page briefs first.')
     : tr('请先在「页面与功能文档」生成或保存共享设计总纲，再开始生图。', 'Draft or save the shared design brief in Pages and briefs before generating images.');
@@ -1551,7 +1561,7 @@ $('draftSharedDesignBrief').onclick = async () => {
   renderSharedDesignBrief();
   renderAvailability();
   try {
-    const result = await api(`/projects/${enc(id)}/design-brief`, json('POST', {language}), 'text');
+    const result = await api(`/projects/${enc(id)}/design-brief`, json('POST', {language, style_preferences: preferences, style_notes: notes}), 'text');
     if (project?.id !== id) return;
     const content = [result.design_brief, addition.length ? `\n\n## 用户补充的风格与禁忌\n${addition.join('\n')}` : ''].join('');
     await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: content}));
@@ -2043,7 +2053,7 @@ function renderArtifacts() {
     $(id).setAttribute('aria-pressed', String(Boolean(active && (page || overview))));
     $(id).disabled = id === 'canvasOverview' ? pages.length < 2 : !page;
   }
-  for (const id of ['canvasPan', 'canvasZoomOut', 'canvasZoomIn', 'canvasFit']) $(id).disabled = !onCanvas.length;
+  for (const id of ['canvasPan', 'canvasZoomOut', 'canvasZoomIn', 'canvasFit', 'canvasFitCurrent']) $(id).disabled = !onCanvas.length;
   $('canvasEmpty').classList.toggle('hidden', Boolean(onCanvas.length));
   if (pages.length) $('canvasEmpty').textContent = page
     ? designApprovalHelp(undefined)
@@ -2965,11 +2975,6 @@ async function runDesignBatch(pages) {
   if (!confirm([tr(`为以下页面补稿：${names}？`, `Generate designs for: ${names}?`), textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
   const notesByPage = new Map(pages.map(page => [page.id, page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '')]));
-  const batchMenu = $('designQuickActions').querySelector('details');
-  if (batchMenu.open) {
-    batchMenu.open = false;
-    batchMenu.querySelector('summary').focus({preventScroll: true});
-  }
   if (pages.length > 1) overview = true;
   renderArtifacts();
   let completed = 0;

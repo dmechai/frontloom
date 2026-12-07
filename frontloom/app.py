@@ -118,7 +118,9 @@ async def scope_browser_workspace(request: Request, call_next):
     try:
         response = await call_next(request)
         if workspace != cookie:
-            response.set_cookie("frontloom_workspace", workspace, httponly=True, secure=True, samesite="strict")
+            forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+            secure = forwarded_proto == "https" or request.url.scheme == "https"
+            response.set_cookie("frontloom_workspace", workspace, httponly=True, secure=secure, samesite="lax", max_age=31536000, path="/")
         if is_api:
             response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -191,6 +193,8 @@ class AnalyzeInput(BaseModel):
 
 class BriefInput(BaseModel):
     language: Literal["zh", "en"] = "zh"
+    style_preferences: list[str] = Field(default_factory=list, max_length=12)
+    style_notes: str = Field(default="", max_length=4000)
 
 
 class DesignBriefUpdate(BaseModel):
@@ -933,9 +937,11 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
         "pages": [{key: page.get(key) for key in ("title", "path", "purpose", "features", "interactions", "states", "flows", "evidence", "selected", "recommended")} for page in project["pages"]],
     }
     language = "Simplified Chinese" if payload.language == "zh" else "English"
+    preferences = [item[:80] for item in payload.style_preferences[:12] if isinstance(item, str)]
+    style_direction = {"preferences": preferences, "notes": payload.style_notes.strip()[:4000]}
     content = await chat([
-        {"role": "system", "content": f"Create a concise, evidence-grounded shared frontend design contract in Markdown for the whole project (or explicitly focused scope). Organize it under these headings: Shared invariants; Evidence-based design tokens; Shared component contracts; Responsive and accessibility rules; Page-specific composition; Consistency checklist and anti-patterns. {DESIGN_CONTRACT_GUIDE} Synthesize product, users, information architecture, navigation and journeys. Use repository evidence for existing rules and mark any recommendation or assumption; do not invent existing token values, features, or prescribe implementation code. Distinguish immutable shared control rules from page-specific layout/content. Write in {language}."},
-        {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+        {"role": "system", "content": f"Create a concise, evidence-grounded shared frontend design contract in Markdown for the whole project (or explicitly focused scope). Organize it under these headings: Shared invariants; Evidence-based design tokens; Shared component contracts; Responsive and accessibility rules; Page-specific composition; Consistency checklist and anti-patterns. {DESIGN_CONTRACT_GUIDE} Synthesize product, users, information architecture, navigation and journeys. Use repository evidence for existing rules and mark any recommendation or assumption; do not invent existing token values, features, or prescribe implementation code. Distinguish immutable shared control rules from page-specific layout/content. Write in {language}. Incorporate the user-provided style direction in this request: {json.dumps(style_direction, ensure_ascii=False)}"},
+        {"role": "user", "content": json.dumps(context | {"user_style_direction": style_direction}, ensure_ascii=False)},
     ], request)
     current = project_record(project_id)
     if current.get("analysis") != analysis or current.get("pages") != project.get("pages"):

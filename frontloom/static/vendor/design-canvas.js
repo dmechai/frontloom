@@ -46,6 +46,21 @@
       draw();
     }
 
+    function fitCurrent(cardId) {
+      if (!layout || !stage.children.length || !viewport.clientWidth) return;
+      const card = [...stage.children].find(item => item.dataset.canvasId === cardId);
+      if (!card) return fit();
+      const left = card.offsetLeft;
+      const top = card.offsetTop;
+      const width = card.offsetWidth;
+      const height = card.offsetHeight;
+      layout.zoom = clamp(Math.min((viewport.clientWidth - 32) / width, (viewport.clientHeight - 32) / height, 1.25), minZoom, maxZoom);
+      layout.x = (viewport.clientWidth - width * layout.zoom) / 2 - left * layout.zoom;
+      layout.y = (viewport.clientHeight - height * layout.zoom) / 2 - top * layout.zoom;
+      layout.fitted = true;
+      draw();
+    }
+
     function stop() {
       gesture = undefined;
       viewport.classList.remove('canvas-dragging');
@@ -188,6 +203,7 @@
         draw();
       },
       fit,
+      fitCurrent,
       zoomIn: () => layout && zoomAround(layout.zoom * zoomStep),
       zoomOut: () => layout && zoomAround(layout.zoom / zoomStep),
     };

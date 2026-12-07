@@ -286,6 +286,8 @@
     <div class="inventory-column">
     <section class="briefs-card" aria-labelledby="briefsListTitle">
       <div class="briefs-heading"><span class="briefs-section-icon" aria-hidden="true">▥</span><h3 id="briefsListTitle" data-en="Inventory and design scope">盘点结果与设计范围</h3><span id="inventoryResultState" class="briefs-tally" hidden></span></div>
+      <div class="briefs-list-actions page-brief-batch"><button class="primary briefs-primary" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">生成缺失文档</button><span id="pageBriefCoverage" class="briefs-meta" role="status" aria-live="polite">等待页面清单</span></div>
+      <p id="inventoryBatchHelp" class="briefs-meta"></p>
       <div class="briefs-switcher" role="group" aria-labelledby="briefsListTitle">
         <button id="briefsAllPages" type="button" aria-pressed="true" aria-controls="pageList"></button>
         <button id="briefsSelectedPages" type="button" aria-pressed="false" aria-controls="pageList"></button>
@@ -342,8 +344,6 @@
       <section id="briefsPagePanel" class="briefs-document-panel hidden" aria-labelledby="briefsEditorTitle">
       <h4 id="briefsEditorTitle" class="briefs-sr" data-en="Functional brief editor">功能文档编辑</h4>
       <p class="briefs-meta" data-en="Describe this page’s purpose, content hierarchy, interactions and states. Shared visual rules belong in the shared brief. Batch drafting fills missing selected briefs without replacing saved ones.">逐页文档只描述用途、内容层级、交互和状态。通用视觉规则写在共享总纲中。批量起草仅补齐入选页面的缺失文档，不覆盖已保存内容。</p>
-      <div class="briefs-list-actions page-brief-batch"><button class="quiet" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp" data-en="Draft missing page briefs">逐页起草所有缺失文档</button><span id="pageBriefCoverage" class="briefs-meta" role="status" aria-live="polite">等待页面清单</span></div>
-      <p id="inventoryBatchHelp" class="briefs-meta"></p>
       <div id="briefsEditor"></div>
       </section>
     </section>
@@ -375,18 +375,20 @@
       <span id="designToolbarLabel" class="briefs-sr" data-en="Design canvas tools">设计画布工具</span>
       <div id="designQuickActions" class="design-actions design-quick hidden">
       <label class="quiet design-import"><input id="importDesign" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="designImportScope"><svg class="design-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17H6a4 4 0 0 1-.7-7.9 6.5 6.5 0 0 1 12.4.4A3.8 3.8 0 0 1 18 17h-1m-5 3V10m-3 3 3-3 3 3"/></svg><span data-en="Import image">导入图片</span></label>
-      <details class="design-batch"><summary><svg class="design-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 12-12 3 3L7 23l-3-3Zm8-8 3 3M5 3v6M2 6h6M19 2v4m-2-2h4"/></svg><span><span data-en="Batch fill">批量补稿</span><small id="designQueueCount"></small></span><span class="design-batch-chevron" aria-hidden="true">⌄</span></summary>
+      <div class="design-batch">
+        <div class="design-batch-heading"><svg class="design-tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 12-12 3 3L7 23l-3-3Zm8-8 3 3M5 3v6M2 6h6M19 2v4m-2-2h4"/></svg><strong>批量生图</strong><small id="designQueueCount"></small></div>
         <div class="design-batch-menu design-surface">
           <fieldset class="design-queue-picker"><legend data-en="Pages to queue">加入队列的页面</legend><div id="designQueueTargets"></div></fieldset>
           <p id="sharedBriefDesignHint" class="design-help" role="status"></p>
           <p id="designBatchHelp" class="design-help"></p>
-          <button class="primary" id="batchDesign" type="button" disabled aria-describedby="sharedBriefDesignHint designBatchHelp">为队列生图</button>
+          <button class="primary" id="batchDesign" type="button" disabled aria-describedby="sharedBriefDesignHint designBatchHelp">为待生成页面批量生图</button>
         </div>
-      </details>
+      </div>
       </div>
             <div class="canvas-controls">
               <button id="canvasPan" class="quiet" type="button" aria-controls="canvasViewport"><span aria-hidden="true">✥</span> <span data-en="Pan">平移</span></button>
-              <button id="canvasFit" class="quiet" type="button"><span aria-hidden="true">⛶</span> <span data-en="Fit view">适配视图</span></button>
+              <button id="canvasFit" class="quiet" type="button"><span aria-hidden="true">⛶</span> <span data-en="Fit all">适合全部</span></button>
+              <button id="canvasFitCurrent" class="quiet" type="button"><span aria-hidden="true">⌖</span> <span data-en="Fit selected">适合当前选中稿</span></button>
               <button class="quiet" id="editDesignRequirements" type="button" aria-haspopup="dialog" aria-controls="canvasInspector"><span aria-hidden="true">▱</span> <span data-en="Page settings">页面设置</span></button>
             </div>
             <div class="canvas-controls design-zoom-controls" role="group" aria-labelledby="designZoomLabel">
@@ -474,8 +476,10 @@
           <fieldset class="design-mode"><legend>生成方式</legend><label><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span data-en="Create from scratch">从零生成</span></label><label><input type="radio" name="designMode" id="designModeRefine" value="refine"><span data-en="Refine a reference">参考图细修</span></label></fieldset>
           <p id="designModeHelp" class="design-help" role="status"></p>
           <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
-          <label for="designNotes" id="designNotesLabel" data-en="Visual direction or revision notes for this page">本页视觉方向或改稿要求</label>
-          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Example: enlarge the title and tighten the card spacing" placeholder="例如：放大标题，缩小卡片间距"></textarea>
+          <label for="designNotes" id="designNotesLabel" data-en="Page-specific style additions or exceptions (optional)">本页风格补充/例外（可选）</label>
+          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this page’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea>
+          <p id="designStyleSummary" class="design-help" role="status"></p>
+          <p id="designStyleConflict" class="design-help design-style-conflict hidden" role="alert"></p>
           <p id="designProviderNotice" class="design-help"></p>
           <p id="designGenerateHelp" class="design-help"></p>
           <p id="designInspectorImportHelp" class="design-help"></p>

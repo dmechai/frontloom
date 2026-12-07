@@ -27,9 +27,10 @@ services:
       ALLOW_BROWSER_CHANNEL: "true"
     ports:
       - "127.0.0.1:8794:8080"
-    tmpfs:
-      - /app/data:size=256m
     volumes:
+      # Public workspace data must survive container recreation; this includes
+      # projects.json and generated design images for every browser workspace.
+      - ${FRONTLOOM_PUBLIC_DATA_DIR:-./data/public}:/app/data
       - /:/host:ro
       - ${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}
       - /root/code/web3alpha:/host/root/code/web3alpha
