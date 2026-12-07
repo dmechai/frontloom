@@ -555,6 +555,8 @@ function renderAvailability() {
   const hasSharedBrief = Boolean(project?.analysis?.design_brief?.trim());
   const canGenerate = imageOk && hasSharedBrief;
   const pageNotes = $('designNotes').value.trim();
+  const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
+  const missingNotes = designMode === 'refine' && !referenceId && !$('designNotes').value.trim();
   const sharedStyleText = project?.analysis?.design_system?.mood || project?.analysis?.design_brief || '';
   const styleTokens = sharedStyleText.toLowerCase().match(/#[0-9a-f]{3,8}|\b(?:minimal|playful|formal|warm|冷淡|简约|活泼|正式|温暖|克制|渐变|圆角)\b/g) || [];
   const conflictTokens = pageNotes.toLowerCase().match(/#[0-9a-f]{3,8}|\b(?:minimal|playful|formal|warm|冷淡|简约|活泼|正式|温暖|克制|渐变|圆角)\b/g) || [];
@@ -581,8 +583,6 @@ function renderAvailability() {
   if ($('inventoryBlocker').textContent !== blocker) $('inventoryBlocker').textContent = blocker;
   renderInventoryOverview();
   renderBriefsNext();
-  const missingNotes = designMode === 'refine' && !referenceId && !$('designNotes').value.trim();
-  const selectedPage = project?.pages.find(page => page.id === $('designTarget').value);
   const retry = designFailure?.projectId === project?.id && designFailure?.pageId === selectedPage?.id && designFailure?.baseId === referenceId;
   $('generateBtn').textContent = generating ? tr('正在生成…', 'Generating…') : retry ? tr('重试生图', 'Retry generation') : designMode === 'refine' ? tr('按参考图细修', 'Refine reference') : tr('生成设计稿', 'Generate design');
   $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
