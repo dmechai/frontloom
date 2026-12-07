@@ -587,7 +587,7 @@ $('analysisScope').onchange = () => {
 $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 updateAnalysisScope();
 function updateBriefsNavigation() {
-  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'reviewNav', 'implementationNav'];
+  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'implementationNav'];
   for (const id of navs) $(id).removeAttribute('aria-current');
   const hash = location.hash;
   const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && ['', '#workspace'].includes(hash)) ? 'setup'
@@ -616,7 +616,7 @@ function updateBriefsNavigation() {
   } else delete document.body.dataset.visibleDesignStage;
   renderDesignHandoff(stage);
   if (project && previousStage !== document.body.dataset.visibleDesignStage) renderAvailability();
-  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'reviewNav', write: 'implementationNav'}[stage];
+  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'designNav', write: 'implementationNav'}[stage];
   if (navId) $(navId).setAttribute('aria-current', 'location');
   const pages = project?.pages || [];
   const selected = pages.filter(page => page.selected);
@@ -626,8 +626,7 @@ function updateBriefsNavigation() {
   const states = {
     inventoryStageStatus: !project ? tr('未开始', 'Not started') : project.analysis ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
     specStageStatus: !project || !selected.length ? tr('未开始', 'Not started') : project.analysis?.design_brief?.trim() && readyBriefs === selected.length ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
-    designStageStatus: designs === selected.length && selected.length ? tr('完成', 'Complete') : designs || project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
-    reviewStageStatus: approved === selected.length && selected.length ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : tr('未开始', 'Not started'),
+    designStageStatus: (approved === selected.length && selected.length) ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
     writeStageStatus: implementationStageLabel(),
   };
   for (const [id, text] of Object.entries(states)) if ($(id).textContent !== text) $(id).textContent = text;
