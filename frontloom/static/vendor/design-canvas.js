@@ -7,7 +7,7 @@
   const zoomStep = 1.2;
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-  window.mountDesignCanvas = function (viewport, stage, zoomLabel) {
+  window.mountDesignCanvas = function (viewport, stage, zoomLabel, {grid = false} = {}) {
     const layouts = new Map();
     let layout;
     let gesture;
@@ -21,6 +21,7 @@
 
     function zoomAround(nextZoom, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
       if (!layout) return;
+      layout.fitted = false;
       const boundedZoom = clamp(nextZoom, minZoom, maxZoom);
       const ratio = boundedZoom / layout.zoom;
       layout.x = x - (x - layout.x) * ratio;
@@ -41,6 +42,7 @@
       layout.zoom = clamp(Math.min((viewport.clientWidth - 32) / width, (viewport.clientHeight - 32) / height, 1), minZoom, maxZoom);
       layout.x = (viewport.clientWidth - width * layout.zoom) / 2 - left * layout.zoom;
       layout.y = (viewport.clientHeight - height * layout.zoom) / 2 - top * layout.zoom;
+      layout.fitted = true;
       draw();
     }
 
@@ -56,6 +58,7 @@
       const card = handle?.closest('[data-canvas-id]');
       const origin = card ? layout.positions.get(card.dataset.canvasId) : layout;
       gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, origin: { x: origin.x, y: origin.y }, card };
+      (handle || viewport).focus({preventScroll: true});
       viewport.setPointerCapture(event.pointerId);
       viewport.classList.add('canvas-dragging');
       event.preventDefault();
@@ -63,6 +66,7 @@
     viewport.addEventListener('pointermove', event => {
       if (gesture?.id !== event.pointerId) return;
       const { card, origin } = gesture;
+      layout.fitted = false;
       const scale = card ? layout.zoom : 1;
       const x = origin.x + (event.clientX - gesture.x) / scale;
       const y = origin.y + (event.clientY - gesture.y) / scale;
@@ -77,16 +81,45 @@
     });
     viewport.addEventListener('lostpointercapture', stop);
     viewport.addEventListener('wheel', event => {
-      if (!layout || !stage.children.length || gesture) return;
+      if (!layout || !stage.children.length || gesture || event.ctrlKey || event.metaKey || (grid && !viewport.contains(document.activeElement))) return;
       event.preventDefault();
       const rect = viewport.getBoundingClientRect();
       zoomAround(layout.zoom * (event.deltaY < 0 ? zoomStep : 1 / zoomStep), event.clientX - rect.left, event.clientY - rect.top);
     }, { passive: false });
     viewport.addEventListener('keydown', event => {
-      if (event.target !== viewport || !layout) return;
+      if (!layout || gesture) return;
+      const handle = event.target.closest('[data-card-handle]');
+      const card = handle?.closest('[data-canvas-id]');
+      if (card && stage.contains(card)) {
+        const offset = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[event.key];
+        const origin = layout.positions.get(card.dataset.canvasId);
+        if (!offset || !origin) return;
+        event.preventDefault();
+        layout.fitted = false;
+        const x = origin.x + offset[0] / layout.zoom;
+        const y = origin.y + offset[1] / layout.zoom;
+        layout.positions.set(card.dataset.canvasId, { x, y });
+        card.style.left = `${x}px`;
+        card.style.top = `${y}px`;
+        // Keep the focused handle reachable when moving it past a viewport edge.
+        const bounds = viewport.getBoundingClientRect();
+        const title = handle.getBoundingClientRect();
+        if (title.right < bounds.left + 32 || title.left > bounds.right - 32) layout.x -= offset[0];
+        if (title.bottom < bounds.top + 16 || title.top > bounds.bottom - 16) layout.y -= offset[1];
+        draw();
+        return;
+      }
+      if (event.target !== viewport || event.ctrlKey || event.metaKey || event.altKey || !stage.children.length) return;
+      if (['+', '=', '-', '−', '0'].includes(event.key)) {
+        event.preventDefault();
+        if (event.key === '0') fit();
+        else zoomAround(layout.zoom * (['+', '='].includes(event.key) ? zoomStep : 1 / zoomStep));
+        return;
+      }
       const steps = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
       if (steps[event.key]) {
         event.preventDefault();
+        layout.fitted = false;
         layout.x += steps[event.key][0];
         layout.y += steps[event.key][1];
         draw();
@@ -95,35 +128,63 @@
     viewport.addEventListener('focusin', event => {
       const card = event.target.closest('[data-canvas-id]');
       if (!card || !layout) return;
-      const cardRect = card.getBoundingClientRect();
+      const target = event.target.getBoundingClientRect();
       const bounds = viewport.getBoundingClientRect();
-      if (cardRect.right < bounds.left || cardRect.left > bounds.right || cardRect.bottom < bounds.top || cardRect.top > bounds.bottom) {
-        layout.x += (bounds.left + bounds.right - cardRect.left - cardRect.right) / 2;
-        layout.y += (bounds.top + bounds.bottom - cardRect.top - cardRect.bottom) / 2;
+      const reveal = (start, end, lower, upper) => {
+        const padding = 6;
+        if (start >= lower + padding && end <= upper - padding) return 0;
+        if (end - start > upper - lower - 2 * padding) return lower + padding - start;
+        return start < lower + padding ? lower + padding - start : upper - padding - end;
+      };
+      const dx = reveal(target.left, target.right, bounds.left, bounds.right);
+      const dy = reveal(target.top, target.bottom, bounds.top, bounds.bottom);
+      if (dx || dy) {
+        layout.x += dx;
+        layout.y += dy;
+        layout.fitted = false;
         draw();
       }
     });
 
+    if (grid && typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => { if (layout?.fitted) fit(); });
+      observer.observe(viewport);
+    }
     return {
-      render(key, cards) {
+      render(key, cards, {overview = false} = {}) {
         stop();
-        if (!layouts.has(key)) layouts.set(key, { x: 16, y: 16, zoom: 1, positions: new Map() });
+        if (!layouts.has(key)) layouts.set(key, { x: 16, y: 16, zoom: 1, positions: new Map(), columns: viewport.clientWidth >= 720 ? 3 : viewport.clientWidth >= 480 ? 2 : 1 });
         layout = layouts.get(key);
-        const added = [];
-        for (const card of [...cards].reverse()) {
+        const first = !layout.positions.size;
+        let added = false;
+        for (const card of grid ? cards : [...cards].reverse()) {
           const id = card.dataset.canvasId;
           if (!layout.positions.has(id)) {
             const existing = [...layout.positions.values()];
-            const x = existing.length ? Math.max(...existing.map(position => position.x)) + 344 : 0;
-            layout.positions.set(id, { x, y: 0 });
-            added.push(card);
+            if (grid && overview) {
+              let slot = 0;
+              let x, y;
+              do {
+                x = (slot % layout.columns) * 344;
+                y = Math.floor(slot / layout.columns) * 284;
+                slot++;
+              } while (existing.some(position => Math.abs(x - position.x) < 320 && Math.abs(y - position.y) < 260));
+              layout.positions.set(id, {x, y});
+            } else {
+              const x = existing.length ? Math.max(...existing.map(position => position.x)) + 344 : 0;
+              layout.positions.set(id, { x, y: 0 });
+            }
+            added = true;
           }
           const { x, y } = layout.positions.get(id);
           card.style.left = `${x}px`;
           card.style.top = `${y}px`;
         }
         stage.replaceChildren(...cards);
-        if (added.length) fit();
+        if (added && (!grid || first || layout.fitted)) {
+          if (grid && overview && viewport.clientWidth < 480) layout.zoom = clamp((viewport.clientWidth - 32) / 320, minZoom, 1);
+          else fit();
+        }
         draw();
       },
       fit,

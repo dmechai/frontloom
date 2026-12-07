@@ -40,6 +40,7 @@ class WorkspaceTests(unittest.TestCase):
                 result = client.post("/api/projects", json={"path": str(project)})
                 self.assertEqual(result.status_code, 200)
                 self.assertEqual(result.json()["source"], {"indexed_files": 1})
+                self.assertFalse(client.get("/api/projects").json()[0]["writable"])
                 self.assertEqual(client.get("/api/directories", params={"path": str(outside)}).status_code, 400)
                 self.assertEqual(client.post("/api/projects", json={"path": str(outside)}).status_code, 400)
                 (project / "index.html").unlink()
@@ -47,7 +48,32 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 module.settings.allowed_project_roots, module.settings.data_dir = old_roots, old_data
 
+    def test_orphan_design_can_be_explicitly_relinked_without_approving_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Current</main>")
+            data_dir = root / "data"
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", data_dir), TestClient(module.app) as client:
+                project_id = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                projects = module.load_projects()
+                projects[project_id]["pages"] = [{"id": "current", "title": "Current", "path": "/", "selected": True, "document": "# Current brief"}]
+                projects[project_id]["artifacts"] = [{"id": "legacy", "page_id": "removed-page", "filename": "legacy.png", "approved": True, "brief_revision": "old-revision", "reviewed_revision": "old-reviewed"}]
+                module.save_projects(projects)
+                image = data_dir / "projects" / project_id / "legacy.png"
+                image.parent.mkdir(parents=True)
+                image.write_bytes(b"image")
+                response = client.post(f"/api/artifacts/{project_id}/legacy/link", json={"page_id": "current"})
+                self.assertEqual(response.status_code, 200, response.text)
+                linked = response.json()
+                self.assertEqual(linked["page_id"], "current")
+                self.assertFalse(linked["approved"])
+                self.assertTrue(linked["previously_approved"])
+                self.assertEqual(linked["brief_revision"], "old-revision")
+                self.assertEqual(linked["reviewed_revision"], "old-reviewed")
+                self.assertEqual(client.post(f"/api/artifacts/{project_id}/legacy/link", json={"page_id": "current"}).status_code, 409)
+
     def test_project_load_clears_retired_sample_page_and_stale_analysis(self):
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "index.html").write_text("<main>Current project</main>")
@@ -132,6 +158,7 @@ class WorkspaceTests(unittest.TestCase):
                 result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertIs(result, ok)
                 self.assertEqual(relay.await_count, 3)
+                self.assertTrue(all(call.args[2] == 600 for call in relay.await_args_list))
             with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[module.httpx.ConnectError("refused"), ok]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
                 result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertIs(result, ok)
@@ -244,11 +271,13 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertTrue(saved["pages"][0]["selected"])
                 self.assertEqual(saved["analysis"]["scope"], "single")
                 self.assertEqual(saved["analysis"]["target_page"], "account settings")
+                saved["analysis"]["design_brief"] = "Shared design rules: consistent green palette, navigation, and responsive layout."
                 saved["pages"][0]["document"] = "Account profile details."
                 saved["pages"].append({"id": "other", "title": "Home", "path": "/home", "document": "Overview."})
                 saved["artifacts"] = [{"id": "approved-home", "page_id": "other", "approved": True, "prompt": "Use blue accents and compact cards."}]
                 prompt = module.design_prompt(saved, saved["pages"][0]["id"], "")
                 self.assertIn("A customer portal.", prompt)
+                self.assertIn("Shared design rules", prompt)
                 self.assertIn("green", prompt)
                 self.assertIn("Home", prompt)
                 self.assertIn("Use blue accents", prompt)
@@ -272,13 +301,30 @@ class WorkspaceTests(unittest.TestCase):
             ):
                 client = TestClient(module.app)
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
-                page = client.post("/api/pages", json={"project_id": project, "title": "首页"}).json()["id"]
+                module.store(project, {"analysis": {"scope": "full", "product_brief": "A product", "design_system": {"palette": "green"}, "summary": "Shop workflow", "journeys": [{"title": "Find and buy", "steps": []}], "pages": [{"title": "Home", "path": "/", "features": ["Search"]}]}})
+                page = client.post("/api/pages", json={"project_id": project, "title": "首页", "path": "/"}).json()["id"]
+                module.store(project, {"pages": [{"id": page, "title": "首页", "path": "/", "document": "展示产品入口。", "selected": True, "features": ["搜索"]}]})
                 design = {"project_id": project, "page_id": page, "prompt": "Readable contrast"}
                 self.assertEqual(client.post("/api/designs/prompt", json=design).status_code, 422)
+                self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 422)
+                before = client.get(f"/api/projects/{project}").json()["pages"][0]["brief_revision"]
+                drafted = client.post(f"/api/projects/{project}/design-brief", json={"language": "zh"})
+                self.assertEqual(drafted.status_code, 200, drafted.text)
+                self.assertIn("pages", mock_chat.await_args.args[0][1]["content"])
+                self.assertIn("Find and buy", mock_chat.await_args.args[0][1]["content"])
+                self.assertIn("Evidence-based design tokens", mock_chat.await_args.args[0][0]["content"])
+                self.assertIn("Shared component contracts", mock_chat.await_args.args[0][0]["content"])
+                self.assertIn("source_evidence_excerpts", mock_chat.await_args.args[0][1]["content"])
+                self.assertIn("<main>Demo</main>", mock_chat.await_args.args[0][1]["content"])
+                after = client.get(f"/api/projects/{project}").json()["pages"][0]["brief_revision"]
+                self.assertNotEqual(before, after)
                 brief = client.post(f"/api/pages/{project}/{page}/document", json={"language": "zh"})
                 self.assertEqual(brief.status_code, 200)
                 self.assertIn("Simplified Chinese", mock_chat.await_args.args[0][0]["content"])
+                page_brief_context = json.loads(mock_chat.await_args.args[0][1]["content"])
+                self.assertEqual(page_brief_context["shared_design_brief"], drafted.json()["design_brief"])
                 prompt = client.post("/api/designs/prompt", json=design).json()["prompt"]
+                self.assertIn(drafted.json()["design_brief"], prompt)
                 self.assertIn(brief.json()["document"], prompt)
                 self.assertIn(design["prompt"], prompt)
                 self.assertEqual(client.post(f"/api/designs/import/{project}/{page}", content=b"invalid").status_code, 422)
@@ -303,7 +349,8 @@ class WorkspaceTests(unittest.TestCase):
                 with zipfile.ZipFile(io.BytesIO(client.get(approved_zip).content)) as bundle:
                     self.assertEqual(bundle.namelist(), ["project.json"])
                 self.assertEqual(client.post("/api/designs/prompt", json=revised_request | {"prompt": ""}).status_code, 422)
-                self.assertIn("Maintain one cohesive visual system", prompt)
+                self.assertIn("Follow the shared visual contract exactly", prompt)
+                self.assertIn("source of truth for all shared controls and tokens", prompt)
                 self.assertNotIn("visual direction board", prompt)
                 self.assertEqual(client.post("/api/design-directions/" + project).status_code, 404)
                 self.assertEqual(client.post(f"/api/designs/prompt", json=revised_request | {"page_id": "direction"}).status_code, 404)
@@ -338,6 +385,77 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertIn(f"designs/{original['filename']}", bundle.namelist())
                     self.assertIn(f"designs/{revision['filename']}", bundle.namelist())
 
+    def test_page_implementation_context_has_no_artificial_source_byte_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "frontloom/static/vendor").mkdir(parents=True)
+            files = {
+                "frontloom/static/app.js": "A" * 1_200_000,
+                "frontloom/static/index.html": "H" * 80_000,
+                "frontloom/static/style.css": "C" * 100_000,
+                "frontloom/static/vendor/canvas.js": "V" * 20_000,
+            }
+            for name, text in files.items():
+                (root / name).write_text(text)
+            page = {"evidence": ["frontloom/static/app.js：设计画布逻辑", "frontloom/static/vendor/canvas.js：画布交互"]}
+            source = module.implementation_sources(root, list(files), [page])
+            context = module.page_implementation_context(source, page)
+            self.assertEqual(set(source), set(files))
+            self.assertEqual(context, source)
+            self.assertGreater(sum(len(text.encode()) for text in context.values()), 1_000_000)
+            with self.assertRaises(module.HTTPException) as error:
+                module.page_implementation_context({"frontloom/static/app.js": files["frontloom/static/app.js"]}, page)
+            self.assertIn("unavailable in project inventory", error.exception.detail)
+
+    def test_implementation_sources_include_every_selected_page_evidence_file(self):
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "frontloom/static").mkdir(parents=True)
+            (root / "frontloom/static/app.js").write_text("A" * 76_000)
+            (root / "frontloom/static/index.html").write_text("H" * 33_000)
+            (root / "frontloom/static/style.css").write_text("C" * 22_000)
+            (root / "frontloom/static/vendor.js").write_text("V" * 30_000)
+            pages = [
+                {"evidence": ["frontloom/static/index.html：工作台标题", "frontloom/static/style.css：入口样式"]},
+                {"evidence": ["frontloom/static/app.js：页面盘点"]},
+                {"evidence": ["frontloom/static/vendor.js：画布"]},
+            ]
+            source = module.implementation_sources(root, [
+                "frontloom/static/app.js", "frontloom/static/index.html",
+                "frontloom/static/style.css", "frontloom/static/vendor.js",
+            ], pages)
+            self.assertEqual(set(source), {"frontloom/static/app.js", "frontloom/static/index.html", "frontloom/static/style.css", "frontloom/static/vendor.js"})
+            self.assertLessEqual(sum(len(text.encode()) for text in source.values()), 220_000)
+            self.assertEqual(module.page_evidence_paths(pages[0]), {"frontloom/static/index.html", "frontloom/static/style.css"})
+
+    def test_page_scoped_implementation_requires_real_page_coverage_and_rejects_style_injection(self):
+        source = {"app.js": "const app = true;\n"}
+        response = json.dumps({
+            "coverage": {"page_id": "page-a", "component": "Home view", "files": ["app.js"], "summary": "Restructure the homepage hero.", "consistency": "Shared button and navigation tokens retained."},
+            "edits": [{"path": "app.js", "old": "const app = true;", "new": "const styles = document.createElement('style');"}],
+        })
+        with self.assertRaisesRegex(ValueError, "runtime global styles"):
+            module.apply_page_model_edits(response, source, "page-a")
+        wrong_page = json.dumps({
+            "coverage": {"page_id": "page-b", "component": "Home view", "files": ["app.js"], "summary": "Change the homepage.", "consistency": "Shared controls retained."},
+            "edits": [{"path": "app.js", "old": "const app = true;", "new": "const app = false;"}],
+        })
+        with self.assertRaisesRegex(ValueError, "coverage identifier"):
+            module.apply_page_model_edits(wrong_page, source, "page-a")
+        without_consistency = json.dumps({
+            "coverage": {"page_id": "page-a", "component": "Home view", "files": ["app.js"], "summary": "Change the homepage component."},
+            "edits": [{"path": "app.js", "old": "const app = true;", "new": "const app = false;"}],
+        })
+        with self.assertRaisesRegex(ValueError, "shared design rules"):
+            module.apply_page_model_edits(without_consistency, source, "page-a")
+        valid = json.dumps({
+            "coverage": {"page_id": "page-a", "component": "Home view", "files": ["app.js"], "summary": "Change the homepage component.", "consistency": "Shared controls retained."},
+            "edits": [{"path": "app.js", "old": "const app = true;", "new": "const app = false;"}],
+        })
+        with self.assertRaisesRegex(ValueError, "omitted from model context"):
+            module.apply_page_model_edits(valid, source, "page-a", {"index.html"})
+
     def test_approved_design_proposal_writes_only_after_review_and_rejects_stale_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -347,12 +465,7 @@ class WorkspaceTests(unittest.TestCase):
             (root / "style.css").write_text(".hero { color: red; }")
             original = '<link rel="stylesheet" href="style.css"><main>Demo</main>\n'
             source.write_text(original)
-            reply = AsyncMock(side_effect=[
-                json.dumps({"edits": [{"path": "missing.css", "old": "stale", "new": "wrong"}]}),
-                json.dumps({"edits": [
-                    {"path": "index.html", "old": '<main>Demo</main>', "new": '<main class="hero">Demo</main>'},
-                ]}),
-            ])
+            reply = AsyncMock()
             with (
                 patch.object(module.settings, "allowed_project_roots", tmp),
                 patch.object(module.settings, "writable_project_roots", tmp),
@@ -363,11 +476,19 @@ class WorkspaceTests(unittest.TestCase):
                 TestClient(module.app) as client,
             ):
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                module.store(project, {"analysis": {"design_brief": "Shared design system for all pages."}})
                 plan_url = f"/api/implementation/{project}/plan"
                 apply_url = f"/api/implementation/{project}/apply"
                 self.assertEqual(client.post(plan_url).status_code, 403)
                 self.assertEqual(client.post("/api/projects", json={"path": tmp, "writable": True}).status_code, 200)
+                self.assertTrue(client.get("/api/projects").json()[0]["writable"])
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
+                reply.side_effect = [
+                    json.dumps({"coverage": {"page_id": page, "component": "Home markup", "files": ["missing.css"], "summary": "Update the page hero", "consistency": "Shared controls retained."},
+                                "edits": [{"path": "missing.css", "old": "stale", "new": "wrong"}]}),
+                    json.dumps({"coverage": {"page_id": page, "component": "Home markup", "files": ["index.html"], "summary": "Add the designed hero layout", "consistency": "Shared navigation and button rules retained."},
+                                "edits": [{"path": "index.html", "old": '<main>Demo</main>', "new": '<main class="hero">Demo</main>'}]}),
+                ]
                 client.patch(f"/api/pages/{project}/{page}", json={"document": "# Homepage"})
                 notes_response = client.patch(f"/api/pages/{project}/{page}", json={"design_notes": "Use a compact header"})
                 self.assertEqual(notes_response.json()["design_notes"], "Use a compact header")
@@ -388,10 +509,15 @@ class WorkspaceTests(unittest.TestCase):
                 proposal = result["proposal"]
                 self.assertEqual(reply.await_count, 2)
                 implementation_instructions = reply.await_args_list[0].args[0][0]["content"]
-                self.assertIn("analyze the entire set together", implementation_instructions)
-                self.assertIn("existing source code as authoritative", implementation_instructions)
-                self.assertIn("上次生成的改动未通过检查", reply.await_args.args[0][-1]["content"])
+                self.assertIn("Implement ONE approved page at a time", implementation_instructions)
+                self.assertIn("PRECEDENCE RULE", implementation_instructions)
+                self.assertIn("Shared visual contract (authoritative for every page)", implementation_instructions)
+                self.assertIn("coverage.consistency", implementation_instructions)
+                self.assertIn("页面级方案未通过检查", reply.await_args.args[0][-1]["content"])
                 self.assertTrue(reply.await_args.kwargs["images"])
+                self.assertEqual(proposal["coverage"][0]["page_id"], page)
+                self.assertIn("Add the designed hero layout", proposal["coverage"][0]["summary"])
+                self.assertIn("Shared navigation and button rules retained.", proposal["coverage"][0]["consistency"])
                 self.assertIn('<main class="hero">Demo</main>', proposal["diff"])
                 self.assertEqual(source.read_text(), original)
                 source.write_text("Changed externally")
@@ -402,6 +528,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post(deployment_url, json={"token": "unverified"}).status_code, 403)
                 receipt = client.post(apply_url, json={"token": proposal["token"]}).json()
                 self.assertEqual(receipt["files"], ["index.html"])
+                self.assertEqual([item["page_id"] for item in receipt["pages"]], [page])
                 deployment = client.post(deployment_url, json={"token": receipt["deployment_token"]})
                 self.assertEqual(deployment.status_code, 202)
                 job = deployment.json()["job"]
@@ -409,6 +536,119 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.get(f"/api/deployments/{job}").json(), {"status": "queued"})
                 self.assertEqual(source.read_text(), '<link rel="stylesheet" href="style.css"><main class="hero">Demo</main>\n')
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
+
+    def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "index.html"
+            original = '<main><section id="one">One</section><section id="two">Two</section></main>\n'
+            source.write_text(original)
+            page_ids = {}
+            calls = []
+
+            async def respond(messages, request, *, images=()):
+                payload = json.loads(messages[1]["content"])
+                target = payload["target_page"]
+                page_id = target["id"]
+                current = payload["current_source_after_previous_page_stages"]["index.html"]
+                calls.append((page_id, current, len(images)))
+                if page_id == page_ids["one"]:
+                    edit = {"path": "index.html", "old": '<section id="one">One</section>', "new": '<section id="one" class="hero">One</section>'}
+                    component, summary = "section#one", "Applied the approved hero hierarchy to the first page section."
+                else:
+                    self.assertIn('id="one" class="hero"', current)
+                    edit = {"path": "index.html", "old": '<section id="two">Two</section>', "new": '<section id="two" class="feature-grid">Two</section>'}
+                    component, summary = "section#two", "Applied the distinct feature layout to the second page section."
+                return json.dumps({
+                    "coverage": {"page_id": page_id, "component": component, "files": ["index.html"], "summary": summary, "consistency": "Shared controls retained."},
+                    "edits": [edit],
+                })
+
+            reply = AsyncMock(side_effect=respond)
+            with (
+                patch.object(module.settings, "allowed_project_roots", tmp),
+                patch.object(module.settings, "writable_project_roots", tmp),
+                patch.object(module.settings, "data_dir", root / "data"),
+                patch.object(module, "chat", reply),
+                TestClient(module.app) as client,
+            ):
+                project = client.post("/api/projects", json={"path": tmp, "writable": True}).json()["id"]
+                module.store(project, {"analysis": {"design_brief": "Shared rules: clear contrast, consistent navigation, responsive layout."}})
+                image = io.BytesIO()
+                Image.new("RGB", (8, 8)).save(image, format="PNG")
+                for key, title, path in (("one", "First page", "/#one"), ("two", "Second page", "/#two")):
+                    page = client.post("/api/pages", json={"project_id": project, "title": title, "path": path}).json()
+                    page_ids[key] = page["id"]
+                    client.patch(f"/api/pages/{project}/{page['id']}", json={"document": f"# {title}"})
+                    artifact = client.post(f"/api/designs/import/{project}/{page['id']}", content=image.getvalue()).json()
+                    self.assertEqual(client.post(f"/api/artifacts/{project}/{artifact['id']}/approve").status_code, 200)
+
+                response = client.post(f"/api/implementation/{project}/jobs")
+                self.assertEqual(response.status_code, 202, response.text)
+                for _ in range(100):
+                    result = client.get(f"/api/implementation/{project}/jobs").json()
+                    if result["status"] != "running":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(result["status"], "ready", result)
+                proposal = result["proposal"]
+                self.assertEqual([item["page_id"] for item in proposal["coverage"]], [page_ids["one"], page_ids["two"]])
+                self.assertEqual([call[0] for call in calls], [page_ids["one"], page_ids["two"]])
+                self.assertEqual([call[2] for call in calls], [1, 1])
+                self.assertIn("Shared controls retained.", proposal["coverage"][0]["consistency"])
+                self.assertIn('class="hero"', proposal["diff"])
+                self.assertIn('class="feature-grid"', proposal["diff"])
+                self.assertEqual(source.read_text(), original)
+                receipt = client.post(f"/api/implementation/{project}/apply", json={"token": proposal["token"]}).json()
+                self.assertEqual(receipt["files"], ["index.html"])
+                self.assertEqual(len(receipt["pages"]), 2)
+                self.assertIn('class="hero"', source.read_text())
+                self.assertIn('class="feature-grid"', source.read_text())
+
+    def test_multimodal_retries_preserve_conversation_and_attach_reference_image_to_latest_user(self):
+        async def exercise():
+            messages = [
+                {"role": "system", "content": "Implement from the approved reference."},
+                {"role": "user", "content": "Initial implementation request."},
+                {"role": "assistant", "content": "{}"},
+                {"role": "user", "content": "The proposal was invalid; correct page coverage."},
+            ]
+            for protocol in ("openai", "responses", "anthropic", "gemini"):
+                captured = {}
+
+                async def relay(url, headers, payload, actual_protocol):
+                    captured.update(url=url, headers=headers, payload=payload, protocol=actual_protocol)
+                    if protocol == "responses":
+                        return module.httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]})
+                    if protocol == "anthropic":
+                        return module.httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
+                    if protocol == "gemini":
+                        return module.httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+                    return module.httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+                with patch.object(module, "channel", return_value=("https://relay.example/v1", "key", "model", protocol)), patch.object(module, "relay_chat_with_retries", new_callable=AsyncMock, side_effect=relay):
+                    self.assertEqual(await module.chat(messages, images=("aW1hZ2U=",)), "ok")
+                payload = captured["payload"]
+                if protocol == "gemini":
+                    contents = payload["contents"]
+                    self.assertEqual([entry["parts"][0]["text"] for entry in contents[:3]], ["Initial implementation request.", "{}", "The proposal was invalid; correct page coverage."])
+                    self.assertEqual(contents[-1]["parts"][1]["inlineData"]["data"], "aW1hZ2U=")
+                elif protocol == "anthropic":
+                    self.assertEqual(len(payload["messages"]), 3)
+                    self.assertEqual(payload["messages"][1]["content"], "{}")
+                    self.assertEqual(payload["messages"][-1]["content"][0]["text"], "The proposal was invalid; correct page coverage.")
+                    self.assertEqual(payload["messages"][-1]["content"][1]["source"]["data"], "aW1hZ2U=")
+                elif protocol == "responses":
+                    self.assertEqual(len(payload["input"]), 4)
+                    self.assertEqual(payload["input"][2]["content"], "{}")
+                    self.assertEqual(payload["input"][-1]["content"][0]["text"], "The proposal was invalid; correct page coverage.")
+                    self.assertEqual(payload["input"][-1]["content"][1]["image_url"], "data:image/png;base64,aW1hZ2U=")
+                else:
+                    self.assertEqual(len(payload["messages"]), 4)
+                    self.assertEqual(payload["messages"][2]["content"], "{}")
+                    self.assertEqual(payload["messages"][-1]["content"][0]["text"], "The proposal was invalid; correct page coverage.")
+                    self.assertEqual(payload["messages"][-1]["content"][1]["image_url"]["url"], "data:image/png;base64,aW1hZ2U=")
+        module.asyncio.run(exercise())
 
     def test_relay_channel_routes_text_and_image_through_browser_headers(self):
         public = [(module.socket.AF_INET, module.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
@@ -477,6 +717,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
                 self.assertIn("<main>Demo</main>", json.loads(calls[-1].content)["messages"][1]["content"])
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
+                shared = client.post(f"/api/projects/{project}/design-brief", json={"language": "zh"}, headers=headers)
+                self.assertEqual(shared.status_code, 200, shared.text)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 503)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers).status_code, 200)
                 self.assertEqual(calls[-1].url, "https://chaiai.cc/v1/chat/completions")
@@ -545,6 +787,15 @@ class WorkspaceTests(unittest.TestCase):
                 module.relay_base("https://relay.example.com/v1")
         with self.assertRaises(module.HTTPException):
             module.relay_base("https://relay.invalid/v1")
+
+    def test_inventory_does_not_truncate_large_project_file_lists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index in range(5005):
+                (root / f"source-{index:05}.js").write_text("export {};\n")
+            files, _ = module.inventory(root)
+            self.assertEqual(len(files), 5005)
+            self.assertEqual(files[-1], "source-05004.js")
 
     def test_inventory_skips_dependency_and_environment_files(self):
         with tempfile.TemporaryDirectory() as tmp:
