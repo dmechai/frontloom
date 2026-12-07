@@ -23,7 +23,10 @@ main .layout { align-items: start; }
 .breadcrumb-separator { color: #a0a79d; }
 .folder-items { display: grid; gap: 4px; min-height: 260px; max-height: min(55vh, 460px); overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; padding: 7px; background: #fbfcf9; }
 .folder-item { display: flex; align-items: center; gap: 8px; min-height: 43px; padding: 3px 5px; border: 1px solid transparent; border-radius: 7px; }
-.folder-item:hover, .folder-item.selected { background: #edf3e8; border-color: #dce8d4; }
+.folder-item:hover { background: #f2f5ef; }
+.folder-item.selected { background: #f8faf7; border-color: #e4eae0; box-shadow: inset 2px 0 #6f9b72; }
+.folder-item.selected .folder-item-icon { color: #36764f; }
+.folder-item.selected .folder-select { border-color: #9ebda1; background: #edf5ee; color: #285d3c; }
 .folder-open { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; border: 0; background: transparent; text-align: left; color: var(--ink); padding: 7px 8px; }
 .folder-item-icon { color: #8ca071; font-size: 17px; }
 .folder-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
