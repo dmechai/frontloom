@@ -213,6 +213,9 @@ let briefWrite;
 let sharedBriefBusy = false;
 let pageBriefBatchBusy = false;
 let pageBriefBatchProgress = '';
+let pageBriefBatchCompleted = 0;
+let pageBriefBatchTotal = 0;
+const pageBriefGenerating = new Set();
 let pageBriefBatchResult = '';
 let pageBriefBatchOwner;
 let pageSelectionBusy = false;
@@ -1048,7 +1051,7 @@ function updateBriefsSelection() {
 function renderPageBriefBatch() {
   const button = $('draftMissingPageBriefs');
   if (!button) return;
-  const pages = project?.pages.filter(page => page.selected) || [];
+  const pages = project?.pages || [];
   const saved = pages.filter(page => page.document?.trim()).length;
   const missing = pages.filter(page => !page.document?.trim());
   const dirty = pages.some(page => briefDrafts.has(briefKey(project.id, page.id)));
@@ -1056,15 +1059,15 @@ function renderPageBriefBatch() {
   const sharedReady = Boolean(project?.analysis?.design_brief?.trim() && !sharedBriefDrafts.has(project.id));
   $('inventoryBatchHelp').textContent = project && !textReady
     ? tr('批量起草需要文本模型。请查看页头的模型设置，或手写入选页面的文档。', 'Batch drafting needs a text model. Open Model settings in the header or write the selected briefs manually.') : '';
-  button.textContent = pageBriefBatchBusy ? tr('正在逐页起草…', 'Drafting page briefs…')
-    : tr(`起草缺失的入选文档（${missing.length}）`, `Draft missing selected briefs (${missing.length})`);
+  button.textContent = pageBriefBatchBusy ? tr(`正在生成文档（${pageBriefBatchCompleted}/${pageBriefBatchTotal}）`, `Generating briefs (${pageBriefBatchCompleted}/${pageBriefBatchTotal})`)
+    : tr(`为所有缺少文档的页面生成（${missing.length}）`, `Generate briefs for pages missing them (${missing.length})`);
   button.disabled = !project || !missing.length || !textReady || !sharedReady || dirty || pageBriefBatchBusy || Boolean(briefWrite) || inventoryBusy() || sharedBriefBusy;
   const coverage = pageBriefBatchBusy ? pageBriefBatchProgress
     : !sharedReady ? tr('先在上方起草并保存全站设计总纲；随后再逐页起草功能文档。', 'Draft and save the shared design brief above before drafting page-specific briefs.')
-      : pageBriefBatchOwner === project?.id && pageBriefBatchResult ? pageBriefBatchResult : (pages.length
-      ? missing.length ? tr(`功能文档已保存 ${saved}/${pages.length}；还缺 ${missing.length} 页。`, `${saved}/${pages.length} page briefs saved; ${missing.length} still missing.`)
-        : tr(`✓ 入选页面文档已齐全：${saved}/${pages.length}。`, `✓ All selected briefs are saved: ${saved}/${pages.length}.`)
-      : tr('勾选页面类型后即可批量起草。', 'Select page types before drafting in batches.'));
+      : pageBriefBatchOwner === project?.id && pageBriefBatchResult ? pageBriefBatchResult : pages.length
+        ? missing.length ? tr(`功能文档已保存 ${saved}/${pages.length}；还缺 ${missing.length} 页。`, `${saved}/${pages.length} page briefs saved; ${missing.length} still missing.`)
+          : tr(`✓ 所有页面文档已齐全：${saved}/${pages.length}。`, `✓ All page briefs are saved: ${saved}/${pages.length}.`)
+        : tr('尚无页面。', 'No pages yet.');
   $('pageBriefCoverage').textContent = dirty && !pageBriefBatchBusy
     ? tr('请先保存当前未提交的文档修改，再批量起草。', 'Save the current unsaved brief edits before drafting missing pages.')
     : coverage;
@@ -1072,10 +1075,13 @@ function renderPageBriefBatch() {
 $('draftMissingPageBriefs').onclick = async () => {
   const id = project?.id;
   if (!id || pageBriefBatchBusy || briefWrite || sharedBriefBusy || inventoryBusy()) return;
-  const missing = project.pages.filter(page => page.selected && !page.document?.trim());
+  const missing = project.pages.filter(page => !page.document?.trim());
   if ($('draftMissingPageBriefs').disabled || !missing.length) return;
-  if (!confirm(tr(`向已配置的文本模型发送相关页面输入，逐页起草并保存 ${missing.length} 份缺失的入选文档？已有文档不会覆盖。`, `Send relevant page inputs to the configured text model to draft and save ${missing.length} missing selected briefs? Saved briefs will not be overwritten.`))) return;
+  if (!confirm(tr(`将为 ${missing.length} 个缺少文档的页面逐页生成并保存文档；已有文档不会覆盖。是否继续？`, `Generate and save briefs for ${missing.length} pages missing them? Existing briefs will not be overwritten. Continue?`))) return;
   pageBriefBatchBusy = true;
+  pageBriefBatchCompleted = 0;
+  pageBriefBatchTotal = missing.length;
+  for (const page of missing) pageBriefGenerating.add(page.id);
   pageBriefBatchOwner = id;
   pageBriefBatchResult = '';
   const failures = [];
@@ -1094,6 +1100,7 @@ $('draftMissingPageBriefs').onclick = async () => {
         const current = project.pages.find(item => item.id === page.id);
         if (current) Object.assign(current, result);
         briefDrafts.delete(briefKey(id, page.id));
+        pageBriefBatchCompleted++;
         renderPages();
         renderDesignTargets();
         renderHandoff();
@@ -1107,6 +1114,7 @@ $('draftMissingPageBriefs').onclick = async () => {
   } finally {
     pageBriefBatchBusy = false;
     pageBriefBatchProgress = '';
+    for (const page of missing) pageBriefGenerating.delete(page.id);
     renderPages();
     renderAvailability();
   }
@@ -1147,17 +1155,22 @@ function renderPages() {
     const versions = pageDesigns(page.id);
     const latest = versions.at(-1);
     const approved = Boolean(latest && isCurrentApproval(latest));
-    const primaryAction = node('button', !hasBrief ? tr('生成此页文档', 'Create page brief')
+    const primaryAction = node('button', !hasBrief ? (pageBriefGenerating.has(page.id) ? tr('生成中…', 'Generating…') : tr('生成此页文档', 'Create page brief'))
       : !versions.length ? tr('生成设计稿', 'Generate design')
         : approved ? tr('查看已确认稿', 'View approved design') : tr('审阅设计', 'Review design'), 'quiet');
     primaryAction.type = 'button';
     primaryAction.dataset.briefControl = `primary:${page.id}`;
     primaryAction.onclick = () => {
       if (!hasBrief) {
+        pageBriefGenerating.add(page.id);
+        renderPages();
         openInventoryBrief(page.id);
         const generation = $('inventoryAiDraft');
-        if (generation?.disabled) $('briefsMarkdown')?.focus({preventScroll: true});
-        else generation?.click();
+        if (generation?.disabled) {
+          pageBriefGenerating.delete(page.id);
+          $('briefsMarkdown')?.focus({preventScroll: true});
+          renderPages();
+        } else generation?.click();
       } else if (!versions.length) openDesignRevision(page.id);
       else reviewLatestDesign(page.id);
     };
@@ -1200,6 +1213,14 @@ function renderPages() {
     choice.setAttribute('aria-labelledby', title.id);
     const choiceLabel = node('label', '');
     choiceLabel.append(choice);
+    type.classList.add('inventory-type-clickable');
+    type.addEventListener('click', event => {
+      if (event.target.closest('button, input, label, summary, a, textarea, select')) return;
+      if (!page.document?.trim()) {
+        if (!pageBriefGenerating.has(page.id)) primaryAction.click();
+      } else if (pageDesigns(page.id).length) reviewLatestDesign(page.id);
+      else openInventoryBrief(page.id);
+    });
     row.append(choiceLabel, type);
     choice.onchange = async () => {
       const owner = project;
@@ -1360,6 +1381,7 @@ function briefEditor(page) {
       inventoryBriefErrors.set(key, failureText);
       error.textContent = failureText;
     } finally {
+      if (asDraft) pageBriefGenerating.delete(page.id);
       briefWrite = undefined;
       if (project?.id === id) renderPages();
       renderAvailability();
