@@ -16,6 +16,18 @@ from frontloom import app as module
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_isolated_workspace_cookie_is_initialized_before_api_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Home</main>")
+            with patch.object(module.settings, "isolate_browser_workspaces", True), patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), TestClient(module.app, base_url="https://testserver") as client:
+                page = client.get("/")
+                self.assertIn("frontloom_workspace", page.cookies)
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                response = client.post(f"/api/pages/{project}/missing-page/document", json={"language": "zh"})
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(client.get(f"/api/projects/{project}").status_code, 200)
+
     def test_workspace_is_not_gated_by_app_login(self):
         client = TestClient(module.app)
         self.assertEqual(client.get("/").status_code, 200)

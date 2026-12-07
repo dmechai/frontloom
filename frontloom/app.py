@@ -94,19 +94,22 @@ browser_workspace: ContextVar[str | None] = ContextVar("browser_workspace", defa
 
 @app.middleware("http")
 async def scope_browser_workspace(request: Request, call_next):
-    if not settings.isolate_browser_workspaces or not request.url.path.startswith("/api/"):
+    if not settings.isolate_browser_workspaces:
         return await call_next(request)
     cookie = request.cookies.get("frontloom_workspace", "")
     workspace = cookie if re.fullmatch(r"[a-f0-9]{64}", cookie) else secrets.token_hex(32)
-    token = browser_workspace.set(workspace)
+    is_api = request.url.path.startswith("/api/")
+    token = browser_workspace.set(workspace) if is_api else None
     try:
         response = await call_next(request)
         if workspace != cookie:
             response.set_cookie("frontloom_workspace", workspace, httponly=True, secure=True, samesite="strict")
-        response.headers["Cache-Control"] = "private, no-store"
+        if is_api:
+            response.headers["Cache-Control"] = "private, no-store"
         return response
     finally:
-        browser_workspace.reset(token)
+        if token is not None:
+            browser_workspace.reset(token)
 
 
 def workspace_data() -> Path:
