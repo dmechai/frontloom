@@ -2557,7 +2557,7 @@ function renderOrphanDesignArchive() {
       }
     };
     row.append(label, link);
-    if (!targets.length) row.append(node('small', tr('关联前请选入内容单元并保存其文档。', 'Select a page and save its brief before linking.'), 'design-help'));
+    if (!targets.length) row.append(node('small', tr('关联前请选入内容单元并保存其文档。', 'Select a content unit and save its brief before linking.'), 'design-help'));
     return row;
   }));
 }
@@ -2797,7 +2797,7 @@ function updateImplementationControls() {
   $('applyImplementation').setAttribute('aria-busy', String(implementationBusy && implementationOperation === 'write'));
   $('implementationStaleReview').classList.toggle('hidden', !stale);
   implementationCondition('implementationApproval', selected.length && !remaining.length ? 'ready' : 'warning', !selected.length
-    ? tr('待选择 · 请在内容单元盘点中勾选目标内容单元。', 'Pages needed · select target content units in inventory.') : remaining.length
+    ? tr('待选择 · 请在内容单元盘点中勾选目标内容单元。', 'Content units needed · select target content units in inventory.') : remaining.length
       ? tr(`待确认 · ${remaining.map(page => page.title).join('、')}`, `Approval needed · ${remaining.map(page => page.title).join(', ')}`)
       : tr(`✓ 已确认 ${selected.length}/${selected.length} 个内容单元的最新版`, `✓ Latest designs approved for ${selected.length}/${selected.length} content units`));
   const link = $('implementationPrerequisiteLink');
@@ -3596,7 +3596,7 @@ async function runDesignBatch(pages) {
   const names = batches.map(group => `${designGroupLabel(group)}: ${group.map(page => page.title).join(tr('、', ', '))}`).join('\n');
   const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
   const overrides = panelGroupOverrides();
-  const manuallyGrouped = batches.some(group => group.length > 1 && group.some(page => Object.hasOwn(overrides, page.id)));
+  const manuallyGrouped = pages.some(page => Object.hasOwn(overrides, page.id));
   const mergeNotice = manuallyGrouped ? tr('上方明细反映最终分组；其中手动调整的内容单元按调整后的分组生成。', 'The list above shows the final groups, including units moved by manual changes.') : tr('上方明细反映 AI 建议的默认分组；相同面板合并，缺少面板标识的内容单元默认独立。', 'The list above shows AI-suggested default groups: units in the same panel combine, while units without a panel ID stay separate.');
   if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个内容单元：\n${names}`, `Generate ${batches.length} images for ${pages.length} content units:\n${names}`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
