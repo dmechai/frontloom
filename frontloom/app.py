@@ -612,6 +612,22 @@ def inventory(root: Path, *, probe: bool = False) -> tuple[list[str], list[dict[
     return files, snippets
 
 
+
+def source_tree_fingerprint(root: Path) -> str:
+    paths, _ = inventory(root)
+    digest = sha256()
+    for name in paths:
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            with (root / name).open("rb") as source:
+                for block in iter(lambda: source.read(65536), b""):
+                    digest.update(block)
+        except OSError:
+            continue
+        digest.update(b"\0")
+    return digest.hexdigest()
+
 def verify_source(path: Path) -> dict[str, int]:
     files, snippets = inventory(path)
     if not snippets:
@@ -740,7 +756,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
 
 
 def brief_revision(page: dict[str, Any], design_brief: str = "") -> str:
-    source = page.get("document", "")
+    source = page.get("document", "") + "\0source-fingerprint\0" + str(page.get("source_fingerprint", ""))
     if design_brief:
         source += "\\0shared-design-brief\\0" + design_brief
     return sha256(source.encode("utf-8")).hexdigest()
@@ -770,6 +786,7 @@ def get_project(project_id: str) -> dict[str, Any]:
         "id": project_id, **project,
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project.get("pages", [])],
         "source": verify_source(path),
+        "analysis": project.get("analysis", {}) | {"design_brief_stale": bool(project.get("analysis", {}).get("design_brief") and project.get("analysis", {}).get("design_brief_fingerprint") != source_tree_fingerprint(path))},
     }
 
 
@@ -1038,6 +1055,7 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
     if current.get("analysis") != analysis or current.get("pages") != project.get("pages"):
         raise HTTPException(409, "The inventory or page briefs changed while the shared design brief was being drafted. Retry using the latest project context.")
     analysis["design_brief"] = content
+    analysis["design_brief_fingerprint"] = source_tree_fingerprint(root)
     store(project_id, {"analysis": analysis})
     return {"design_brief": content}
 

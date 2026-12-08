@@ -318,7 +318,10 @@ function updateBriefsInventoryFilter() {
   $('briefsAllPages').setAttribute('aria-pressed', String(!briefsSelectedOnly));
   $('briefsSelectedPages').setAttribute('aria-pressed', String(briefsSelectedOnly));
   const empty = briefsSelectedOnly && !selected && pages.length > 0;
-  $('briefsFilteredEmpty').textContent = empty ? tr(`还未选择任何模板，AI 推荐了 ${pages.filter(page => page.recommended).length} 个，点此全部选入。`, `No templates selected. AI recommended ${pages.filter(page => page.recommended).length}; select all recommendations.`) : tr('尚未选择页面。请从盘点清单勾选。', 'No pages selected. Choose pages from the inventory.');
+  const recommendedCount = pages.filter(page => page.recommended).length;
+  $('briefsFilteredEmpty').textContent = empty ? tr(`还未选择任何模板，AI 推荐了 ${recommendedCount} 个，点击下方按钮全部选入。`, `No templates selected. AI recommended ${recommendedCount}; select all below.`) : tr('尚未选择页面。请从盘点清单勾选。', 'No pages selected. Choose pages from the inventory.');
+  $('selectRecommendedPages').classList.toggle('hidden', !empty || !recommendedCount);
+  $('selectRecommendedPages').textContent = tr(`将 AI 推荐的 ${recommendedCount} 个页面全部选入`, `Select all ${recommendedCount} AI recommendations`);
   $('pageList').classList.toggle('hidden', empty);
   $('briefsFilteredEmpty').classList.toggle('hidden', !empty);
   let matches = 0;
@@ -342,6 +345,25 @@ $('inventoryMore').onclick = () => {
 };
 $('briefsAllPages').onclick = () => { briefsSelectedOnly = false; updateBriefsInventoryFilter(); };
 $('briefsSelectedPages').onclick = () => { briefsSelectedOnly = true; updateBriefsInventoryFilter(); };
+$('selectRecommendedPages').onclick = async () => {
+  if (!project || pageSelectionBusy) return;
+  const id = project.id;
+  const targets = project.pages.filter(page => page.recommended && !page.selected && page.id);
+  pageSelectionBusy = true;
+  try {
+    for (const page of targets) {
+      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected: true}));
+      if (project?.id !== id) return;
+      const current = project.pages.find(item => item.id === page.id);
+      if (current) current.selected = Boolean(saved.selected);
+    }
+  } catch (error) {
+    $('briefsSelectionError').textContent = tr(`未能全部选入推荐页面：${error.message}`, `Could not select all recommendations: ${error.message}`);
+  } finally {
+    pageSelectionBusy = false;
+    renderPages(); renderDesignTargets(); renderHandoff(); renderAvailability();
+  }
+};
 function updateBriefsDocumentView(view = briefsDocumentView, edit = briefsSharedEditing) {
   briefsDocumentView = view;
   briefsSharedEditing = edit;
@@ -633,7 +655,7 @@ $('analysisScope').onchange = () => {
 $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 updateAnalysisScope();
 function updateBriefsNavigation() {
-  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'implementationNav'];
+  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav'];
   for (const id of navs) $(id).removeAttribute('aria-current');
   const hash = location.hash;
   const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && ['', '#workspace'].includes(hash)) ? 'setup'
@@ -653,7 +675,7 @@ function updateBriefsNavigation() {
   }
   const previousStage = document.body.dataset.visibleDesignStage;
   if (stage === 'design' || stage === 'review') {
-    document.body.dataset.visibleDesignStage = stage;
+    document.body.dataset.visibleDesignStage = 'design';
     if (project && previousStage !== stage && stage === 'review' && overview) {
       overview = false;
       singleDesign = true;
@@ -662,7 +684,7 @@ function updateBriefsNavigation() {
   } else delete document.body.dataset.visibleDesignStage;
   renderDesignHandoff(stage);
   if (project && previousStage !== document.body.dataset.visibleDesignStage) renderAvailability();
-  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'designNav', write: 'implementationNav'}[stage];
+  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'designNav', write: 'designNav'}[stage];
   if (navId) $(navId).setAttribute('aria-current', 'location');
   const pages = project?.pages || [];
   const selected = pages.filter(page => page.selected);
@@ -1869,7 +1891,7 @@ function renderSharedDesignBrief() {
         : !project.pages.length ? tr('○ 盘点或补充页面后可保存共享方向。', '○ Inventory or add pages before saving a shared direction.')
           : locked ? tr('◷ 请等待当前操作完成。', '◷ Wait for the current operation to finish.')
             : dirty ? tr('● 有未保存的修改', '● Unsaved changes')
-              : saved.trim() ? tr('✓ 已保存 · 将与单页文档共同用于设计', '✓ Saved · Used with page briefs for design')
+              : saved.trim() ? (project.analysis?.design_brief_stale ? tr('⚠ 源码已更新，建议重新生成共享设计方向', '⚠ Source updated; regenerate the shared design direction') : tr('✓ 已保存 · 将与单页文档共同用于设计', '✓ Saved · Used with page briefs for design'))
                 : tr('○ 尚未建立 · 编辑后可与单页文档一同提交', '○ Not set up · Edit to include it alongside page briefs'));
   if (project && (!project.analysis || !project.pages.length)) implementationText('inventorySharedModelHelp', tr('自动起草需要可用的盘点结果。', 'AI drafting requires inventory results.'));
   else if (locked || sharedBriefBusy) implementationText('inventorySharedModelHelp', tr('请等待当前操作完成。', 'Wait for the current operation to finish.'));
