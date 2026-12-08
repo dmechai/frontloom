@@ -318,6 +318,7 @@ function updateBriefsInventoryFilter() {
   $('briefsAllPages').setAttribute('aria-pressed', String(!briefsSelectedOnly));
   $('briefsSelectedPages').setAttribute('aria-pressed', String(briefsSelectedOnly));
   const empty = briefsSelectedOnly && !selected && pages.length > 0;
+  $('briefsFilteredEmpty').textContent = empty ? tr(`还未选择任何模板，AI 推荐了 ${pages.filter(page => page.recommended).length} 个，点此全部选入。`, `No templates selected. AI recommended ${pages.filter(page => page.recommended).length}; select all recommendations.`) : tr('尚未选择页面。请从盘点清单勾选。', 'No pages selected. Choose pages from the inventory.');
   $('pageList').classList.toggle('hidden', empty);
   $('briefsFilteredEmpty').classList.toggle('hidden', !empty);
   let matches = 0;
@@ -637,7 +638,7 @@ function updateBriefsNavigation() {
   const hash = location.hash;
   const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && ['', '#workspace'].includes(hash)) ? 'setup'
     : ['#specHeading', '#briefsSharedPanel', '#briefsPagePanel'].includes(hash) ? 'spec'
-      : ['#design-review', '#designPageReview', '#orphanDesignArchive'].includes(hash) ? 'review'
+      : ['#design-review', '#designPageReview', '#orphanDesignArchive'].includes(hash) ? 'design'
         : ['#design', '#designPanel', '#canvasViewport'].includes(hash) ? 'design'
           : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
   document.body.dataset.workspaceStage = stage;
@@ -1276,9 +1277,10 @@ function renderInventoryStatus() {
   summaryPanel.hidden = !hasResults;
   summaryPanel.dataset.state = pages.length && !missing && state === 'ready' ? 'ready' : 'review';
   $('inventorySummaryMark').textContent = summaryPanel.dataset.state === 'ready' ? '✓' : 'ⓘ';
+  const scanCoverage = Number(project?.analysis?.scanned_snippet_count || 0);
   const lead = !pages.length ? tr('没有可用候选。可重新分析或检查项目接入。', 'No usable candidates. Run analysis again or check project setup.')
     : [state !== 'ready' ? tr('以下为已保存的候选；本次分析尚未更新结果。', 'Showing saved candidates; this analysis has not updated the results.') : '',
-      tr(`当前有 ${pages.length} 条代表模板候选。`, `${pages.length} representative template ${pages.length === 1 ? 'candidate' : 'candidates'} available.`),
+      tr(`本次扫描覆盖 ${scanCoverage} 个文件片段，共发现 ${pages.length} 个候选页面。`, `This scan covered ${scanCoverage} file excerpts and found ${pages.length} candidate pages.`),
       missing ? tr(`其中 ${missing} 条未提供可核查的源码证据。`, `${missing} ${missing === 1 ? 'candidate has' : 'candidates have'} no verifiable source evidence.`) : '',
       tr('归组仅以分析结果中的说明为准。', 'Use the analysis findings for any reported template grouping.')].filter(Boolean).join(tr('', ' '));
   if ($('inventorySummaryLead').textContent !== lead) $('inventorySummaryLead').textContent = lead;
@@ -1445,6 +1447,7 @@ function renderPages() {
     type.append(identity);
     if (project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考页面', 'Reference page'), 'briefs-page-role'));
     if (page.recommended) type.append(node('small', tr('★ 系统推荐', '★ System recommendation'), 'briefs-recommendation'));
+    if (page.document_stale) type.append(node('small', tr('源码已更新，建议重新生成文档', 'Source updated; regenerate this brief'), 'briefs-warning'));
     if (page.purpose) type.append(node('small', page.purpose, 'docs-only'));
     const flows = Array.isArray(page.flows) ? page.flows.filter(flow => typeof flow === 'string') : [];
     if (flows.length) type.append(node('small', tr(`主要功能：${flows.join(' · ')}`, `Key functions: ${flows.join(' · ')}`)));
@@ -2331,14 +2334,14 @@ function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
   const approved = pages.filter(handoffApproval).length;
   const canPlan = Boolean(pages.length && approved === pages.length);
   const review = stage === 'review';
-  implementationText('designNextTitle', review ? tr('确认后可进行下一步', 'Next steps after approval') : tr('下一步：审阅设计稿', 'Next: Review your designs'));
+  implementationText('designNextTitle', review ? tr('确认后可进行下一步', 'Next steps after approval') : tr('设计画布', 'Design canvas'));
   implementationText('designNextHelp', review ? (canPlan
     ? tr('所选页面的最新版均已确认。可导出资料或进入代码方案；生成方案不会写入源码。', 'The latest versions for all selected pages are approved. Export the package or proceed to the code proposal. Generating it does not write source files.')
     : tr(`已确认所选页面的最新版：${approved}/${pages.length}。全部确认后可进入代码方案。`, `Latest versions approved: ${approved}/${pages.length}. Approve all selected pages to proceed to the code proposal.`))
     : tr('预览、比较和导入不会确认稿件。进入审阅后，可逐页核对并单独确认。', 'Previewing, comparing, and importing do not approve drafts. In Review, check and explicitly approve each page.'));
   const next = $('designNextLink');
   next.hidden = review ? !canPlan : !project?.artifacts.length;
-  next.href = review ? '#implementation' : '#design-review';
+  next.href = review ? '#implementation' : '#design';
   implementationText('designNextLink', review ? tr('进入代码方案 →', 'Open code proposal →') : tr('前往审阅 →', 'Go to Review →'));
   $('designExportApproved').hidden = !project?.artifacts.some(isCurrentApproval);
 }
