@@ -718,14 +718,6 @@ function renderAvailability() {
     if (symbol.textContent !== mark) symbol.textContent = mark;
   }
   $('modelEditable').classList.toggle('hidden', !config?.channel_configurable);
-  const source = !config
-    ? tr('尚未确认配置来源。请关闭对话框并检查工作台连接。', 'The configuration source is not yet known. Close this dialog and check the workspace connection.')
-    : !config.channel_configurable
-      ? tr('当前使用服务端配置。此部署不允许在浏览器中编辑渠道或获取模型列表；需要启用功能、切换模型或恢复连接时，请联系管理员。', 'This deployment uses server configuration. Browser editing and model discovery are disabled. Contact your administrator to enable a capability, switch models, or restore access.')
-      : config.ai_configured
-        ? tr('此部署允许在浏览器中配置渠道。未就绪的浏览器渠道将使用服务端配置。', 'This deployment allows browser configuration. Channels that are not ready in the browser fall back to server settings.')
-        : tr('此部署允许在浏览器中配置渠道。设置会自动保存；图片可复用文本渠道并使用不同的模型。', 'This deployment allows browser configuration. Changes save automatically, and images can reuse the text channel with a different model.');
-  if ($('modelConfigSource').textContent !== source) $('modelConfigSource').textContent = source;
   const textHint = $('textModelHint');
   textHint.classList.toggle('hidden', !project || textOk);
   $('inventoryModelSettings').classList.toggle('hidden', !project || textOk);
