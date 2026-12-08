@@ -1864,6 +1864,16 @@ function renderSharedDesignBrief() {
     }));
   }
   $('draftSharedDesignBrief').disabled = !id || !project.analysis || !project.pages.length || locked || sharedBriefBusy || !(config?.ai_configured || relayReady('text'));
+  const briefAutoFailed = project?.analysis?.design_brief_status === 'failed';
+  const failureNotice = $('sharedBriefAutoFailure');
+  failureNotice.hidden = !briefAutoFailed;
+  if (briefAutoFailed) {
+    $('sharedBriefAutoFailureText').textContent = saved.trim()
+      ? tr('盘点已完成，但新版设计总纲自动生成失败。当前旧总纲仍会继续用于设计与生图；重试可按最新盘点结果更新。', 'Inventory completed, but automatic brief generation failed. The existing brief remains active for design and image generation; retry to update it from the latest inventory.')
+      : tr('盘点已完成，但设计总纲自动生成失败。目前没有可供设计与生图使用的总纲；请重试生成。', 'Inventory completed, but automatic brief generation failed. No shared brief is available for design or image generation; retry to generate one.');
+    $('retrySharedBriefAutoFailure').disabled = locked || sharedBriefBusy || !(config?.ai_configured || relayReady('text'));
+  }
+  $('draftSharedDesignBrief').textContent = tr(saved.trim() ? 'AI 精修设计总纲' : '生成设计总纲', saved.trim() ? 'Refine design brief with AI' : 'Generate design brief');
   $('saveSharedDesignBrief').disabled = !id || !project.pages.length || !dirty || locked || sharedBriefBusy;
   $('saveSharedDesignBrief').textContent = sharedBriefBusy === 'save' ? tr('保存共享方向 · 保存中', 'Save shared direction · Saving') : tr('保存共享方向', 'Save shared direction');
   $('saveSharedDesignBrief').setAttribute('aria-busy', String(sharedBriefBusy === 'save'));
@@ -1962,6 +1972,7 @@ $('draftSharedDesignBrief').onclick = async () => {
     delete project.analysis.confirmed_page_ids;
   }
 }
+$('retrySharedBriefAutoFailure').onclick = () => $('draftSharedDesignBrief').click();
 $('retryDesignBriefFromInventory').onclick = () => {
   location.hash = '#briefsSharedPanel';
   updateBriefsDocumentView('shared', true);

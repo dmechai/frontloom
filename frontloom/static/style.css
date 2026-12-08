@@ -2358,3 +2358,7 @@ body[data-workspace-stage='inventory'] #pagesPanel .briefs-evidence code {
 .spec-source-info:hover .spec-source-detail, .spec-source-info:focus .spec-source-detail, .spec-source-info:focus-within .spec-source-detail, .spec-source-info[aria-expanded="true"] .spec-source-detail { display: block; }
 
 @media (max-width: 700px) { .workspace-header .version-notice { order: 4; } .workspace-header .github-link { order: -1; } }
+
+.shared-brief-auto-failure { margin: 12px 0; padding: 12px 14px; border: 2px solid #a12928; border-radius: 9px; background: #fff3f2; color: #7d1d1c; font-weight: 700; }
+.shared-brief-auto-failure p { margin: 0 0 8px; }
+.shared-brief-auto-failure[hidden] { display: none; }

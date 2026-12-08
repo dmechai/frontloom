@@ -361,6 +361,10 @@
       </div>
         <p class="spec-meta" data-en="Applies to the entire project: visual style, colors, typography, controls, responsive behavior, and accessibility. Page briefs describe the structure and behavior specific to each page.">适用于整个项目：定义视觉风格、颜色、字体、控件、响应式和无障碍规则。单页文档描述各页面独有的结构与行为。</p>
         <p id="sharedDesignBriefStatus" class="spec-state" role="status" aria-atomic="true"></p>
+        <div id="sharedBriefAutoFailure" class="shared-brief-auto-failure" role="alert" hidden>
+          <p id="sharedBriefAutoFailureText"></p>
+          <button id="retrySharedBriefAutoFailure" class="quiet" type="button">重试生成设计总纲</button>
+        </div>
         <p id="sharedDesignBriefError" class="briefs-error hidden" role="alert"></p>
         <div id="briefsSharedPreview" class="briefs-preview" role="region" aria-labelledby="sharedDesignBriefTitle" tabindex="0"></div>
         <div id="briefsSharedEdit" class="hidden">
