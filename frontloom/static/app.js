@@ -3597,7 +3597,19 @@ async function runDesignBatch(pages) {
   const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
   const overrides = panelGroupOverrides();
   const manuallyGrouped = pages.some(page => Object.hasOwn(overrides, page.id));
-  const mergeNotice = manuallyGrouped ? tr('上方明细反映最终分组；其中手动调整的内容单元按调整后的分组生成。', 'The list above shows the final groups, including units moved by manual changes.') : tr('上方明细反映 AI 建议的默认分组；相同面板合并，缺少面板标识的内容单元默认独立。', 'The list above shows AI-suggested default groups: units in the same panel combine, while units without a panel ID stay separate.');
+  const coveredPages = pages.filter(page => Object.hasOwn(overrides, page.id));
+  const hasDefaultPages = coveredPages.length < pages.length;
+  const allManualSplits = coveredPages.length > 0 && coveredPages.every(page => overrides[page.id]?.startsWith('single:'));
+  const allManualMerges = coveredPages.length > 0 && coveredPages.every(page => !overrides[page.id]?.startsWith('single:'));
+  const mergeNotice = !manuallyGrouped
+    ? tr('按 AI 建议的默认分组生成。', 'Generate using AI-suggested default groups.')
+    : hasDefaultPages
+      ? tr('手动调整的内容单元按调整后的分组生成，其余按 AI 建议的默认分组生成。', 'Manually adjusted content units will use their adjusted groups; the rest will use AI-suggested default groups.')
+      : allManualMerges
+        ? tr('按手动合并后的分组生成。', 'Generate using the manually merged groups.')
+        : allManualSplits
+          ? tr('手动拆分为独立图片生成。', 'Generate as separate images from manual splits.')
+          : tr('按手动调整后的分组生成。', 'Generate using the manually adjusted groups.');
   if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个内容单元：\n${names}`, `Generate ${batches.length} images for ${pages.length} content units:\n${names}`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
   const notesByPage = new Map(pages.map(page => [page.id, page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '')]));
