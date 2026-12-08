@@ -543,7 +543,7 @@ $('applyPanelGroup').onclick = () => {
   const chosen = $('panelGroupDestinations').querySelector('input:checked')?.value;
   const target = chosen === '__new_group__' ? $('panelGroupName').value.trim() : chosen;
   if (!target || !panelGroupSelection.size || !project) {
-    $('panelGroupHelp').textContent = !panelGroupSelection.size ? '请先勾选要调整的内容单元。' : !chosen ? '请选择已有分组或新建分组。' : '请输入新分组名称。';
+    $('panelGroupHelp').textContent = !panelGroupSelection.size ? tr('请先勾选要调整的内容单元。', 'Select at least one content unit to update.') : !chosen ? tr('请选择已有分组或新建分组。', 'Choose an existing group or create a new one.') : tr('请输入新分组名称。', 'Enter a name for the new group.');
     return;
   }
   $('panelGroupHelp').textContent = '';
@@ -886,20 +886,20 @@ function renderAvailability() {
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : pending.length ? pending.map(page => page.title).join(tr('、', ', ')) : tr('当前队列没有缺少当前稿的内容单元。', 'No queued content units need a current draft.');
   $('designProviderNotice').textContent = designProviderNotice();
-  const hasReference = Boolean(project?.artifacts.some(item => project.pages.some(page => page.id === item.page_id && page.selected && page.document?.trim())));
+  const hasReference = Boolean(project?.artifacts.some(item => item.page_id === $('designTarget').value && project.pages.some(page => page.id === item.page_id && page.selected && page.document?.trim())));
   if (!hasReference && designMode === 'refine') {
     designMode = 'create';
     $('designModeCreate').checked = true;
     $('designModeRefine').checked = false;
   }
   $('designModeRefine').disabled = !hasReference;
-  $('designRefineAvailability').textContent = hasReference ? tr('可选择已有设计稿作为底稿', 'An existing design can be used as a reference') : tr('需先选择已有设计稿', 'Select an existing design draft first');
+  $('designRefineAvailability').textContent = hasReference ? tr('可选择已有设计稿作为底稿', 'An existing design can be used as a reference') : tr('当前目标暂无设计稿，可先生成或导入。', 'No design exists for the current target. Generate or import one first.');
   $('designModeRefine').closest('.design-mode-card').classList.toggle('is-disabled', !hasReference);
-  $('designModeRefine').closest('.design-mode-card').title = hasReference ? '' : tr('需先选择已有设计稿', 'Select an existing design draft first');
+  $('designModeRefine').closest('.design-mode-card').title = hasReference ? '' : tr('当前目标暂无设计稿，可先生成或导入。', 'No design exists for the current target. Generate or import one first.');
   $('designModeHelp').textContent = designMode === 'create'
     ? tr('从零生成：不会发送底稿标识。', 'Create from scratch: no reference ID will be sent.')
     : referenceId ? tr('细修模式已选择底稿。', 'Refinement mode has a reference selected.')
-      : tr('细修模式需要先选择或导入底稿。', 'Choose or import a reference before refining.');
+    : tr('当前目标暂无可用设计稿，可先生成或导入。', 'No usable design exists for the current target. Generate or import one first.');
   $('designGenerateHelp').textContent = !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
     : !imageOk ? $('imageModelHint').textContent : !hasSharedBrief ? $('sharedBriefDesignHint').textContent
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
