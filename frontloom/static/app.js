@@ -248,73 +248,6 @@ $('scopeSingle').onclick = () => setAnalysisScope('single');
 let briefsSelectedOnly = false;
 let inventoryExpanded = false;
 const panelGroupSelection = new Set();
-let pendingScopeSelection = new Set();
-function renderContentScopeChoices() {
-  const list = $('contentScopeChoices');
-  if (!list || !project) return;
-  const query = $('contentScopeSearch').value.trim().toLowerCase();
-  const groups = new Map();
-  for (const page of project.pages.filter(item => item.id)) {
-    const group = page.panelId || tr('其他内容单元', 'Other content units');
-    groups.set(group, [...(groups.get(group) || []), page]);
-  }
-  const content = [];
-  for (const [group, pages] of groups) {
-    const matching = pages.filter(page => `${page.title} ${page.path}`.toLowerCase().includes(query));
-    if (!matching.length) continue;
-    content.push(node('h4', group, 'scope-modal-group'));
-    content.push(...matching.map(page => {
-      const label = node('label', '', 'content-scope-choice');
-      const check = document.createElement('input'); check.type = 'checkbox'; check.value = page.id; check.checked = pendingScopeSelection.has(page.id);
-      check.onchange = () => { check.checked ? pendingScopeSelection.add(page.id) : pendingScopeSelection.delete(page.id); renderContentScopeCount(); };
-      label.append(check, node('span', page.title), node('small', page.path || ''));
-      return label;
-    }));
-  }
-  list.replaceChildren(...content);
-  renderContentScopeCount();
-}
-function renderContentScopeCount() {
-  $('contentScopeCount').textContent = tr(`已选 ${pendingScopeSelection.size} 项`, `${pendingScopeSelection.size} selected`);
-  const singleInvalid = currentAnalysisScope() === 'single' && pendingScopeSelection.size !== 1;
-  $('applyContentScope').disabled = pageSelectionBusy || !pendingScopeSelection.size || singleInvalid;
-  $('contentScopeCount').classList.toggle('scope-error', singleInvalid);
-  if (singleInvalid) $('contentScopeCount').textContent = tr('单内容单元模式必须且只能选择 1 项', 'Single-unit scope requires exactly one selection');
-}
-$('editContentScope').onclick = () => {
-  if (!project) return;
-  pendingScopeSelection = new Set(project.pages.filter(page => page.id && page.selected).map(page => page.id));
-  $('contentScopeSearch').value = '';
-  renderContentScopeChoices();
-  $('contentScopeDialog').showModal();
-  $('contentScopeSearch').focus();
-};
-$('contentScopeSearch').oninput = renderContentScopeChoices;
-$('selectAllScope').onclick = () => { for (const page of project?.pages || []) if (page.id) pendingScopeSelection.add(page.id); renderContentScopeChoices(); };
-$('clearScope').onclick = () => { pendingScopeSelection.clear(); renderContentScopeChoices(); };
-$('cancelContentScope').onclick = () => $('contentScopeDialog').close();
-$('applyContentScope').onclick = async () => {
-  if (!project || $('applyContentScope').disabled) return;
-  const id = project.id;
-  const desired = pendingScopeSelection;
-  $('applyContentScope').disabled = true; pageSelectionBusy = true;
-  try {
-    for (const page of project.pages.filter(item => item.id)) {
-      const selected = desired.has(page.id);
-      if (Boolean(page.selected) === selected) continue;
-      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected}));
-      if (project?.id !== id) return;
-      page.selected = Boolean(saved.selected);
-      if (page.selected) designQueuePageIds.add(page.id); else designQueuePageIds.delete(page.id);
-    }
-    $('contentScopeDialog').close();
-  } catch (error) {
-    $('contentScopeCount').textContent = tr(`未能保存范围：${error.message}`, `Could not save scope: ${error.message}`);
-  } finally {
-    pageSelectionBusy = false;
-    if (project?.id === id) { renderPages(); renderDesignTargets(); renderInventoryNext(); renderAvailability(); }
-  }
-};
 const inventoryInitialLimit = 4;
 let briefsDocumentView = 'shared';
 let briefsSharedEditing = false;
@@ -589,8 +522,8 @@ function renderInventoryNext() {
     }));
     const groupIds = [...new Set(scopePages.map(page => Object.hasOwn(overrides, page.id) ? overrides[page.id] : page.panelId).filter(Boolean))];
     destinations.replaceChildren(node('legend', tr('指定目标组', 'Choose a destination group')),
-      ...groupIds.map(id => { const label = node('label', '', 'panel-group-destination'); const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'panelGroupDestination'; radio.value = id; label.append(radio, node('span', id)); return label; }));
-    const newGroup = node('label', '', 'panel-group-destination'); const newGroupRadio = document.createElement('input'); newGroupRadio.type = 'radio'; newGroupRadio.name = 'panelGroupDestination'; newGroupRadio.value = '__new_group__'; newGroup.append(newGroupRadio, node('span', tr('新建分组', 'Create a group'))); destinations.append(newGroup);
+      ...groupIds.map(id => { const label = node('label', '', 'panel-group-destination'); const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'panelGroupDestination'; radio.value = id; radio.checked = destinations.querySelector('input:checked')?.value === id; label.append(radio, node('span', id)); return label; }));
+    const newGroup = node('label', '', 'panel-group-destination'); const newGroupRadio = document.createElement('input'); newGroupRadio.type = 'radio'; newGroupRadio.name = 'panelGroupDestination'; newGroupRadio.value = '__new_group__'; newGroupRadio.checked = destinations.querySelector('input:checked')?.value === '__new_group__'; newGroup.append(newGroupRadio, node('span', tr('新建分组', 'Create a group'))); destinations.append(newGroup);
     $('applyPanelGroup').disabled = !panelGroupSelection.size || busy;
   }
   const help = busy ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
@@ -600,10 +533,20 @@ function renderInventoryNext() {
   $('inventoryHandoffHelp').textContent = help;
 }
 $('restorePanelGroups').onclick = restoreSuggestedPanelGroups;
+$('panelGroupName').oninput = () => {
+  if ($('panelGroupName').value.trim()) $('panelGroupDestinations').querySelector('input[value="__new_group__"]').checked = true;
+};
+$('panelGroupDestinations').onchange = event => {
+  if (event.target.value !== '__new_group__') $('panelGroupName').value = '';
+};
 $('applyPanelGroup').onclick = () => {
   const chosen = $('panelGroupDestinations').querySelector('input:checked')?.value;
   const target = chosen === '__new_group__' ? $('panelGroupName').value.trim() : chosen;
-  if (!target || !panelGroupSelection.size || !project) return;
+  if (!target || !panelGroupSelection.size || !project) {
+    $('panelGroupHelp').textContent = !panelGroupSelection.size ? '请先勾选要调整的内容单元。' : !chosen ? '请选择已有分组或新建分组。' : '请输入新分组名称。';
+    return;
+  }
+  $('panelGroupHelp').textContent = '';
   for (const id of panelGroupSelection) savePanelGroup(id, target);
   panelGroupSelection.clear();
   renderPages(); renderInventoryNext(); renderAvailability();
@@ -943,6 +886,16 @@ function renderAvailability() {
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : pending.length ? pending.map(page => page.title).join(tr('、', ', ')) : tr('当前队列没有缺少当前稿的内容单元。', 'No queued content units need a current draft.');
   $('designProviderNotice').textContent = designProviderNotice();
+  const hasReference = Boolean(project?.artifacts.some(item => project.pages.some(page => page.id === item.page_id && page.selected && page.document?.trim())));
+  if (!hasReference && designMode === 'refine') {
+    designMode = 'create';
+    $('designModeCreate').checked = true;
+    $('designModeRefine').checked = false;
+  }
+  $('designModeRefine').disabled = !hasReference;
+  $('designRefineAvailability').textContent = hasReference ? tr('可选择已有设计稿作为底稿', 'An existing design can be used as a reference') : tr('需先选择已有设计稿', 'Select an existing design draft first');
+  $('designModeRefine').closest('.design-mode-card').classList.toggle('is-disabled', !hasReference);
+  $('designModeRefine').closest('.design-mode-card').title = hasReference ? '' : tr('需先选择已有设计稿', 'Select an existing design draft first');
   $('designModeHelp').textContent = designMode === 'create'
     ? tr('从零生成：不会发送底稿标识。', 'Create from scratch: no reference ID will be sent.')
     : referenceId ? tr('细修模式已选择底稿。', 'Refinement mode has a reference selected.')
@@ -2262,7 +2215,9 @@ function renderDesignTargets() {
   clearPrompt();
   renderArtifacts();
 }
+let designTargetTrigger;
 function openDesignTargetChoices() {
+  designTargetTrigger = $('changeDesignTarget');
   const options = $('designTargetOptions');
   const pages = project?.pages.filter(page => page.selected && page.id) || [];
   options.replaceChildren(...pages.map(page => {
@@ -2274,6 +2229,10 @@ function openDesignTargetChoices() {
   $('applyDesignTarget').disabled = !pages.length;
   $('designTargetDialog').showModal();
 }
+$('designTargetDialog').addEventListener('close', () => {
+  if (designTargetTrigger?.isConnected) designTargetTrigger.focus();
+  designTargetTrigger = undefined;
+});
 $('changeDesignTarget').onclick = openDesignTargetChoices;
 $('applyDesignTarget').onclick = () => {
   const id = $('designTargetOptions').querySelector('input:checked')?.value;
@@ -2341,7 +2300,7 @@ function setDesignMode(mode) {
   renderAvailability();
 }
 $('designModeCreate').onchange = () => setDesignMode('create');
-$('designModeRefine').onchange = () => setDesignMode('refine');
+$('designModeRefine').onchange = () => { if ($('designModeRefine').disabled) return; setDesignMode('refine'); };
 
 function designPayload() {
   return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value, ...(designMode === 'refine' && referenceId ? {base_artifact_id: referenceId} : {})};
