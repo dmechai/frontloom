@@ -1731,9 +1731,11 @@ function briefEditor(page) {
     save.textContent = busy() && !briefWrite.asDraft ? tr('保存草稿 · 保存中', 'Save draft · Saving') : tr('保存草稿', 'Save draft');
     save.setAttribute('aria-busy', String(busy() && !briefWrite.asDraft));
     const textReady = Boolean(config?.ai_configured || relayReady('text'));
-    draft.hidden = Boolean(page.document?.trim());
+    const hasSavedBrief = Boolean(page.document?.trim());
+    draft.hidden = false;
+    draft.textContent = hasSavedBrief ? tr('重新生成文档', 'Regenerate brief') : tr('生成此页文档', 'Create page brief');
     draft.disabled = locked || Boolean(briefWrite) || !sharedReady || !textReady;
-    draftHelp.textContent = draft.hidden ? '' : !sharedReady ? tr('自动起草需先保存共享方向；手写和保存不受影响。', 'AI drafting needs a saved shared direction. Manual editing and saving are available.') : !textReady ? tr('文本模型未就绪，仍可手写。', 'The text model is not ready. You can still write manually.') : '';
+    draftHelp.textContent = !sharedReady ? tr('自动起草需先保存共享方向；手写和保存不受影响。', 'AI drafting needs a saved shared direction. Manual editing and saving are available.') : !textReady ? tr('文本模型未就绪，仍可手写。', 'The text model is not ready. You can still write manually.') : hasSavedBrief ? tr('重新生成会用 AI 草稿替换当前文档；未保存的编辑也会被替换。', 'Regeneration replaces the current brief with an AI draft, including any unsaved edits.') : '';
     text.readOnly = busy() || locked;
     for (const control of tools.children) control.disabled = text.readOnly;
     status.dataset.state = busy() || locked ? 'busy' : inventoryBriefErrors.has(key) ? 'error' : dirty ? 'dirty' : page.document?.trim() ? 'saved' : 'empty';
