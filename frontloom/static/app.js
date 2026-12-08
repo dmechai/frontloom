@@ -236,8 +236,85 @@ let sharedBriefDrafts = new Map();
 let analysisAdding = false;
 const briefKey = (projectId, pageId) => JSON.stringify([projectId, pageId]);
 const currentAnalysisScope = () => $('analysisScope').value;
+function setAnalysisScope(scope) {
+  $('analysisScope').value = scope === 'single' ? 'single' : 'full';
+  $('scopeFull').setAttribute('aria-pressed', String(scope !== 'single'));
+  $('scopeSingle').setAttribute('aria-pressed', String(scope === 'single'));
+  updateAnalysisScope();
+  renderAvailability();
+}
+$('scopeFull').onclick = () => setAnalysisScope('full');
+$('scopeSingle').onclick = () => setAnalysisScope('single');
 let briefsSelectedOnly = false;
 let inventoryExpanded = false;
+const panelGroupSelection = new Set();
+let pendingScopeSelection = new Set();
+function renderContentScopeChoices() {
+  const list = $('contentScopeChoices');
+  if (!list || !project) return;
+  const query = $('contentScopeSearch').value.trim().toLowerCase();
+  const groups = new Map();
+  for (const page of project.pages.filter(item => item.id)) {
+    const group = page.panelId || tr('其他内容单元', 'Other content units');
+    groups.set(group, [...(groups.get(group) || []), page]);
+  }
+  const content = [];
+  for (const [group, pages] of groups) {
+    const matching = pages.filter(page => `${page.title} ${page.path}`.toLowerCase().includes(query));
+    if (!matching.length) continue;
+    content.push(node('h4', group, 'scope-modal-group'));
+    content.push(...matching.map(page => {
+      const label = node('label', '', 'content-scope-choice');
+      const check = document.createElement('input'); check.type = 'checkbox'; check.value = page.id; check.checked = pendingScopeSelection.has(page.id);
+      check.onchange = () => { check.checked ? pendingScopeSelection.add(page.id) : pendingScopeSelection.delete(page.id); renderContentScopeCount(); };
+      label.append(check, node('span', page.title), node('small', page.path || ''));
+      return label;
+    }));
+  }
+  list.replaceChildren(...content);
+  renderContentScopeCount();
+}
+function renderContentScopeCount() {
+  $('contentScopeCount').textContent = tr(`已选 ${pendingScopeSelection.size} 项`, `${pendingScopeSelection.size} selected`);
+  const singleInvalid = currentAnalysisScope() === 'single' && pendingScopeSelection.size !== 1;
+  $('applyContentScope').disabled = pageSelectionBusy || !pendingScopeSelection.size || singleInvalid;
+  $('contentScopeCount').classList.toggle('scope-error', singleInvalid);
+  if (singleInvalid) $('contentScopeCount').textContent = tr('单内容单元模式必须且只能选择 1 项', 'Single-unit scope requires exactly one selection');
+}
+$('editContentScope').onclick = () => {
+  if (!project) return;
+  pendingScopeSelection = new Set(project.pages.filter(page => page.id && page.selected).map(page => page.id));
+  $('contentScopeSearch').value = '';
+  renderContentScopeChoices();
+  $('contentScopeDialog').showModal();
+  $('contentScopeSearch').focus();
+};
+$('contentScopeSearch').oninput = renderContentScopeChoices;
+$('selectAllScope').onclick = () => { for (const page of project?.pages || []) if (page.id) pendingScopeSelection.add(page.id); renderContentScopeChoices(); };
+$('clearScope').onclick = () => { pendingScopeSelection.clear(); renderContentScopeChoices(); };
+$('cancelContentScope').onclick = () => $('contentScopeDialog').close();
+$('applyContentScope').onclick = async () => {
+  if (!project || $('applyContentScope').disabled) return;
+  const id = project.id;
+  const desired = pendingScopeSelection;
+  $('applyContentScope').disabled = true; pageSelectionBusy = true;
+  try {
+    for (const page of project.pages.filter(item => item.id)) {
+      const selected = desired.has(page.id);
+      if (Boolean(page.selected) === selected) continue;
+      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected}));
+      if (project?.id !== id) return;
+      page.selected = Boolean(saved.selected);
+      if (page.selected) designQueuePageIds.add(page.id); else designQueuePageIds.delete(page.id);
+    }
+    $('contentScopeDialog').close();
+  } catch (error) {
+    $('contentScopeCount').textContent = tr(`未能保存范围：${error.message}`, `Could not save scope: ${error.message}`);
+  } finally {
+    pageSelectionBusy = false;
+    if (project?.id === id) { renderPages(); renderDesignTargets(); renderInventoryNext(); renderAvailability(); }
+  }
+};
 const inventoryInitialLimit = 4;
 let briefsDocumentView = 'shared';
 let briefsSharedEditing = false;
@@ -493,18 +570,44 @@ function renderInventoryNext() {
   const tally = tr(`已选择 ${count} 个模板`, `${count} ${count === 1 ? 'template' : 'templates'} selected`);
   if ($('inventoryCandidateTally').textContent !== tally) $('inventoryCandidateTally').textContent = tally;
   const confirmed = project?.analysis?.scope ? project.analysis.inventory_confirmed === true : true;
-  const confirmButton = $('confirmInventoryScope');
-  confirmButton.hidden = !project?.analysis?.scope || confirmed;
-  confirmButton.disabled = !count || busy;
-  confirmButton.textContent = tr(`确认设计范围（预计 ${imageCount} 张图）`, `Confirm design scope (${imageCount} estimated images)`);
+  const summary = tr(`${project?.analysis?.scope === 'single' ? '单内容单元' : '全站'} · 已选 ${count} 个内容单元 · ${scopeGroups.length} 组 · 预计 ${imageCount} 张图`, `${project?.analysis?.scope === 'single' ? 'Single content unit' : 'Whole site'} · ${count} units · ${scopeGroups.length} groups · ${imageCount} images estimated`);
+  $('inventoryHandoffTitle').textContent = tr('设计范围摘要', 'Design scope summary');
+  $('inventoryHandoffHelp').textContent = `${summary}${groupPreview ? `。分组预览：${groupPreview}` : ''}`;
+  $('confirmInventoryScope').hidden = !project?.analysis?.scope || confirmed;
+  $('confirmInventoryScope').disabled = !count || busy;
+  $('confirmInventoryScope').textContent = tr('确认设计范围', 'Confirm design scope');
   $('inventoryContinue').disabled = !count || busy || !confirmed;
+  $('adjustInventoryScope').hidden = !project?.analysis?.scope;
+  const choices = $('panelGroupChoices');
+  const destinations = $('panelGroupDestinations');
+  if (choices && destinations) {
+    choices.replaceChildren(...scopePages.map(page => {
+      const label = node('label', '', 'panel-group-choice');
+      const check = document.createElement('input'); check.type = 'checkbox'; check.checked = panelGroupSelection.has(page.id); check.disabled = busy;
+      check.onchange = () => { check.checked ? panelGroupSelection.add(page.id) : panelGroupSelection.delete(page.id); $('applyPanelGroup').disabled = !panelGroupSelection.size; };
+      label.append(check, node('span', page.title)); return label;
+    }));
+    const groupIds = [...new Set(scopePages.map(page => Object.hasOwn(overrides, page.id) ? overrides[page.id] : page.panelId).filter(Boolean))];
+    destinations.replaceChildren(node('legend', tr('指定目标组', 'Choose a destination group')),
+      ...groupIds.map(id => { const label = node('label', '', 'panel-group-destination'); const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'panelGroupDestination'; radio.value = id; label.append(radio, node('span', id)); return label; }));
+    const newGroup = node('label', '', 'panel-group-destination'); const newGroupRadio = document.createElement('input'); newGroupRadio.type = 'radio'; newGroupRadio.name = 'panelGroupDestination'; newGroupRadio.value = '__new_group__'; newGroup.append(newGroupRadio, node('span', tr('新建分组', 'Create a group'))); destinations.append(newGroup);
+    $('applyPanelGroup').disabled = !panelGroupSelection.size || busy;
+  }
   const help = busy ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
     : !project ? tr('请先接入项目。', 'Connect a project first.')
       : !count ? tr('请先核对源码证据并勾选至少一个代表模板。', 'Review the source evidence and select at least one representative template.')
-        : tr(`${tally} → 预计 ${imageCount} 张图。分组：${groupPreview}。选择相同面板即可合并；缺少面板标识的内容单元会单独成组。下一步编写内容单元文档，不会生成设计稿。`, `${tally} → ${imageCount} images estimated. Groups: ${groupPreview}. Choose the same panel to combine units; units without a panel ID stay separate. Next, write content-unit briefs; no designs will be generated.`);
-  if ($('inventoryHandoffHelp').textContent !== help) $('inventoryHandoffHelp').textContent = help;
+        : `${summary}${groupPreview ? tr(`。分组预览：${groupPreview}`, `. Groups: ${groupPreview}`) : ''}${tr('。确认后再继续编写文档，不会自动生成设计稿。', '. Confirm to continue to briefs; no designs will be generated automatically.')}`;
+  $('inventoryHandoffHelp').textContent = help;
 }
 $('restorePanelGroups').onclick = restoreSuggestedPanelGroups;
+$('applyPanelGroup').onclick = () => {
+  const chosen = $('panelGroupDestinations').querySelector('input:checked')?.value;
+  const target = chosen === '__new_group__' ? $('panelGroupName').value.trim() : chosen;
+  if (!target || !panelGroupSelection.size || !project) return;
+  for (const id of panelGroupSelection) savePanelGroup(id, target);
+  panelGroupSelection.clear();
+  renderPages(); renderInventoryNext(); renderAvailability();
+};
 $('confirmInventoryScope').onclick = async () => {
   if (!project || $('confirmInventoryScope').disabled) return;
   const owner = project;
@@ -654,14 +757,14 @@ function updateAnalysisScope() {
     : tr('切换到单内容单元模式后填写。', 'Switch to single-unit mode to enter a target.');
   $('analysisNotes').required = single;
   $('analysisNotesLabel').textContent = single ? tr('目标描述（必填）', 'Redesign goal (required)') : tr('分析要求（可选）', 'Analysis instructions (optional)');
+  if (single) $('analysisNotes').closest('details').open = true;
+  else $('analysisNotes').closest('details').open = false;
+  $('scopeFull').setAttribute('aria-pressed', String(!single));
+  $('scopeSingle').setAttribute('aria-pressed', String(single));
   $('analysisNotesHelp').textContent = single ? tr('写明这一个内容单元的专属目标、要改的组件或状态；AI 会以此作为修改要求，并参考其他内容单元保持整体一致。', 'Describe the goals, components, or states specific to this content unit. AI will treat this as the requested change and use other units only for consistency.') : tr('描述希望 AI 在查找代表性内容单元时考虑的用户目标或流程。', 'Describe a user goal or journey for AI to consider when finding representative content units.');
   $('analysisNotes').placeholder = single ? tr('例如：只调整商品详情页；突出价格和规格选择，把加入购物车按钮固定在移动端底部。', 'Example: Change only product details; emphasize price and options, and pin Add to cart to the bottom on mobile.') : tr('例如：检查用户能否跨内容单元完成查找商品、加入购物车，并从错误状态恢复。', 'For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple content units.');
 }
-$('analysisScope').onchange = () => {
-  updateAnalysisScope();
-  if (currentAnalysisScope() === 'single') $('analysisNotes').closest('details').open = true;
-  renderAvailability();
-};
+$('analysisScope').onchange = () => setAnalysisScope(currentAnalysisScope());
 $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 updateAnalysisScope();
 function updateBriefsNavigation() {
@@ -805,6 +908,8 @@ function renderAvailability() {
   $('analyzeBtn').disabled = !project || projectConnecting || !textOk || targetNeeded || operationBusy;
   $('analyzeBtn').setAttribute('aria-busy', String(inventoryBusy()));
   $('analysisScope').disabled = inventoryBusy();
+  $('scopeFull').disabled = inventoryBusy();
+  $('scopeSingle').disabled = inventoryBusy();
   $('targetPage').disabled = !singleScope || inventoryBusy();
   $('analysisNotes').readOnly = inventoryBusy();
   const blocker = !project ? tr('连接项目后可盘点。', 'Connect a project to start an inventory.')
@@ -1171,6 +1276,8 @@ $('reconnectProject').onclick = () => {
 async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`)); }
 function openProject(data) {
   if (project?.id !== data.id) {
+    panelGroupSelection.clear();
+    pendingScopeSelection.clear();
     updateBriefsDocumentView('shared', false);
     for (const id of ['specPageToolsToggle']) {
       const toggle = $(id);
@@ -1575,27 +1682,7 @@ function renderPages() {
       else openInventoryBrief(page.id);
     });
     if (page.id && document.body.dataset.workspaceStage === 'inventory') {
-      const overrides = panelGroupOverrides();
-      const groupPicker = node('label', '', 'inventory-only');
-      groupPicker.append(node('span', tr('面板分组', 'Panel group')));
-      const select = document.createElement('select');
-      select.dataset.briefControl = `panel-group:${page.id}`;
-      select.disabled = inventoryBusy() || pageSelectionBusy;
-      select.setAttribute('aria-label', tr(`设置「${page.title}」的面板分组`, `Set panel group for “${page.title}”`));
-      const candidates = [...new Set(pages.map(item => item.panelId).filter(Boolean))];
-      const suggested = page.panelId || `single:${page.id}`;
-      const current = Object.hasOwn(overrides, page.id) ? overrides[page.id] : suggested;
-      for (const groupId of candidates) {
-        const option = document.createElement('option'); option.value = groupId;
-        option.textContent = tr(`面板：${groupId}`, `Panel: ${groupId}`); select.append(option);
-      }
-      const alone = document.createElement('option'); alone.value = `single:${page.id}`; alone.textContent = tr('单独一图（拆分）', 'Separate image (split)'); select.append(alone);
-      if (!candidates.includes(current) && current !== `single:${page.id}`) {
-        const custom = document.createElement('option'); custom.value = current; custom.textContent = tr(`自定义组：${current}`, `Custom group: ${current}`); select.append(custom);
-      }
-      select.value = candidates.includes(current) || current === `single:${page.id}` ? current : `single:${page.id}`;
-      select.onchange = () => { savePanelGroup(page.id, select.value); renderPages(); renderInventoryNext(); };
-      groupPicker.append(select, node('small', tr('选择相同面板可合并；缺少面板标识的内容单元默认独立，也可手动合并。', 'Choose the same panel to combine units. Units without a panel ID stay separate by default, but can be grouped manually.'), 'inventory-help')); type.append(groupPicker);
+      type.append(node('small', page.panelId ? tr(`AI 分组：${page.panelId}`, `AI group: ${page.panelId}`) : tr('AI 分组：单独成组（无面板标识）', 'AI group: separate (no panel ID)'), 'inventory-help'));
     }
     row.append(choiceLabel, type);
     choice.onchange = async () => {
@@ -2066,6 +2153,17 @@ $('analyzeBtn').onclick = async () => {
     if (project?.id === id) {
       const data = await api(`/projects/${enc(id)}`);
       if (project?.id === id) {
+        const recommended = data.pages.filter(page => page.id && page.recommended);
+        const alreadyChosen = data.pages.some(page => page.id && page.selected);
+        const initialTargets = scope === 'single'
+          ? [data.pages.find(page => page.id && page.focus) || data.pages.find(page => page.id && (page.path === target || page.path.includes(target) || page.title.includes(target))) || (recommended.length === 1 ? recommended[0] : null)].filter(Boolean)
+          : recommended;
+        if (!alreadyChosen && initialTargets.length) {
+          for (const page of initialTargets) {
+            const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected: true}));
+            page.selected = Boolean(saved.selected);
+          }
+        }
         analysisOutcome = {owner: data, state: 'ready'};
         const newPageIds = new Set((data.pages || []).map(page => page.id));
         const removedPages = previousPages.filter(page => page.id && !newPageIds.has(page.id));
@@ -2129,11 +2227,15 @@ function renderDesignTargets() {
   if (!picker.options.length) picker.add(new Option(tr('尚未选择内容单元', 'No content units selected'), ''));
   if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
   else {
-    const ready = project.pages.find(page => page.selected && page.document?.trim());
-    if (ready) picker.value = ready.id;
+    const recommended = project.pages.find(page => page.selected && page.recommended && page.document?.trim());
+    picker.value = recommended?.id || '';
+    if (previous && !picker.value) $('designTargetRecommendation').textContent = tr('原目标已不在当前范围。请返回调整范围，或明确更换目标。', 'Previous target is outside the current scope. Adjust scope or explicitly choose another target.');
   }
   picker.disabled = !picker.value;
   if (previous !== picker.value) $('designNotes').value = project.pages.find(page => page.id === picker.value)?.design_notes || '';
+  const targetPage = project.pages.find(page => page.id === picker.value);
+  $('designTargetName').textContent = targetPage?.title || tr('尚未选择内容单元', 'No content unit selected');
+  $('designTargetRecommendation').textContent = targetPage?.recommended ? tr('★ AI 推荐目标 · 可随时更换', '★ AI-recommended target · change any time') : tr('当前设计范围中的目标', 'Target in the current design scope');
   const queue = $('designQueueTargets');
   queue.replaceChildren();
   for (const page of project.pages.filter(item => item.selected)) {
@@ -2159,7 +2261,31 @@ function renderDesignTargets() {
   clearPrompt();
   renderArtifacts();
 }
+function openDesignTargetChoices() {
+  const options = $('designTargetOptions');
+  const pages = project?.pages.filter(page => page.selected && page.id) || [];
+  options.replaceChildren(...pages.map(page => {
+    const label = node('label', '', 'design-target-option');
+    const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'designTargetChoice'; radio.value = page.id; radio.checked = page.id === $('designTarget').value;
+    label.append(radio, node('span', page.title), ...(page.recommended ? [node('small', tr('AI 推荐', 'AI pick'))] : []));
+    return label;
+  }));
+  $('applyDesignTarget').disabled = !pages.length;
+  $('designTargetDialog').showModal();
+}
+$('changeDesignTarget').onclick = openDesignTargetChoices;
+$('applyDesignTarget').onclick = () => {
+  const id = $('designTargetOptions').querySelector('input:checked')?.value;
+  if (!id) return;
+  selectDesignTarget(id);
+  $('designTargetDialog').close();
+};
 function selectDesignTarget(id, preserveOverview = false) {
+  const match = project.pages.find(page => page.selected && page.id === id);
+  if (!match) {
+    $('designTargetRecommendation').textContent = tr('原目标已不在当前设计范围，请先调整范围或明确选择其他目标。', 'The previous target is outside the current scope. Adjust scope or explicitly choose another target.');
+    return;
+  }
   if (!preserveOverview) overview = false;
   if ($('designNotes').dataset.pageId !== id) {
     compareDesignId = undefined;
@@ -2193,7 +2319,7 @@ function setDesignInspector(open, trigger = document.activeElement) {
     $('designInspectorFeedback').classList.add('hidden');
     dialog.showModal();
   }
-  $('designNotes').focus();
+  $('designModeCreate').focus();
 }
 $('canvasInspector').addEventListener('close', () => {
   const trigger = designInspectorReturn;
@@ -2459,6 +2585,15 @@ function renderDesignSidebar(pages, page, versions, selected) {
     base.dataset.options = baseOptions;
     base.dataset.context = baseContext;
   }
+  const baseOptionsUI = $('designBaseOptions');
+  baseOptionsUI.replaceChildren(...[
+    ['', tr('不使用底稿', 'No revision base')], ...[...versions].reverse().map(item => [item.id, `${designVersionName(item, versions)}${item === latest ? tr(' · 最新版', ' · Latest') : ''}`]),
+  ].map(([id, title]) => {
+    const label = node('label', '', 'design-base-option');
+    const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'designBaseChoice'; radio.value = id; radio.checked = base.value === id;
+    radio.onchange = () => { base.value = id; };
+    label.append(radio, node('span', title)); return label;
+  }));
   $('designBaseField').hidden = !versions.length;
   const approval = $('designApprovalSummary');
   approval.replaceChildren(node('span', selected ? `${designVersionName(selected, versions)} · ${selected === latest ? tr('当前内容单元最新版', 'Latest for this content unit') : tr('历史版本', 'Earlier version')}` : tr('暂无版本', 'No version yet')));
@@ -2513,12 +2648,16 @@ function renderOrphanDesignArchive() {
     const title = item.prompt?.match(/^Design a frontend visual for (.+?)\./m)?.[1] || tr(`旧内容单元稿件 ${item.id}`, `Legacy content-unit design ${item.id}`);
     row.append(node('strong', `${title} · ${designVersionName(item)}`), node('span', tr('⊘ 未关联内容单元', '⊘ Unlinked'), 'design-draft-tag'));
     row.append(button(tr('预览', 'Preview'), () => previewImage(item, `${title} · ${item.id}`)));
-    const select = document.createElement('select');
+    const select = document.createElement('fieldset');
+    select.className = 'orphan-design-targets';
     select.setAttribute('aria-label', tr(`将「${title}」关联到内容单元`, `Link “${title}” to a page`));
-    select.append(new Option(tr('选择已保存文档的内容单元…', 'Choose a content unit with a saved brief…'), ''));
-    for (const page of targets) select.append(new Option(page.title, page.id));
-    const label = node('label', tr('所属内容单元', 'Destination page'));
-    label.append(select);
+    select.append(node('legend', tr('所属内容单元', 'Destination content unit')));
+    for (const page of targets) {
+      const option = node('label', '', 'orphan-design-target');
+      const radio = document.createElement('input'); radio.type = 'radio'; radio.name = `orphan-target-${item.id}`; radio.value = page.id;
+      option.append(radio, node('span', page.title)); select.append(option);
+    }
+    const label = select;
     const link = node('button', tr('重新关联', 'Relink'), 'quiet');
     link.type = 'button';
     link.disabled = !targets.length || orphanLinks.has(item);
@@ -2526,7 +2665,8 @@ function renderOrphanDesignArchive() {
     link.onclick = async () => {
       if (orphanLinks.has(item)) return;
       const owner = project;
-      const target = targets.find(page => page.id === select.value);
+      const targetId = row.querySelector('input:checked')?.value;
+      const target = targets.find(page => page.id === targetId);
       if (!target) {
         implementationText('designLinkFeedback', tr('请选择要关联的内容单元。', 'Choose a destination page.'));
         return;
@@ -2589,6 +2729,10 @@ function renderArtifacts() {
   const comparePicker = $('designCompareWith');
   comparePicker.replaceChildren(...alternatives.map(item => new Option(designVersionName(item, versions), item.id)));
   if (compared) comparePicker.value = compared.id;
+  $('designCompareOptions').replaceChildren(...alternatives.map(item => {
+    const option = button(designVersionName(item, versions), () => { comparePicker.value = item.id; compareDesignId = item.id; renderArtifacts(); renderAvailability(); }, 'quiet design-compare-option');
+    option.setAttribute('aria-pressed', String(item.id === compared?.id)); return option;
+  }));
   implementationText('designCompareHelp', page && !overview && !compared ? (selected
     ? tr('当前只有一个版本。生成或导入新稿后即可比较。', 'There is only one version. Generate or import another to compare.')
     : tr('生成或导入至少两个版本后即可比较。', 'Generate or import at least two versions to compare.')) : '');
@@ -2611,10 +2755,13 @@ function renderArtifacts() {
   renderDesignSidebar(pages, page, versions, selected);
   renderOrphanDesignArchive();
   $('revisionBase').classList.toggle('hidden', !reference);
-  if (reference) $('revisionBase').replaceChildren(
-    node('span', tr(`细修底稿：${designVersionName(reference, versions)}`, `Revision base: ${designVersionName(reference, versions)}`)),
-    button(tr('取消底稿', 'Clear base'), () => chooseReference(undefined)),
-  );
+  if (reference) {
+    const preview = document.createElement('img');
+    preview.src = imageURL(reference); preview.alt = tr('当前细修底稿缩略图', 'Current refinement reference thumbnail'); preview.className = 'revision-base-thumb';
+    $('revisionBase').replaceChildren(preview,
+      node('span', tr(`细修底稿：${designVersionName(reference, versions)}`, `Revision base: ${designVersionName(reference, versions)}`)),
+      button(tr('取消底稿', 'Clear base'), () => chooseReference(undefined)));
+  }
   const cards = onCanvas.map(({entry, artifact}) => {
     const name = artifact ? designVersionName(artifact) : '';
     const title = overview || !artifact ? entry.title : `${entry.title} · ${name}`;
@@ -3470,7 +3617,20 @@ function finishDesignJob(id, timer, message, failed) {
   }
   renderAvailability();
 }
-async function generateDesign(payload = project && designPayload()) {
+  let confirmResolve;
+  $('designConfirmDialog').addEventListener('close', () => { if (confirmResolve) { confirmResolve(false); confirmResolve = undefined; } });
+  function confirmDesignAction({title, summary, details = '', provider = designProviderNotice()}) {
+    $('designConfirmTitle').textContent = title;
+    $('designConfirmSummary').textContent = summary;
+    $('designConfirmDetailText').textContent = details;
+    $('designConfirmDetails').hidden = !details;
+    $('designConfirmProvider').textContent = provider;
+    $('acceptDesignConfirm').textContent = title.includes('细修') ? tr('确认细修', 'Confirm refinement') : tr('确认并生成', 'Confirm and generate');
+    return new Promise(resolve => { confirmResolve = resolve; $('designConfirmDialog').showModal(); });
+  }
+  $('acceptDesignConfirm').onclick = () => { const resolve = confirmResolve; confirmResolve = undefined; $('designConfirmDialog').close(); resolve?.(true); };
+  $('cancelDesignConfirm').onclick = () => $('designConfirmDialog').close();
+  async function generateDesign(payload = project && designPayload()) {
   if (!project || !payload || payload.project_id !== project.id || generating || !(config?.ai_configured || relayReady('image')) || !project.analysis?.design_brief?.trim()) return;
   const selectedPage = project.pages.find(page => page.id === payload.page_id && page.selected);
   if (!selectedPage?.document?.trim() || (payload.base_artifact_id && !payload.prompt.trim())) return;
@@ -3478,7 +3638,7 @@ async function generateDesign(payload = project && designPayload()) {
   if (payload.base_artifact_id && base?.page_id !== selectedPage.id) return;
   const message = base ? tr(`细修「${selectedPage.title}」的${designVersionName(base)}？`, `Refine ${designVersionName(base)} for “${selectedPage.title}”?`)
     : tr(`为「${selectedPage.title}」生成一张图？`, `Generate one image for “${selectedPage.title}”?`);
-  if (!confirm(`${message}\n\n${designProviderNotice()}`)) return;
+  if (!await confirmDesignAction({title: base ? tr('确认细修设计稿', 'Confirm design refinement') : tr('确认启动生图', 'Confirm image generation'), summary: message, details: base ? `${tr('细修底稿：', 'Reference: ')}${designVersionName(base)}` : '', provider: designProviderNotice()})) return;
   const id = payload.project_id;
   setDesignInspector(false);
   $('generationProgressText').textContent = base ? tr(`正在细修：${selectedPage.title}`, `Refining: ${selectedPage.title}`) : tr(`正在生成：${selectedPage.title}`, `Generating: ${selectedPage.title}`);
@@ -3581,7 +3741,7 @@ function savePanelGroup(pageId, groupId) {
   try { localStorage.setItem(`frontloom-panel-groups:${project.id}`, JSON.stringify(overrides)); } catch { /* Group edits remain usable in memory only where storage is unavailable. */ }
 }
 function restoreSuggestedPanelGroups() {
-  if (!Object.keys(overrides).length) { implementationText('inventoryHandoffHelp', tr('当前已使用 AI 建议分组。', 'AI-suggested groups are already in use.')); return; }
+  if (!Object.keys(panelGroupOverrides()).length) { implementationText('inventoryHandoffHelp', tr('当前已使用 AI 建议分组。', 'AI-suggested groups are already in use.')); return; }
   try { localStorage.removeItem(`frontloom-panel-groups:${project.id}`); } catch { /* Storage is optional. */ }
   renderPages(); renderInventoryNext(); renderAvailability();
   implementationText('inventoryHandoffHelp', tr('已恢复 AI 建议分组；预计图数已更新。', 'Restored AI-suggested groups; the image estimate has been updated.'));
@@ -3593,8 +3753,6 @@ async function runDesignBatch(pages) {
   const missingBrief = pages.some(page => !page.document?.trim());
   if (missingBrief && !(config?.ai_configured || relayReady('text'))) return;
   const batches = groupDesignPages(pages);
-  const names = batches.map(group => `${designGroupLabel(group)}: ${group.map(page => page.title).join(tr('、', ', '))}`).join('\n');
-  const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
   const overrides = panelGroupOverrides();
   const manuallyGrouped = pages.some(page => Object.hasOwn(overrides, page.id));
   const coveredPages = pages.filter(page => Object.hasOwn(overrides, page.id));
@@ -3610,7 +3768,8 @@ async function runDesignBatch(pages) {
         : allManualSplits
           ? tr('手动拆分为独立图片生成。', 'Generate as separate images from manual splits.')
           : tr('按手动调整后的分组生成。', 'Generate using the manually adjusted groups.');
-  if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个内容单元：\n${names}`, `Generate ${batches.length} images for ${pages.length} content units:\n${names}`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
+  const detailText = batches.map(group => `${designGroupLabel(group)}: ${group.map(page => page.title).join(tr('、', ', '))}`).join('\n');
+  if (!await confirmDesignAction({title: tr('确认批量生图', 'Confirm batch generation'), summary: tr(`将生成 ${batches.length} 张图，涉及 ${pages.length} 个内容单元。${missingBrief ? `缺失的功能文档将先由 ${designProvider('text')} 起草。` : ''}`, `Generate ${batches.length} images for ${pages.length} content units?${missingBrief ? ` Missing briefs will first be drafted by ${designProvider('text')}.` : ''}`), details: `${mergeNotice}\n${detailText}`, provider: designProviderNotice()})) return;
   const id = project.id;
   const notesByPage = new Map(pages.map(page => [page.id, page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '')]));
   if (pages.length > 1) overview = true;

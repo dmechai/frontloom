@@ -278,8 +278,12 @@
     <p class="inventory-task-description" data-en="Analyze the connected project’s source to identify representative content unit templates.">分析当前已连接项目的源码，识别代表性内容单元模板。</p>
     <div class="inventory-scope-line">
       <div>
-        <label id="briefsScopeTitle" for="analysisScope" data-en="Redesign scope">改版范围</label>
-        <select id="analysisScope">
+        <label id="briefsScopeTitle" data-en="Redesign scope">改版范围</label>
+        <div class="scope-choice-cards" role="group" aria-labelledby="briefsScopeTitle">
+          <button class="scope-choice-card" id="scopeFull" type="button" aria-pressed="true"><span aria-hidden="true">✦</span><strong>全站改版</strong><small>跨内容单元统一调整</small></button>
+          <button class="scope-choice-card" id="scopeSingle" type="button" aria-pressed="false"><span aria-hidden="true">◎</span><strong>单内容单元</strong><small>聚焦一个目标，其余仅作参考</small></button>
+        </div>
+        <select id="analysisScope" hidden aria-hidden="true" tabindex="-1">
           <option value="full" data-en="Whole site">全站改版</option>
           <option value="single" data-en="single content unit">单内容单元设计</option>
         </select>
@@ -333,6 +337,7 @@
         <button id="briefsSelectedPages" type="button" aria-pressed="false" aria-controls="pageList"></button>
       </div>
       <p id="briefsSelectedCount" class="briefs-meta" role="status"></p>
+      <button id="editContentScope" class="quiet" type="button" aria-haspopup="dialog" aria-controls="contentScopeDialog">调整内容范围</button>
       <p class="briefs-meta" data-en="These are representative content unit types, not the site’s total route count. Check the source evidence before adjusting the selection.">这里列出代表性内容单元类型，不是站点内容单元总数。调整范围前，请核对源码证据。</p>
       <div id="pageList" role="region" aria-labelledby="briefsListTitle"></div>
       <button class="quiet inventory-more" id="inventoryMore" type="button" aria-controls="pageList" aria-expanded="false" hidden></button>
@@ -399,9 +404,10 @@
     </div>
   </div>
   <section class="briefs-card inventory-handoff inventory-only" aria-labelledby="inventoryHandoffTitle">
-    <div><h3 id="inventoryHandoffTitle"><span aria-hidden="true">→</span> <span data-en="Next: documentation">下一步：文档</span></h3><p id="inventoryHandoffHelp"></p><button class="quiet hidden" id="restorePanelGroups" type="button"></button></div>
-    <button class="quiet" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp">确认设计范围</button>
-    <button class="primary briefs-primary" id="inventoryContinue" type="button" disabled aria-describedby="inventoryHandoffHelp"><span data-en="Continue to documentation">继续编写文档</span><span aria-hidden="true">→</span></button>
+    <div><h3 id="inventoryHandoffTitle">设计范围摘要</h3><p id="inventoryHandoffHelp"></p><button class="quiet hidden" id="restorePanelGroups" type="button"></button>
+      <details class="panel-group-editor"><summary>调整分组</summary><p>勾选多个内容单元，再选择目标组并应用；没有面板标识的内容单元默认独立成组。</p><div id="panelGroupChoices"></div><fieldset id="panelGroupDestinations"><legend>指定目标组</legend></fieldset><label for="panelGroupName">新组名称（可选）</label><input id="panelGroupName" type="text" maxlength="60" placeholder="例如：商品详情状态"><button id="applyPanelGroup" class="quiet" type="button" disabled>应用分组</button></details>
+    </div>
+    <div class="inventory-handoff-actions"><a class="quiet" href="#briefs" id="adjustInventoryScope">返回调整</a><button class="quiet" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp">确认设计范围</button><button class="primary briefs-primary" id="inventoryContinue" type="button" disabled aria-describedby="inventoryHandoffHelp">继续编写文档 →</button></div>
   </section>
   <section class="spec-only spec-handoff" aria-labelledby="specHandoffTitle">
     <div>
@@ -485,7 +491,7 @@
             <p id="designHint" class="design-canvas-context" role="status" aria-atomic="true" tabindex="-1"></p>
           </div>
           <p id="designCompareHelp" class="design-help"></p>
-          <div id="designCompareField" class="design-compare-field" hidden><label for="designCompareWith" data-en="Compare current preview with">将当前预览与此版本比较</label><select id="designCompareWith" aria-controls="artifactGrid"></select></div>
+          <div id="designCompareField" class="design-compare-field" hidden><span data-en="Compare current preview with">将当前预览与此版本比较</span><div id="designCompareOptions" role="group" aria-label="选择对比版本"></div><select id="designCompareWith" hidden aria-hidden="true" tabindex="-1" aria-controls="artifactGrid"></select></div>
           <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designCanvasHeading" aria-describedby="designCanvasHelp"><div id="artifactGrid"></div><p id="canvasEmpty" class="canvas-empty"></p></div>
           <details class="design-canvas-help"><summary data-en="Canvas controls">画布操作说明</summary><p id="designCanvasHelp" data-en="Pan by dragging the background, or focus the canvas and use the arrow keys to see more of a tall image or reach the next column. Use + or − to zoom and 0 to fit all. Move a draft by dragging its title or using arrow keys while the title is focused.">拖动空白处，或聚焦画布后用方向键平移，可查看长图下半部分或下一列。按 + 或 − 缩放，按 0 适合全部。拖动稿件标题，或聚焦标题后用方向键移动稿件。</p></details>
         </section>
@@ -520,10 +526,11 @@
           <div class="design-side-heading"><h3 id="designHistoryTitle" class="design-heading" data-en="Version list">版本列表</h3></div>
           <ul id="designVersionList" class="design-list"></ul>
         </section>
-        <div id="designBaseField" class="design-base-field" hidden>
-          <label for="designSidebarBase" data-en="Revision base (optional)">修订底稿（可选）</label>
-          <select id="designSidebarBase" aria-describedby="designRevisionModelHelp"></select>
-        </div>
+          <div id="designBaseField" class="design-base-field" hidden>
+            <span data-en="Revision base (optional)">修订底稿（可选）</span>
+            <div id="designBaseOptions" class="design-base-options" role="group" aria-label="选择修订底稿"></div>
+            <select id="designSidebarBase" hidden aria-hidden="true" tabindex="-1" aria-describedby="designRevisionModelHelp"></select>
+          </div>
         <details class="design-disclosure" open><summary><span data-en="Design scope">设计范围</span> <span id="designPageCount"></span></summary><ul id="designPageList" class="design-list"></ul></details>
         <section id="orphanDesignArchive" class="design-surface orphan-design-archive hidden" aria-labelledby="orphanDesignTitle">
       <h3 id="orphanDesignTitle" class="design-heading" data-en="Unlinked legacy designs">未关联的历史设计稿</h3>
@@ -540,12 +547,13 @@
     </section>
     <dialog id="canvasInspector" class="design-inspector design-surface" aria-labelledby="canvasInspectorTitle">
           <div class="design-side-heading"><h3 class="design-heading" id="canvasInspectorTitle">当前内容单元设置</h3><button id="closeCanvasInspector" class="quiet" type="button" data-close="canvasInspector" data-en="Close">关闭</button></div>
-          <label for="designTarget" data-en="content unit to generate or refine">生图或细修的内容单元</label><select id="designTarget"></select>
-          <fieldset class="design-mode"><legend data-en="Generation mode">生成方式</legend><label><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span data-en="Create from scratch">从零生成</span></label><label><input type="radio" name="designMode" id="designModeRefine" value="refine"><span data-en="Refine a reference">参考图细修</span></label></fieldset>
+          <span class="design-target-label" data-en="content unit to generate or refine">生图或细修的内容单元</span>
+          <div class="design-target-card"><strong id="designTargetName">尚未选择内容单元</strong><small id="designTargetRecommendation">AI 会依据当前设计范围推荐目标</small><button id="changeDesignTarget" class="quiet" type="button" aria-haspopup="dialog" aria-controls="designTargetDialog">更换目标</button></div>
+          <select id="designTarget" hidden aria-hidden="true" tabindex="-1"></select>
+          <fieldset class="design-mode"><legend data-en="Generation mode">生成方式</legend><label class="design-mode-card"><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span aria-hidden="true">✦</span><span><strong data-en="Create from scratch">从零生成</strong><small>AI 推荐：没有底稿时从零生成</small></span></label><label class="design-mode-card"><input type="radio" name="designMode" id="designModeRefine" value="refine"><span aria-hidden="true">↗</span><span><strong data-en="Refine a reference">参考图细修</strong><small>基于选定的已有设计稿进行迭代</small></span></label></fieldset>
+          <details class="design-additions"><summary>设计补充（可选）</summary><label for="designNotes" id="designNotesLabel" data-en="Content-unit-specific style additions or exceptions (optional)">当前内容单元风格补充/例外（可选）</label><textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this content unit’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea></details>
           <p id="designModeHelp" class="design-help" role="status"></p>
           <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
-          <label for="designNotes" id="designNotesLabel" data-en="Content-unit-specific style additions or exceptions (optional)">当前内容单元风格补充/例外（可选）</label>
-          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this content unit’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea>
           <p id="designStyleSummary" class="design-help" role="status"></p>
           <p id="designStyleConflict" class="design-help design-style-conflict hidden" role="alert"></p>
           <p id="designProviderNotice" class="design-help"></p>
@@ -719,6 +727,22 @@
     </div></div>
   </div>
   <form method="dialog" class="model-footer"><p id="relayStatus" role="status" class="hidden"></p><button class="primary" data-en="Done">完成</button></form>
+</dialog>
+<dialog id="contentScopeDialog" class="design-choice-dialog" aria-labelledby="contentScopeTitle">
+  <div class="design-dialog-head"><h3 id="contentScopeTitle">调整内容范围</h3><button type="button" class="quiet" data-close="contentScopeDialog">关闭</button></div>
+  <label for="contentScopeSearch">搜索内容单元</label><input id="contentScopeSearch" type="search" placeholder="输入名称或路径">
+  <div class="scope-modal-tools"><button type="button" class="quiet" id="selectAllScope">全选</button><button type="button" class="quiet" id="clearScope">清空</button><span id="contentScopeCount" role="status"></span></div>
+  <div id="contentScopeChoices" class="content-scope-choices"></div>
+  <div class="actions"><button type="button" class="quiet" id="cancelContentScope">取消</button><button type="button" class="primary" id="applyContentScope">应用范围</button></div>
+</dialog>
+<dialog id="designTargetDialog" class="design-choice-dialog" aria-labelledby="designTargetDialogTitle">
+  <div class="design-dialog-head"><h3 id="designTargetDialogTitle">更换生图目标</h3><button type="button" class="quiet" data-close="designTargetDialog">关闭</button></div>
+  <p>请选择当前设计范围内的内容单元。</p><div id="designTargetOptions" class="design-target-options"></div>
+  <div class="actions"><button type="button" class="quiet" data-close="designTargetDialog">取消</button><button type="button" class="primary" id="applyDesignTarget" disabled>应用目标</button></div>
+</dialog>
+<dialog id="designConfirmDialog" class="design-choice-dialog" aria-labelledby="designConfirmTitle">
+  <h3 id="designConfirmTitle">确认启动生图</h3><p id="designConfirmSummary"></p><details id="designConfirmDetails"><summary>查看分组明细</summary><div id="designConfirmDetailText"></div></details><p id="designConfirmProvider"></p>
+  <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=4" defer></script>
 <script src="/static/app.js?v=69" defer></script>
