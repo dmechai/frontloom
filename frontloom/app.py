@@ -58,26 +58,6 @@ class Settings(BaseSettings):
 
 settings = Settings()
 settings.data_dir.mkdir(parents=True, exist_ok=True)
-_MODEL_CONFIG_LOCK = Lock()
-
-
-def read_model_config() -> dict[str, str]:
-    try:
-        saved = json.loads((settings.data_dir / "model_config.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return saved if isinstance(saved, dict) else {}
-
-
-def effective_model_config() -> dict[str, str]:
-    saved = read_model_config()
-    defaults = {"model_base_url": "https://api.openai.com/v1", "model_api_key": "", "model_name": "gpt-4o-mini", "image_model": "gpt-image-1"}
-    # BaseSettings marks values supplied by environment or .env as explicitly set.
-    values: dict[str, str] = {}
-    for field, default in defaults.items():
-        configured = str(getattr(settings, field))
-        values[field] = configured if field in settings.model_fields_set and configured else str(saved.get(field, default))
-    return values
 
 DESIGN_CONTRACT_GUIDE = """
 Shared visual contract (source of truth for every page):
@@ -318,9 +298,8 @@ def channel(request: Request | None, capability: Literal["text", "image"]) -> tu
     selected = browser_channel(request, capability)
     if selected:
         return selected
-    configured = effective_model_config()
-    model = configured["image_model"] if capability == "image" else configured["model_name"]
-    return configured["model_base_url"].rstrip("/"), configured["model_api_key"], model, "openai"
+    model = settings.image_model if capability == "image" else settings.model_name
+    return settings.model_base_url.rstrip("/"), settings.model_api_key, model, "openai"
 
 
 def versioned_base(base: str, version: str) -> str:
@@ -488,7 +467,7 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
     input_bytes = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + sum(len(image) * 3 // 4 for image in images)
     base, api_key, model, protocol = channel(request, "text")
     if not api_key:
-        raise HTTPException(503, "Configure a model API key in Server model settings.")
+        raise HTTPException(503, "Configure the text relay endpoint and API key in Model settings.")
     headers = {"Authorization": f"Bearer {api_key}"}
     base_v1 = versioned_base(base, "v1")
     if protocol == "gemini":
@@ -707,50 +686,14 @@ def api_version() -> dict[str, str]:
     return {"version": "unavailable"}
 
 
-class ModelConfigInput(BaseModel):
-    model_base_url: str = Field(min_length=1, max_length=300)
-    model_api_key: str = Field(default="", max_length=500)
-    model_name: str = Field(min_length=1, max_length=120)
-    image_model: str = Field(min_length=1, max_length=120)
-
-
-@app.get("/api/model-config")
-def get_model_config() -> dict[str, Any]:
-    values = effective_model_config()
-    return {"configured": bool(values["model_api_key"]), "model_base_url": values["model_base_url"], "model_name": values["model_name"], "image_model": values["image_model"]}
-
-
-@app.put("/api/model-config")
-def put_model_config(payload: ModelConfigInput) -> dict[str, bool]:
-    values = payload.model_dump()
-    values["model_base_url"] = relay_base(values["model_base_url"])
-    if values["model_api_key"]:
-        values["model_api_key"] = _valid_key(values["model_api_key"])
-    else:
-        values["model_api_key"] = effective_model_config()["model_api_key"]
-    if not values["model_api_key"]:
-        raise HTTPException(422, "API key is required to enable model features.")
-    with _MODEL_CONFIG_LOCK:
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        path = settings.data_dir / "model_config.json"
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=settings.data_dir, prefix=".model_config.", suffix=".tmp", delete=False) as output:
-            json.dump(values, output, ensure_ascii=False, indent=2)
-            output.flush()
-            os.fsync(output.fileno())
-            temporary = Path(output.name)
-        os.replace(temporary, path)
-    return {"configured": True}
-
-
 @app.get("/api/config")
 def config() -> dict[str, Any]:
-    model_values = effective_model_config()
     return {
-        "ai_configured": bool(model_values["model_api_key"]),
+        "ai_configured": bool(settings.model_api_key),
         "channel_configurable": settings.allow_browser_channel,
-        "default_base_url": model_values["model_base_url"],
-        "default_image_model": model_values["image_model"],
-        "default_text_model": model_values["model_name"],
+        "default_base_url": settings.model_base_url,
+        "default_image_model": settings.image_model,
+        "default_text_model": settings.model_name,
         "isolated_workspace": settings.isolate_browser_workspaces,
         "roots": [str(p) for p in settings.roots],
         "browse_root": "/host" if Path("/host").is_dir() else "",
@@ -1230,7 +1173,7 @@ async def generate_design(payload: GenerateInput, request: Request) -> dict[str,
     prompt, metadata, reference = design_request(payload)
     base, api_key, image_model, protocol = channel(request, "image")
     if not api_key:
-        raise HTTPException(503, "Configure a model API key in Server model settings.")
+        raise HTTPException(503, "Configure the image relay endpoint and API key in Model settings.")
     if protocol == "gemini":
         parts = [{"text": prompt}]
         if reference:
