@@ -320,7 +320,7 @@ function updateBriefsInventoryFilter() {
   const empty = briefsSelectedOnly && !selected && pages.length > 0;
   const recommendedCount = pages.filter(page => page.recommended).length;
   $('briefsFilteredEmpty').textContent = empty ? tr(`还未选择任何模板，AI 推荐了 ${recommendedCount} 个，点击下方按钮全部选入。`, `No templates selected. AI recommended ${recommendedCount}; select all below.`) : tr('尚未选择页面。请从盘点清单勾选。', 'No pages selected. Choose pages from the inventory.');
-  $('selectRecommendedPages').classList.toggle('hidden', !empty || !recommendedCount);
+  $('selectRecommendedPages').classList.toggle('hidden', !recommendedCount);
   $('selectRecommendedPages').textContent = tr(`将 AI 推荐的 ${recommendedCount} 个页面全部选入`, `Select all ${recommendedCount} AI recommendations`);
   $('pageList').classList.toggle('hidden', empty);
   $('briefsFilteredEmpty').classList.toggle('hidden', !empty);
@@ -1300,7 +1300,7 @@ function renderInventoryStatus() {
   summaryPanel.dataset.state = pages.length && !missing && state === 'ready' ? 'ready' : 'review';
   $('inventorySummaryMark').textContent = summaryPanel.dataset.state === 'ready' ? '✓' : 'ⓘ';
   const scanCoverage = Number(project?.analysis?.scanned_snippet_count || 0);
-  const lead = !pages.length ? tr('没有可用候选。可重新分析或检查项目接入。', 'No usable candidates. Run analysis again or check project setup.')
+  const lead = !pages.length ? tr(`没有可用候选。本次扫描覆盖 ${scanCoverage} 个文件片段。可重新分析或检查项目接入。`, `No usable candidates. This scan covered ${scanCoverage} file excerpts. Run analysis again or check project setup.`)
     : [state !== 'ready' ? tr('以下为已保存的候选；本次分析尚未更新结果。', 'Showing saved candidates; this analysis has not updated the results.') : '',
       tr(`本次扫描覆盖 ${scanCoverage} 个文件片段，共发现 ${pages.length} 个候选页面。`, `This scan covered ${scanCoverage} file excerpts and found ${pages.length} candidate pages.`),
       missing ? tr(`其中 ${missing} 条未提供可核查的源码证据。`, `${missing} ${missing === 1 ? 'candidate has' : 'candidates have'} no verifiable source evidence.`) : '',
@@ -1469,7 +1469,7 @@ function renderPages() {
     type.append(identity);
     if (project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考页面', 'Reference page'), 'briefs-page-role'));
     if (page.recommended) type.append(node('small', tr('★ 系统推荐', '★ System recommendation'), 'briefs-recommendation'));
-    if (page.document_stale) type.append(node('small', tr('源码已更新，建议重新生成文档', 'Source updated; regenerate this brief'), 'briefs-warning'));
+    if (page.document_stale) type.append(node('small', tr('源码已更新。可重新生成文档，或手动检查并更新内容。', 'Source updated. Regenerate the brief or manually review and update it.'), 'briefs-warning'));
     if (page.purpose) type.append(node('small', page.purpose, 'docs-only'));
     const flows = Array.isArray(page.flows) ? page.flows.filter(flow => typeof flow === 'string') : [];
     if (flows.length) type.append(node('small', tr(`主要功能：${flows.join(' · ')}`, `Key functions: ${flows.join(' · ')}`)));
@@ -1891,7 +1891,7 @@ function renderSharedDesignBrief() {
         : !project.pages.length ? tr('○ 盘点或补充页面后可保存共享方向。', '○ Inventory or add pages before saving a shared direction.')
           : locked ? tr('◷ 请等待当前操作完成。', '◷ Wait for the current operation to finish.')
             : dirty ? tr('● 有未保存的修改', '● Unsaved changes')
-              : saved.trim() ? (project.analysis?.design_brief_stale ? tr('⚠ 源码已更新，建议重新生成共享设计方向', '⚠ Source updated; regenerate the shared design direction') : tr('✓ 已保存 · 将与单页文档共同用于设计', '✓ Saved · Used with page briefs for design'))
+              : saved.trim() ? (project.analysis?.design_brief_stale ? tr('⚠ 源码已更新。可重新生成共享设计方向，或手动检查并更新内容。', '⚠ Source updated. Regenerate the shared design direction or manually review and update it.') : tr('✓ 已保存 · 将与单页文档共同用于设计', '✓ Saved · Used with page briefs for design'))
                 : tr('○ 尚未建立 · 编辑后可与单页文档一同提交', '○ Not set up · Edit to include it alongside page briefs'));
   if (project && (!project.analysis || !project.pages.length)) implementationText('inventorySharedModelHelp', tr('自动起草需要可用的盘点结果。', 'AI drafting requires inventory results.'));
   else if (locked || sharedBriefBusy) implementationText('inventorySharedModelHelp', tr('请等待当前操作完成。', 'Wait for the current operation to finish.'));
