@@ -2352,6 +2352,7 @@ body[data-workspace-stage='inventory'] #pagesPanel .briefs-evidence code {
 #designPanel .design-sidebar > #designPageReview { align-self: start; padding: 14px 16px; border: 1px solid var(--fl-line); border-radius: var(--fl-radius); background: var(--fl-surface); }
 #designPanel #designPageReview .design-side-heading { margin: 0; }
 #designPanel #designVersionList { margin-top: 10px; }
+#pagesPanel .spec-page-choice > span { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px 8px; }
 .spec-source-info { position: relative; display: inline-grid; place-items: center; width: 25px; height: 25px; flex: none; justify-self: end; grid-column: 3; grid-row: 1 / span 2; border: 1px solid var(--fl-line); border-radius: 50%; color: var(--fl-action); font-size: 13px; font-weight: 700; cursor: help; }
 .spec-source-info .spec-source-detail { position: absolute; z-index: 12; top: calc(100% + 7px); right: 0; display: none; width: min(360px, 72vw); max-height: 220px; overflow: auto; padding: 10px 12px; border: 1px solid var(--fl-line); border-radius: 9px; background: var(--fl-surface); box-shadow: 0 8px 24px #18252224; font: 12px/1.55 var(--fl-code-font); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fl-ink); }
 .spec-source-info:hover .spec-source-detail, .spec-source-info:focus .spec-source-detail, .spec-source-info:focus-within .spec-source-detail, .spec-source-info[aria-expanded="true"] .spec-source-detail { display: block; }
