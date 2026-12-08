@@ -2069,8 +2069,8 @@ body[data-workspace-stage='spec'] #pagesPanel .inventory-board {
 #pagesPanel .spec-surface .briefs-preview :is(pre, code) { font-family: var(--fl-code-font); }
 #pagesPanel #briefsSharedPanel > :is(.spec-meta, .spec-state, .spec-disclosure, #briefsSharedEdit) { margin-block-start: 8px; }
 #pagesPanel #briefsSharedPreview:empty { display: none; }
-#pagesPanel .spec-disclosure::after { content: ''; display: inline-block; width: .45em; height: .45em; margin-inline-start: .65em; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); vertical-align: .12em; }
-#pagesPanel .spec-disclosure[aria-expanded='true']::after { transform: rotate(45deg); }
+#pagesPanel .spec-disclosure::before { content: '▸'; display: inline-block; width: 1.25em; font-size: 1.1em; font-weight: 700; line-height: 1; }
+#pagesPanel .spec-disclosure[aria-expanded='true']::before { content: '▾'; }
 #pagesPanel .spec-extras { min-width: 0; }
 #pagesPanel #specPageTools { margin-block-start: 8px; }
 body[data-workspace-stage='spec'] #pagesPanel .spec-handoff { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; margin-block-start: 24px; padding: 16px 0; border-top: 1px solid var(--fl-line); }
