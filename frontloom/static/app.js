@@ -568,7 +568,7 @@ function renderSpecPages() {
       sourceInfo.setAttribute('role', 'button');
       sourceInfo.setAttribute('aria-expanded', 'false');
       sourceInfo.onclick = () => sourceInfo.setAttribute('aria-expanded', sourceInfo.getAttribute('aria-expanded') !== 'true' ? 'true' : 'false');
-      sourceInfo.onkeydown = event => { if (event.key === 'Escape') sourceInfo.setAttribute('aria-expanded', 'false'); };
+      sourceInfo.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); sourceInfo.click(); } else if (event.key === 'Escape') sourceInfo.setAttribute('aria-expanded', 'false'); };
       sourceInfo.setAttribute('aria-label', tr('查看源码证据', 'View source evidence'));
       sourceInfo.append(sourceNode);
       copy.append(titleNode, sourceInfo);

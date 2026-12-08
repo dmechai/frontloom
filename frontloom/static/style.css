@@ -2348,7 +2348,7 @@ body[data-workspace-stage='inventory'] #pagesPanel .briefs-evidence code {
 .version-notice span { cursor: pointer; }
 .version-notice :is(span, button):focus-visible { outline: 2px solid #2177b6; outline-offset: 2px; }
 .version-notice button { padding: 0 4px; border: 0; background: transparent; color: inherit; font-size: 20px; line-height: 1; }
-.repository-entry .repository-input #projectPath { box-sizing: border-box; width: 100%; min-width: 0; padding-right: 8px; font-size: 11px; letter-spacing: -.045em; }
+.repository-entry .repository-input #projectPath { box-sizing: border-box; width: 100%; min-width: 0; padding-right: 8px; font-size: 12px; letter-spacing: -.045em; }
 #designPanel .design-sidebar > #designPageReview { align-self: start; padding: 14px 16px; border: 1px solid var(--fl-line); border-radius: var(--fl-radius); background: var(--fl-surface); }
 #designPanel #designPageReview .design-side-heading { margin: 0; }
 #designPanel #designVersionList { margin-top: 10px; }
