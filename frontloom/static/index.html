@@ -186,7 +186,7 @@
     <div class="project-welcome-copy">
       <p class="repository-kicker"><span aria-hidden="true">01</span><span data-en="Project Setup">项目接入</span></p>
       <h1 id="projectTitle" tabindex="-1"><span data-en="Connect Your">连接你的</span> <em data-en="Repository">代码仓库</em></h1>
-      <p class="repository-intro" data-en="Connect a server directory or reopen a saved project. Front Loom indexes source files so you can inventory representative pages and start documenting your project.">连接服务器允许访问的目录，或打开已保存的项目。Front Loom 会索引源码文件，为盘点代表性页面和编写文档做好准备。</p>
+      <p class="repository-intro" data-en="Connect a server directory or reopen a saved project. Front Loom indexes source files so you can inventory representative content units and start documenting your project.">连接服务器允许访问的目录，或打开已保存的项目。Front Loom 会索引源码文件，为盘点代表性内容单元和编写文档做好准备。</p>
     </div>
   </div>
   <div class="repository-grid">
@@ -242,7 +242,7 @@
     <h3 id="briefsSidebarTitle" class="briefs-sr" data-en="Workspace stages">工作区阶段</h3>
     <nav aria-labelledby="briefsSidebarTitle">
       <a href="#project"><span aria-hidden="true">⌂</span><span data-en="Project overview">项目概览</span></a>
-      <a href="#briefs" aria-current="location"><span aria-hidden="true">▦</span><span data-en="Pages and briefs">盘点与文档</span></a>
+      <a href="#briefs" aria-current="location"><span aria-hidden="true">▦</span><span data-en="Content units and briefs">盘点与文档</span></a>
       <a href="#design"><span aria-hidden="true">◈</span><span data-en="Design review">设计画布</span></a>
       <a href="#implementation"><span aria-hidden="true">‹/›</span><span data-en="Implementation">实现与交付</span></a>
     </nav>
@@ -258,38 +258,38 @@
   </aside>
   <div class="briefs-main">
   <div class="spec-only spec-intro">
-    <h2 id="specHeading" tabindex="-1" data-en="Page briefs and shared design direction">页面文档与共享设计方向</h2>
-    <p data-en="Write a Markdown brief for each representative page and maintain the design rules they share.">编辑代表页面的 Markdown 文档，并维护所有页面共用的设计规则。</p>
+    <h2 id="specHeading" tabindex="-1" data-en="Content-unit briefs and shared design direction">内容单元文档与共享设计方向</h2>
+    <p data-en="Write a Markdown brief for each representative content unit and maintain the design rules they share.">编辑代表内容单元的 Markdown 文档，并维护所有内容单元共用的设计规则。</p>
     <p id="specAccess" class="spec-meta" hidden></p>
   </div>
   <div id="briefs" class="briefs-intro" tabindex="-1">
     <svg class="briefs-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 3h12l6 6v18a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" fill="#d5f3e3" stroke="currentColor" stroke-width="2"/><path d="M20 3v7h6M11 14h10m-10 5h10m-10 5h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    <div><h2 id="briefsTitle"><span class="inventory-only" data-en="Source page inventory">源码页面盘点</span><span class="docs-only" data-en="Page inventory and functional briefs">页面盘点与功能文档</span></h2><p class="inventory-only" data-en="Use source evidence to choose representative templates, not individual URLs. Next, document the selected templates.">根据源码证据挑选代表性页面模板，而不是逐个选择 URL。选定后进入「文档」阶段。</p><p class="docs-only" data-en="Check representative page types against the source, choose your design scope, and maintain Markdown briefs.">核对代表性页面类型与源码证据，选择设计范围，并维护 Markdown 功能文档。</p></div>
+    <div><h2 id="briefsTitle"><span class="inventory-only" data-en="Source content-unit inventory">源码内容单元盘点</span><span class="docs-only" data-en="Content-unit inventory and functional briefs">内容单元盘点与功能文档</span></h2><p class="inventory-only" data-en="Use source evidence to choose representative templates, not individual URLs. Next, document the selected templates.">根据源码证据挑选代表性内容单元模板，而不是逐个选择 URL。选定后进入「文档」阶段。</p><p class="docs-only" data-en="Check representative content unit types against the source, choose your design scope, and maintain Markdown briefs.">核对代表性内容单元类型与源码证据，选择设计范围，并维护 Markdown 功能文档。</p></div>
     <p id="briefsProjectContext" class="briefs-note" role="status">尚未连接项目</p>
   </div>
   <div class="briefs-card inventory-command">
   <section class="inventory-context" aria-labelledby="inventoryProjectTitle">
     <div><h3 id="inventoryProjectTitle" data-en="Current project">当前项目</h3><strong id="inventoryProjectName">—</strong> <span id="inventoryConnection" class="briefs-tally">未连接</span><p class="inventory-access"><span data-en="Access:">权限：</span> <span id="inventoryAccess">—</span></p><div id="inventoryPathLine" hidden><span data-en="Server directory:">服务器目录：</span> <code id="inventoryProjectPath"></code></div></div>
-    <dl><div><dt data-en="Scanned source files">已扫描源码文件</dt><dd id="inventoryFileCount">—</dd></div><div><dt data-en="Representative page types">代表性页面类型数</dt><dd id="inventoryTypeCount">—</dd></div><div><dt data-en="Selected">已入选</dt><dd id="inventorySelectedCount">—</dd></div></dl>
+    <dl><div><dt data-en="Scanned source files">已扫描源码文件</dt><dd id="inventoryFileCount">—</dd></div><div><dt data-en="Representative content unit types">代表性内容单元类型数</dt><dd id="inventoryTypeCount">—</dd></div><div><dt data-en="Selected">已入选</dt><dd id="inventorySelectedCount">—</dd></div></dl>
     <a class="quiet inventory-action" href="#project" id="inventoryProjectLink" data-en="Change project">切换项目</a>
   </section>
   <section class="inventory-scope" aria-labelledby="inventoryAnalysisTitle">
     <h3 id="inventoryAnalysisTitle" data-en="Source analysis">源码分析</h3>
-    <p class="inventory-task-description" data-en="Analyze the connected project’s source to identify representative page templates.">分析当前已连接项目的源码，识别代表性页面模板。</p>
+    <p class="inventory-task-description" data-en="Analyze the connected project’s source to identify representative content unit templates.">分析当前已连接项目的源码，识别代表性内容单元模板。</p>
     <div class="inventory-scope-line">
       <div>
         <label id="briefsScopeTitle" for="analysisScope" data-en="Redesign scope">改版范围</label>
         <select id="analysisScope">
           <option value="full" data-en="Whole site">全站改版</option>
-          <option value="single" data-en="Single page">单页设计</option>
+          <option value="single" data-en="single content unit">单内容单元设计</option>
         </select>
       </div>
       <button class="primary briefs-primary" id="analyzeBtn" type="button" disabled aria-describedby="analysisProgressText inventoryBlocker textModelHint"><span aria-hidden="true">▶</span><span id="briefsAnalyzeLabel">开始分析</span></button>
     </div>
         <div class="briefs-target" id="inventoryTargetFields" hidden>
-          <label id="targetPageLabel" for="targetPage" data-en="Target page (single-page mode)">目标页面（单页模式）</label>
+          <label id="targetPageLabel" for="targetPage" data-en="Target content unit (single-content unit mode)">目标内容单元（单内容单元模式）</label>
           <input id="targetPage" type="text" disabled aria-describedby="briefsTargetHelp" data-placeholder-en="Example: /products/:id" placeholder="例如：/products/:id">
-          <small id="briefsTargetHelp">切换到单页模式后填写。</small>
+          <small id="briefsTargetHelp">切换到单内容单元模式后填写。</small>
         </div>
     <div class="briefs-analysis-grid">
         <div class="briefs-analysis-state">
@@ -319,25 +319,25 @@
   </section>
   <div class="briefs-content inventory-board">
     <section class="spec-only spec-surface spec-pages" aria-labelledby="specPagesTitle">
-      <div class="spec-line"><h3 id="specPagesTitle" data-en="Pages in this document">当前文档页面</h3><span id="specPageCount" class="spec-meta"></span></div>
+      <div class="spec-line"><h3 id="specPagesTitle" data-en="Content units in this brief">当前文档内容单元</h3><span id="specPageCount" class="spec-meta"></span></div>
       <p id="specPageMessage" class="spec-meta" role="status" aria-atomic="true"></p>
       <a id="specPageRecovery" href="#briefs" hidden></a>
       <div id="specPageChoices" role="group" aria-labelledby="specPagesTitle"></div>
     </section>
     <div class="inventory-column spec-legacy">
     <section class="briefs-card" aria-labelledby="briefsListTitle">
-      <div class="briefs-heading"><span class="briefs-section-icon" aria-hidden="true">▥</span><h3 id="briefsListTitle"><span class="inventory-only" data-en="Representative template candidates">代表性页面候选</span><span class="docs-only" data-en="Inventory and design scope">盘点结果与设计范围</span></h3><span id="inventoryResultState" class="briefs-tally" hidden></span><span id="inventoryCandidateTally" class="briefs-tally inventory-only"></span></div>
+      <div class="briefs-heading"><span class="briefs-section-icon" aria-hidden="true">▥</span><h3 id="briefsListTitle"><span class="inventory-only" data-en="Representative template candidates">代表性内容单元候选</span><span class="docs-only" data-en="Inventory and design scope">盘点结果与设计范围</span></h3><span id="inventoryResultState" class="briefs-tally" hidden></span><span id="inventoryCandidateTally" class="briefs-tally inventory-only"></span></div>
 
       <div class="briefs-switcher" role="group" aria-labelledby="briefsListTitle">
         <button id="briefsAllPages" type="button" aria-pressed="true" aria-controls="pageList"></button>
         <button id="briefsSelectedPages" type="button" aria-pressed="false" aria-controls="pageList"></button>
       </div>
       <p id="briefsSelectedCount" class="briefs-meta" role="status"></p>
-      <p class="briefs-meta" data-en="These are representative page types, not the site’s total page count. Check the source evidence before adjusting the selection.">这里列出代表性页面类型，不是站点页面总数。调整范围前，请核对源码证据。</p>
+      <p class="briefs-meta" data-en="These are representative content unit types, not the site’s total route count. Check the source evidence before adjusting the selection.">这里列出代表性内容单元类型，不是站点内容单元总数。调整范围前，请核对源码证据。</p>
       <div id="pageList" role="region" aria-labelledby="briefsListTitle"></div>
       <button class="quiet inventory-more" id="inventoryMore" type="button" aria-controls="pageList" aria-expanded="false" hidden></button>
-      <p id="briefsFilteredEmpty" class="briefs-empty hidden" data-en="No pages selected. Choose pages from the inventory.">尚未选择页面。请从盘点清单勾选。</p><button id="selectRecommendedPages" class="primary hidden" type="button">将 AI 推荐全部选入</button>
-      <div class="briefs-list-actions inventory-selection-tools"><button class="quiet" id="selectAllPageTypes" type="button" disabled data-en="Select all page types">选择全部页面类型</button></div>
+      <p id="briefsFilteredEmpty" class="briefs-empty hidden" data-en="No content units selected. Choose units from the inventory.">尚未选择内容单元。请从盘点清单勾选。</p><button id="selectRecommendedPages" class="primary hidden" type="button">将 AI 推荐全部选入</button>
+      <div class="briefs-list-actions inventory-selection-tools"><button class="quiet" id="selectAllPageTypes" type="button" disabled data-en="Select all content-unit types">选择全部内容单元类型</button></div>
       <p id="briefsSelectionError" class="briefs-error" role="alert"></p>
     </section>
     <section class="briefs-card inventory-progress" aria-labelledby="inventoryProgressTitle">
@@ -348,7 +348,7 @@
     <div class="inventory-column">
     <div class="briefs-document spec-documents">
       <section id="briefsPagePanel" class="spec-surface" tabindex="-1" aria-labelledby="briefsEditorTitle">
-        <h3 id="briefsEditorTitle" class="briefs-sr" data-en="Page brief">页面文档</h3>
+        <h3 id="briefsEditorTitle" class="briefs-sr" data-en="Content-unit brief">内容单元文档</h3>
         <div id="briefsEditor"></div>
       </section>
       <section id="briefsSharedPanel" class="spec-surface" tabindex="-1" aria-labelledby="sharedDesignBriefTitle">
@@ -359,7 +359,7 @@
           <button id="briefsEditMode" class="quiet" type="button" aria-pressed="false" aria-controls="briefsSharedEdit" data-en="Edit">编辑</button>
         </div>
       </div>
-        <p class="spec-meta" data-en="Applies to the entire project: visual style, colors, typography, controls, responsive behavior, and accessibility. Page briefs describe the structure and behavior specific to each page.">适用于整个项目：定义视觉风格、颜色、字体、控件、响应式和无障碍规则。单页文档描述各页面独有的结构与行为。</p>
+        <p class="spec-meta" data-en="Applies to the entire project: visual style, colors, typography, controls, responsive behavior, and accessibility. Content-unit briefs describe the structure and behavior specific to each content unit.">适用于整个项目：定义视觉风格、颜色、字体、控件、响应式和无障碍规则。单内容单元文档描述各内容单元独有的结构与行为。</p>
         <p id="sharedDesignBriefStatus" class="spec-state" role="status" aria-atomic="true"></p>
         <div id="sharedBriefAutoFailure" class="shared-brief-auto-failure" role="alert" hidden>
           <p id="sharedBriefAutoFailureText"></p>
@@ -370,7 +370,7 @@
         <div id="briefsSharedEdit" class="hidden">
           <label class="briefs-editor-label" for="sharedDesignBrief" data-en="Shared design brief (Markdown)">共享设计总纲（Markdown）</label>
           <textarea id="sharedDesignBrief" class="briefs-text" rows="10" aria-describedby="sharedDesignBriefStatus sharedDesignContractHint" data-placeholder-en="After inventory, draft with AI or edit the shared design brief here." placeholder="完成源码盘点后，可由 AI 起草或在此编辑全站设计总纲。"></textarea>
-          <p id="sharedDesignContractHint" class="briefs-meta" data-en="This is the visual contract for every page: define shared tokens and control rules (including button sizing and disclosure indicators), responsive/accessibility rules, then list page-specific layout differences. Page briefs describe function only; approved images may vary composition but must not redefine shared controls.">这是所有页面共用的视觉契约：明确共享设计 token 和控件规则（包括按钮尺寸、展开标记）、响应式与无障碍要求，再列出各页专属布局差异。逐页文档只写功能；确认图可以有不同布局，但不能另行定义全站控件。</p>
+          <p id="sharedDesignContractHint" class="briefs-meta" data-en="This is the visual contract for every content unit: define shared tokens and control rules (including button sizing and disclosure indicators), responsive/accessibility rules, then list content-unit-specific layout differences. Content-unit briefs describe function only; approved images may vary composition but must not redefine shared controls.">这是所有内容单元共用的视觉契约：明确共享设计 token 和控件规则（包括按钮尺寸、展开标记）、响应式与无障碍要求，再列出各内容单元专属布局差异。逐个内容单元文档只写功能；确认图可以有不同布局，但不能另行定义全站控件。</p>
           <div class="briefs-list-actions"><button id="saveSharedDesignBrief" class="primary briefs-primary" type="button" disabled data-en="Save shared brief">保存总纲</button></div>
         </div>
         <div class="shared-style-controls">
@@ -381,17 +381,17 @@
         <p id="inventorySharedModelHelp" class="briefs-meta"></p>
       </section>
       <div class="spec-extras">
-        <button id="specPageToolsToggle" class="quiet spec-disclosure" type="button" aria-expanded="false" aria-controls="specPageTools" data-en="More page brief options">更多页面文档选项</button>
+        <button id="specPageToolsToggle" class="quiet spec-disclosure" type="button" aria-expanded="false" aria-controls="specPageTools" data-en="More content-unit brief options">更多内容单元文档选项</button>
         <div id="specPageTools" hidden>
-          <div class="button-row"><button class="quiet" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">生成缺失文档</button><button class="quiet" id="addPageBtn" type="button" aria-haspopup="dialog" aria-describedby="specAddHelp" disabled data-en="Add a missing page">补充遗漏页面</button></div>
+          <div class="button-row"><button class="quiet" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">生成缺失文档</button><button class="quiet" id="addPageBtn" type="button" aria-haspopup="dialog" aria-describedby="specAddHelp" disabled data-en="Add a missing content unit">补充遗漏内容单元</button></div>
           <p id="pageBriefCoverage" class="spec-meta" role="status" aria-atomic="true"></p><p id="inventoryBatchHelp" class="spec-meta"></p><p id="specAddHelp" class="spec-meta"></p>
         </div>
       </div>
     </div>
     <section class="briefs-card spec-legacy" aria-labelledby="inventoryDocumentsTitle">
-      <div class="briefs-heading"><h3 id="inventoryDocumentsTitle" data-en="Selected page briefs">入选页面文档</h3></div>
+      <div class="briefs-heading"><h3 id="inventoryDocumentsTitle" data-en="Selected content-unit briefs">入选内容单元文档</h3></div>
       <ul id="inventoryDocumentList" class="inventory-document-list"></ul>
-      <p id="inventoryDocumentsEmpty" class="briefs-meta" data-en="Select page types from the inventory to list their briefs here.">勾选代表性页面类型后，对应文档会列在这里。</p>
+      <p id="inventoryDocumentsEmpty" class="briefs-meta" data-en="Select content-unit types from the inventory to list their briefs here.">勾选代表性内容单元类型后，对应文档会列在这里。</p>
       <section id="briefsReviewNotice" class="briefs-review-notice hidden" aria-labelledby="briefsReviewSummary">
         <p id="briefsReviewSummary" role="status"></p><ul id="briefsReviewPages"></ul>
       </section>
@@ -399,8 +399,8 @@
     </div>
   </div>
   <section class="briefs-card inventory-handoff inventory-only" aria-labelledby="inventoryHandoffTitle">
-    <div><h3 id="inventoryHandoffTitle"><span aria-hidden="true">→</span> <span data-en="Next: documentation">下一步：文档</span></h3><p id="inventoryHandoffHelp"></p></div>
-    <button class="quiet" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp">确认页面范围</button>
+    <div><h3 id="inventoryHandoffTitle"><span aria-hidden="true">→</span> <span data-en="Next: documentation">下一步：文档</span></h3><p id="inventoryHandoffHelp"></p><button class="quiet hidden" id="restorePanelGroups" type="button"></button></div>
+    <button class="quiet" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp">确认设计范围</button>
     <button class="primary briefs-primary" id="inventoryContinue" type="button" disabled aria-describedby="inventoryHandoffHelp"><span data-en="Continue to documentation">继续编写文档</span><span aria-hidden="true">→</span></button>
   </section>
   <section class="spec-only spec-handoff" aria-labelledby="specHandoffTitle">
@@ -420,16 +420,16 @@
     <span class="design-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1-2.6H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><path d="M7 11h.01M10 7h.01M15 7h.01M18 11h.01"/></svg></span>
     <div id="design-review" class="design-intro-copy" tabindex="-1"><h2 id="designTitle" data-en="Design canvas and version review">设计画布与版本</h2><p id="designProjectContext" class="design-context">尚未连接项目</p></div>
   </div>
-  <div id="designLocked" class="design-surface design-empty"><p data-en="Connect or reopen a project to see its selected pages and design drafts.">连接或打开已保存的项目后，即可查看入选页面及设计稿。</p><a class="quiet design-entry-link" href="#project" data-en="Go to project setup">前往项目接入</a></div>
+  <div id="designLocked" class="design-surface design-empty"><p data-en="Connect or reopen a project to see its selected content units and design drafts.">连接或打开已保存的项目后，即可查看入选内容单元及设计稿。</p><a class="quiet design-entry-link" href="#project" data-en="Go to project setup">前往项目接入</a></div>
   <div id="designTools" class="hidden">
     <section class="design-surface design-command" aria-labelledby="designCurrentTitle">
       <div id="designCurrentPreview" class="design-current-preview" hidden></div>
       <div class="design-command-copy">
-        <h3 class="design-heading" id="designCurrentTitle">当前页面</h3>
+        <h3 class="design-heading" id="designCurrentTitle">当前内容单元</h3>
         <div class="design-badges"><span id="designPreviewState" class="design-preview-tag" hidden></span><span id="designCurrentState" class="design-draft-tag"></span></div>
         <p id="designPageInput" class="design-help"></p>
         <p id="designSharedInput" class="design-help"></p>
-        <div class="design-input-links"><a id="designBriefLink" href="#briefsPagePanel" data-en="Page brief">页面文档</a><a href="#briefsSharedPanel" data-en="Shared design direction">共享设计方向</a><a href="#briefs" data-en="Change design scope">调整设计范围</a></div>
+        <div class="design-input-links"><a id="designBriefLink" href="#briefsPagePanel" data-en="Content-unit brief">内容单元文档</a><a href="#briefsSharedPanel" data-en="Shared design direction">共享设计方向</a><a href="#briefs" data-en="Change design scope">调整设计范围</a></div>
       </div>
       <div class="design-command-actions">
         <div class="design-actions" role="group" aria-labelledby="designActionsLabel">
@@ -447,10 +447,10 @@
       <details class="design-batch">
         <summary><span data-en="Batch generation">批量生图</span> <small id="designQueueCount"></small></summary>
         <div class="design-batch-menu design-surface">
-          <fieldset class="design-queue-picker"><legend data-en="Pages to queue">加入队列的页面</legend><div id="designQueueTargets"></div></fieldset>
+          <fieldset class="design-queue-picker"><legend data-en="Content units to queue">加入队列的内容单元</legend><div id="designQueueTargets"></div></fieldset>
           <p id="sharedBriefDesignHint" class="design-help" role="status"></p>
           <p id="designBatchHelp" class="design-help"></p>
-          <button class="primary" id="batchDesign" type="button" disabled aria-describedby="sharedBriefDesignHint designBatchHelp">为待生成页面批量生图</button>
+          <button class="primary" id="batchDesign" type="button" disabled aria-describedby="sharedBriefDesignHint designBatchHelp">为待生成内容单元批量生图</button>
         </div>
       </details>
       <p id="designImportScope" class="design-help" role="status" aria-atomic="true"></p>
@@ -466,7 +466,7 @@
               <button id="canvasPan" class="quiet" type="button" aria-controls="canvasViewport"><span aria-hidden="true">✥</span> <span data-en="Pan">平移</span></button>
               <button id="canvasFit" class="quiet" type="button"><span aria-hidden="true">⛶</span> <span data-en="Fit all">适合全部</span></button>
               <button id="canvasFitCurrent" class="quiet" type="button"><span aria-hidden="true">⌖</span> <span data-en="Fit selected to width">选中稿适合宽度</span></button>
-              <button class="quiet" id="editDesignRequirements" type="button" aria-haspopup="dialog" aria-controls="canvasInspector"><span aria-hidden="true">▱</span> <span data-en="Page settings">页面设置</span></button>
+              <button class="quiet" id="editDesignRequirements" type="button" aria-haspopup="dialog" aria-controls="canvasInspector"><span aria-hidden="true">▱</span> <span data-en="content unit settings">内容单元设置</span></button>
             </div>
             <div class="canvas-controls design-zoom-controls" role="group" aria-labelledby="designZoomLabel">
               <span id="designZoomLabel" class="briefs-sr" data-en="Canvas zoom">画布缩放</span>
@@ -478,7 +478,7 @@
           <div class="design-canvas-meta">
             <div class="design-view-modes" id="designViewModes" role="group" aria-labelledby="designModesLabel">
               <span id="designModesLabel" class="briefs-sr" data-en="Canvas view">画布视图</span>
-              <button id="canvasOverview" class="hidden" type="button" aria-pressed="false" data-en="Multi-page canvas">多页画布</button>
+              <button id="canvasOverview" class="hidden" type="button" aria-pressed="false" data-en="Multi-unit canvas">多内容单元画布</button>
               <button id="canvasCompare" type="button" aria-pressed="false" data-en="Compare versions">版本对比</button>
               <button id="canvasSingle" type="button" aria-pressed="false" data-en="Single version">单版本查看</button>
             </div>
@@ -505,7 +505,7 @@
           </div>
           <ul id="designTotals" class="design-totals" aria-live="polite" aria-atomic="true"></ul>
         </div>
-        <ul id="designFailureList" class="design-failures" aria-label="失败页面"></ul>
+        <ul id="designFailureList" class="design-failures" aria-label="失败内容单元"></ul>
         <p id="designFeedback" class="analysis-summary hidden" role="status" aria-atomic="true"></p>
       </section>
       </div>
@@ -527,7 +527,7 @@
         <details class="design-disclosure" open><summary><span data-en="Design scope">设计范围</span> <span id="designPageCount"></span></summary><ul id="designPageList" class="design-list"></ul></details>
         <section id="orphanDesignArchive" class="design-surface orphan-design-archive hidden" aria-labelledby="orphanDesignTitle">
       <h3 id="orphanDesignTitle" class="design-heading" data-en="Unlinked legacy designs">未关联的历史设计稿</h3>
-      <p id="orphanDesignHelp" data-en="These designs belong to page records that are no longer in the current inventory. Preview them, then explicitly link one to a selected page with a saved brief. Linking does not approve it.">这些稿件关联到当前盘点中已不存在的旧页面记录。可先预览，再明确选择一个已选且有文档的页面进行关联；关联不会自动确认。</p>
+      <p id="orphanDesignHelp" data-en="These designs belong to content unit records that are no longer in the current inventory. Preview them, then explicitly link one to a selected content unit with a saved brief. Linking does not approve it.">这些稿件关联到当前盘点中已不存在的旧内容单元记录。可先预览，再明确选择一个已选且有文档的内容单元进行关联；关联不会自动确认。</p>
           <ul id="orphanDesignList" class="design-list"></ul>
           <p id="designLinkFeedback" class="design-help" role="status" aria-atomic="true"></p>
         </section>
@@ -539,13 +539,13 @@
       <div class="design-actions"><button class="quiet" id="designExportApproved" type="button" hidden data-en="Export approved designs">导出确认稿资料</button><a class="primary" id="designNextLink" href="#design" hidden>前往设计画布 →</a></div>
     </section>
     <dialog id="canvasInspector" class="design-inspector design-surface" aria-labelledby="canvasInspectorTitle">
-          <div class="design-side-heading"><h3 class="design-heading" id="canvasInspectorTitle">当前页面设置</h3><button id="closeCanvasInspector" class="quiet" type="button" data-close="canvasInspector" data-en="Close">关闭</button></div>
-          <label for="designTarget" data-en="Page to generate or refine">生图或细修的页面</label><select id="designTarget"></select>
+          <div class="design-side-heading"><h3 class="design-heading" id="canvasInspectorTitle">当前内容单元设置</h3><button id="closeCanvasInspector" class="quiet" type="button" data-close="canvasInspector" data-en="Close">关闭</button></div>
+          <label for="designTarget" data-en="content unit to generate or refine">生图或细修的内容单元</label><select id="designTarget"></select>
           <fieldset class="design-mode"><legend data-en="Generation mode">生成方式</legend><label><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span data-en="Create from scratch">从零生成</span></label><label><input type="radio" name="designMode" id="designModeRefine" value="refine"><span data-en="Refine a reference">参考图细修</span></label></fieldset>
           <p id="designModeHelp" class="design-help" role="status"></p>
           <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
-          <label for="designNotes" id="designNotesLabel" data-en="Page-specific style additions or exceptions (optional)">本页风格补充/例外（可选）</label>
-          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this page’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea>
+          <label for="designNotes" id="designNotesLabel" data-en="Content-unit-specific style additions or exceptions (optional)">当前内容单元风格补充/例外（可选）</label>
+          <textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this content unit’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea>
           <p id="designStyleSummary" class="design-help" role="status"></p>
           <p id="designStyleConflict" class="design-help design-style-conflict hidden" role="alert"></p>
           <p id="designProviderNotice" class="design-help"></p>
@@ -553,8 +553,8 @@
           <p id="designInspectorImportHelp" class="design-help"></p>
           <p id="designInspectorFeedback" class="analysis-summary hidden" role="status"></p>
           <div class="design-actions">
-            <button class="quiet" id="designInspectorImport" type="button" aria-describedby="designInspectorImportHelp" data-en="Import image for this page">为本页导入图片</button>
-            <button class="quiet" id="saveDesignNotes" type="button" data-en="Save page requirements">保存本页要求</button>
+            <button class="quiet" id="designInspectorImport" type="button" aria-describedby="designInspectorImportHelp" data-en="Import image for this content unit">为当前内容单元导入图片</button>
+            <button class="quiet" id="saveDesignNotes" type="button" data-en="Save content unit requirements">保存当前内容单元要求</button>
             <button class="quiet hidden" id="regenerateCurrentDesign" type="button" data-en="Regenerate from latest briefs">按最新文档重新生成</button>
             <button class="primary" id="generateBtn" type="button" aria-describedby="designProviderNotice designGenerateHelp">生成一张设计稿</button>
           </div>
@@ -598,7 +598,7 @@
         <div id="implementationDiff" tabindex="0" role="region" aria-labelledby="implementationDiffTitle"><div id="implementationComparison" class="hidden"></div><pre id="implementationRawDiff"><code id="implementationDiffCode"></code></pre></div>
       </section>
     </div>
-    <div id="implementationChecksPanel" class="hidden"><p id="implementationValidation"></p><ul id="implementationCheckedFiles" class="impl-paths"></ul><details id="implementationCoverage" class="hidden"><summary data-en="Page-by-page coverage">逐页改动说明</summary><ul id="implementationCoverageList"></ul></details></div>
+    <div id="implementationChecksPanel" class="hidden"><p id="implementationValidation"></p><ul id="implementationCheckedFiles" class="impl-paths"></ul><details id="implementationCoverage" class="hidden"><summary data-en="content unit-by-content unit coverage">逐内容单元改动说明</summary><ul id="implementationCoverageList"></ul></details></div>
     <div id="implementationSkippedPanel" class="hidden"><p id="implementationSkippedSummary"></p><ul id="implementationSkippedFiles" class="impl-paths"></ul></div>
   </section>
   <section class="impl-card write-apply" aria-labelledby="implementationActionsTitle">
@@ -632,11 +632,11 @@
   <div class="actions"><button type="button" class="quiet" data-close="folderDialog" autofocus data-en="Cancel">取消</button><button type="button" class="primary" id="connectFolder" disabled data-en="Use this directory">使用此目录</button></div>
 </dialog>
 <dialog id="pageDialog" aria-labelledby="addPageTitle">
-  <form id="addPageForm"><h3 id="addPageTitle" data-en="Add a page">添加页面</h3>
-    <label><span data-en="Page name">页面名称</span><input id="pageTitle" required maxlength="120"></label>
+  <form id="addPageForm"><h3 id="addPageTitle" data-en="Add a content unit">添加内容单元</h3>
+    <label><span data-en="content unit name">内容单元名称</span><input id="pageTitle" required maxlength="120"></label>
     <label><span data-en="Route or file path">路由或源文件路径</span><input id="pagePath" placeholder="/assets/:id"></label>
-    <label><span data-en="Purpose">页面用途</span><textarea id="pagePurpose" rows="2"></textarea></label>
-    <div class="actions"><button type="button" class="quiet" data-close="pageDialog" data-en="Cancel">取消</button><button class="primary" data-en="Add page">添加页面</button></div>
+    <label><span data-en="Purpose">内容单元用途</span><textarea id="pagePurpose" rows="2"></textarea></label>
+    <div class="actions"><button type="button" class="quiet" data-close="pageDialog" data-en="Cancel">取消</button><button class="primary" data-en="Add content unit">添加内容单元</button></div>
     <p id="pageError" class="error" role="status"></p>
   </form>
 </dialog>
