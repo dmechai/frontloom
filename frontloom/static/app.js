@@ -462,9 +462,10 @@ function renderBriefsPreview(value, preview = $('briefsSharedPreview')) {
       summary.type = 'button';
       const contents = node('div', '');
       contents.id = `specDirectionGroup-${grouped.childNodes.length}`;
-      contents.hidden = true;
+      const componentSpecs = /组件规格|component specifications?/i.test(child.textContent);
+      contents.hidden = !componentSpecs;
       summary.setAttribute('aria-controls', contents.id);
-      summary.setAttribute('aria-expanded', 'false');
+      summary.setAttribute('aria-expanded', String(componentSpecs));
       summary.onclick = () => {
         contents.hidden = !contents.hidden;
         summary.setAttribute('aria-expanded', String(!contents.hidden));
