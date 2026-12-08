@@ -109,6 +109,11 @@
   .model-shortlist { margin:4px 0; padding-inline-start:24px; font-size:13px; }
   .model-current { margin-top:5px; padding:2px 7px 8px; border-radius:7px; background:#edf7f0; }
   #modelSettings .model-current .model-control { grid-template-columns:minmax(0,1fr); gap:4px; padding-inline:5px; }
+  .model-server-config { margin:16px 0; padding:14px 16px; border:1px solid #e5ebed; border-radius:8px; background:#fff; }
+  .model-server-config h3 { margin-bottom:5px !important; }
+  .model-server-config .model-control { margin-top:7px; }
+  .model-server-config button { margin-top:10px; }
+  .model-server-config #serverModelError { min-height:1em; }
   .model-notice { background:#e9f2fb; padding:12px 18px; }
   .model-notice .model-note-icon { color:#245eb3; background:transparent; border:1px solid currentColor; margin-top:2px; }
   #modelSettings .model-notice p { margin-top:3px; font-size:12px; color:#334451; }
@@ -148,11 +153,11 @@
 <header class="workspace-header">
   <a class="workspace-brand" href="/"><span aria-hidden="true">✳</span>Front Loom</a>
   <nav class="workspace-nav workspace-stages" id="workspaceStages" aria-label="工作区阶段"><a id="setupNav" href="#project" aria-current="location"><span aria-hidden="true">⌂</span><span data-en="Repository">仓库接入</span></a><a id="inventoryNav" href="#briefs"><span aria-hidden="true">1</span><span><span data-en="Inventory">盘点</span><small class="workspace-stage-status" id="inventoryStageStatus">未开始</small></span></a><a id="specNav" href="#specHeading"><span aria-hidden="true">2</span><span><span data-en="Docs">文档</span><small class="workspace-stage-status" id="specStageStatus">未开始</small></span></a><a id="designNav" href="#design"><span aria-hidden="true">3</span><span><span data-en="Design & review">设计与审阅</span><small class="workspace-stage-status" id="designStageStatus">未开始</small></span></a><a id="implementationNav" href="#implementation"><span aria-hidden="true">4</span><span><span data-en="Write back">写回</span><small class="workspace-stage-status" id="writeStageStatus">未开始</small></span></a></nav>
-  <div class="header-tools"><a class="github-link" href="https://github.com/dmechai/frontloom" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.13c-3.1.67-3.76-1.32-3.76-1.32-.5-1.3-1.25-1.64-1.25-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 .1.67 1.94 3.42 1.4.1-.73.4-1.22.71-1.5-2.48-.28-5.09-1.24-5.09-5.53 0-1.22.44-2.22 1.16-3-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.05 1.15a10.6 10.6 0 0 1 5.55 0C17.05 5.46 18 5.76 18 5.76c.61 1.55.23 2.7.12 2.98.72.78 1.15 1.78 1.15 3 0 4.3-2.61 5.25-5.1 5.53.4.34.76 1 .76 2.02v2.7c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg></a><div class="header-model-status" role="status"><span id="textHeaderStatus"></span><span id="imageHeaderStatus"></span></div><button class="quiet" id="serverModelSettingsBtn" type="button" data-en="Server model settings">服务端模型设置</button><button class="quiet" id="modelSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="modelSettings"><span aria-hidden="true">⚙</span> <span data-en="Model settings">模型设置</span></button><button class="language" id="languageBtn" type="button">EN</button></div>
+  <div class="header-tools"><a class="github-link" href="https://github.com/dmechai/frontloom" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.13c-3.1.67-3.76-1.32-3.76-1.32-.5-1.3-1.25-1.64-1.25-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 .1.67 1.94 3.42 1.4.1-.73.4-1.22.71-1.5-2.48-.28-5.09-1.24-5.09-5.53 0-1.22.44-2.22 1.16-3-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.05 1.15a10.6 10.6 0 0 1 5.55 0C17.05 5.46 18 5.76 18 5.76c.61 1.55.23 2.7.12 2.98.72.78 1.15 1.78 1.15 3 0 4.3-2.61 5.25-5.1 5.53.4.34.76 1 .76 2.02v2.7c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg></a><div class="header-model-status" role="status"><span id="textHeaderStatus"></span><span id="imageHeaderStatus"></span></div><button class="quiet" id="modelSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="modelSettings"><span aria-hidden="true">⚙</span> <span data-en="Model settings">模型设置</span></button><button class="language" id="languageBtn" type="button">EN</button></div>
   <div id="versionNotice" class="version-notice" role="status" hidden><span tabindex="0" role="link" data-en="A new version is available. Click to refresh.">有新版本，点击刷新即可使用</span><button type="button" aria-label="关闭更新提示" data-en="Dismiss update notice" data-en-aria-label="Dismiss update notice">×</button></div>
   <div class="workspace-project-bar"><div class="workspace-project-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg><strong data-en="Current project:">当前项目：</strong><span id="headerProjectName">—</span><span id="headerProjectState" class="workspace-project-state" role="status">未连接</span></div><div class="workspace-write-context"><span id="writeHeaderAccess" role="status"></span><span id="writeHeaderTask" role="status"></span></div></div>
 </header>
-<p id="modelSetupHint" class="project-message hidden" role="status">模型服务尚未配置。你可以先浏览界面；使用 AI 功能前再到「服务端模型设置」填写 API key。</p>
+<p id="modelSetupHint" class="project-message hidden" role="status">模型服务尚未配置。你可以先浏览界面；使用 AI 功能前请在模型设置中填写 API key。</p>
 <main id="workspace">
 <section id="disconnectedStage" aria-labelledby="disconnectedStageTitle">
   <h2 id="disconnectedStageTitle" tabindex="-1"></h2>
@@ -678,6 +683,16 @@
       </div>
     </div>
     <div class="model-source" role="status"><span class="model-note-icon" aria-hidden="true">i</span><p id="modelConfigSource"></p></div>
+    <form id="serverModelForm" class="model-server-config">
+      <h3 data-en="Shared server model">服务端模型配置</h3>
+      <p class="model-help" data-en="Saved on this server and available across browsers. Environment variables take priority; existing API keys are never returned. Leave the key blank to keep it.">保存在服务端并可跨浏览器使用。环境变量优先；已有 API key 不会回传，留空即可保留。</p>
+      <label class="model-control"><span data-en="API endpoint">模型服务地址</span><input name="model_base_url" type="url" required maxlength="300"></label>
+      <label class="model-control"><span>API key</span><input name="model_api_key" type="password" autocomplete="new-password" maxlength="500" placeholder="未配置时填写；已配置可留空" data-placeholder-en="Enter if not configured; leave blank to keep it"></label>
+      <label class="model-control"><span data-en="Text model">文本模型</span><input name="model_name" required maxlength="120"></label>
+      <label class="model-control"><span data-en="Image model">图片模型</span><input name="image_model" required maxlength="120"></label>
+      <p id="serverModelError" class="model-help" role="alert"></p>
+      <button class="primary" type="submit" data-en="Save server settings">保存到服务端</button>
+    </form>
     <div id="modelEditable" class="model-grid hidden">
       <div>
         <section class="model-channel" aria-labelledby="textChannelTitle">
