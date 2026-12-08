@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=43">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=44">
 <style>
   html { scroll-padding-top: 76px; }
   body { background: #f3f6f5; }
@@ -134,7 +134,6 @@
  #designPanel .design-input-links a:hover { background:#eaf6ee; border-color:#9bc9aa; }
  #designPanel .design-input-links a:active { transform:translateY(1px); }
  #designPanel .design-input-links a:focus-visible { outline:3px solid #2177b6; outline-offset:2px; }
- .design-model { align-self:start; align-content:start; padding:8px 10px; }
  :root { --fl-space-1:4px; --fl-space-2:8px; --fl-space-3:12px; --fl-space-4:16px; --fl-space-5:24px; --fl-space-6:32px; }
  #deployImplementation { margin-top:var(--fl-space-4); }
  #workspace textarea, #workspace select, #workspace input:not([type=checkbox]):not([type=radio]) { border:1px solid #cbd8d0; border-radius:8px; background:#fff; padding:10px 12px; transition:border-color .15s, box-shadow .15s, background .15s; }
@@ -318,7 +317,8 @@
   </section>
   <div class="briefs-content inventory-board">
     <section class="spec-only spec-surface spec-pages" aria-labelledby="specPagesTitle">
-      <div class="spec-line"><h3 id="specPagesTitle" data-en="Representative pages">代表页面</h3><span id="specPageCount" class="spec-meta"></span></div>
+      <div class="spec-line"><h3 id="specPagesTitle" data-en="Pages in this document">当前文档页面</h3><span id="specPageCount" class="spec-meta"></span></div>
+      <p class="spec-meta" data-en="Use this list to switch the page being edited; manage the selected scope in Inventory.">此列表用于切换正在编辑的页面；页面入选范围仍在「盘点」阶段管理。</p>
       <p id="specPageMessage" class="spec-meta" role="status" aria-atomic="true"></p>
       <a id="specPageRecovery" href="#briefs" hidden></a>
       <div id="specPageChoices" role="group" aria-labelledby="specPagesTitle"></div>
@@ -499,8 +499,27 @@
           <div id="designApprovalSummary" class="design-approved"></div>
           <p id="designSelection" class="design-current-note" role="status" aria-atomic="true"></p>
         </section>
+      <section class="design-surface design-task" aria-labelledby="designTaskTitle">
+        <div class="design-task-strip">
+          <h3 id="designTaskTitle" class="design-heading" tabindex="-1"><span class="design-task-mark" aria-hidden="true">⌁</span><span data-en="Task progress">任务进度</span></h3>
+          <div class="design-task-detail">
+            <div id="generationProgress" class="design-job hidden"><progress aria-labelledby="generationProgressText"></progress><strong id="generationProgressText" role="status" aria-atomic="true"></strong><span id="generationElapsed"></span></div>
+            <p id="designDraftCoverage" class="design-help"></p>
+            <p id="designTaskScope" class="design-help"></p>
+          </div>
+          <ul id="designTotals" class="design-totals" aria-live="polite" aria-atomic="true"></ul>
+        </div>
+        <ul id="designFailureList" class="design-failures" aria-label="失败页面"></ul>
+        <p id="designFeedback" class="analysis-summary hidden" role="status" aria-atomic="true"></p>
+      </section>
       </div>
-      <aside class="design-sidebar design-surface" aria-labelledby="designHistoryTitle">
+      <aside class="design-sidebar" aria-labelledby="designHistoryTitle">
+      <section class="design-model design-surface" aria-labelledby="designModelTitle">
+        <h3 id="designModelTitle" class="design-heading" data-en="Model status">模型状态</h3>
+        <p class="design-review-boundary"><strong data-en="Review only">仅供审阅</strong> <span data-en="Generating or approving a design does not write source files or deploy the project.">生成或确认设计稿均不会写入源码或部署。</span></p>
+        <strong id="designTextState"></strong><strong id="designModelState"></strong><p id="imageModelHint" class="hidden" role="status"></p>
+        <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
+      </section>
         <section id="designPageReview" aria-labelledby="designHistoryTitle">
           <div class="design-side-heading"><h3 id="designHistoryTitle" class="design-heading" data-en="Version list">版本列表</h3></div>
           <ul id="designVersionList" class="design-list"></ul>
@@ -519,27 +538,6 @@
       </aside>
     </div>
     <p id="designLinkResult" class="design-help" role="status" aria-atomic="true"></p>
-    <div class="design-footer">
-      <section class="design-surface design-task" aria-labelledby="designTaskTitle">
-        <div class="design-task-strip">
-          <h3 id="designTaskTitle" class="design-heading" tabindex="-1"><span class="design-task-mark" aria-hidden="true">⌁</span><span data-en="Task progress">任务进度</span></h3>
-          <div class="design-task-detail">
-            <div id="generationProgress" class="design-job hidden"><progress aria-labelledby="generationProgressText"></progress><strong id="generationProgressText" role="status" aria-atomic="true"></strong><span id="generationElapsed"></span></div>
-            <p id="designDraftCoverage" class="design-help"></p>
-            <p id="designTaskScope" class="design-help"></p>
-          </div>
-          <ul id="designTotals" class="design-totals" aria-live="polite" aria-atomic="true"></ul>
-        </div>
-        <ul id="designFailureList" class="design-failures" aria-label="失败页面"></ul>
-        <p id="designFeedback" class="analysis-summary hidden" role="status" aria-atomic="true"></p>
-      </section>
-      <section class="design-model design-surface" aria-labelledby="designModelTitle">
-        <h3 id="designModelTitle" class="design-heading" data-en="Model status">模型状态</h3>
-        <p class="design-review-boundary"><strong data-en="Review only">仅供审阅</strong> <span data-en="Generating or approving a design does not write source files or deploy the project.">生成或确认设计稿均不会写入源码或部署。</span></p>
-        <strong id="designTextState"></strong><strong id="designModelState"></strong><p id="imageModelHint" class="hidden" role="status"></p>
-        <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
-      </section>
-    </div>
     <section class="design-next-step" aria-labelledby="designNextTitle">
       <div><h3 id="designNextTitle" class="design-heading">下一步：审阅设计稿</h3><p id="designNextHelp"></p></div>
       <div class="design-actions"><button class="quiet" id="designExportApproved" type="button" hidden data-en="Export approved designs">导出确认稿资料</button><a class="primary" id="designNextLink" href="#design-review" hidden>前往审阅 →</a></div>

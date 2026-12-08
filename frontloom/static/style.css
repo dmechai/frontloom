@@ -2312,3 +2312,26 @@ body[data-workspace-stage='spec'] #pagesPanel .spec-handoff { display: flex; fle
 .inventory-type .inventory-fact:empty { display:none; }
 
 .workspace-header .workspace-stages a[data-current="true"]::after { content:"当前"; color:#176234; font-size:10px; font-weight:600; }
+
+
+/* Keep source evidence readable and aligned with workspace surfaces. */
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-fact {
+  padding: 10px 12px;
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+  background: var(--fl-canvas);
+}
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-fact:not(:has(.briefs-evidence)),
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-fact > p { display: none; }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-fact > strong { color: var(--fl-muted); font-size: 12px; }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-fact .briefs-evidence { margin-top: 8px; }
+body[data-workspace-stage='inventory'] #pagesPanel .briefs-evidence code {
+  border: 1px solid var(--fl-line);
+  border-radius: 8px;
+  background: var(--fl-surface);
+  color: var(--fl-ink);
+}
+#designPanel .design-main { align-content: start; }
+#designPanel .design-main > .design-task { margin: 0; padding: 16px; }
+#designPanel .design-sidebar { display: grid; align-content: start; gap: 12px; }
+#designPanel .design-sidebar > .design-model { align-self: start; margin: 0; padding: 16px; }
