@@ -3521,6 +3521,8 @@ async function runDesignBatch(pages) {
   if (!project || generating || pageSelectionBusy || !pages.length || !project.analysis?.design_brief?.trim() || !(config?.ai_configured || relayReady('image'))) return;
   const missingBrief = pages.some(page => !page.document?.trim());
   if (missingBrief && !(config?.ai_configured || relayReady('text'))) return;
+  const legacyNoPanelIds = pages.some(page => !page.panelId);
+  const batches = legacyNoPanelIds ? pages.map(page => [page]) : [...pages.reduce((groups, page) => groups.set(page.panelId, [...(groups.get(page.panelId) || []), page]), new Map()).values()];
   const names = pages.map(page => page.title).join(tr('、', ', '));
   const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
   if (!confirm([tr(`为以下页面补稿：${names}？`, `Generate designs for: ${names}?`), textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
@@ -3538,29 +3540,40 @@ async function runDesignBatch(pages) {
   update();
   const timer = startDesignJob(id, pages);
   try {
-    for (const page of pages) {
+    for (const batchPages of batches) {
       if (project?.id !== id || designJob?.id !== id) break;
-      title = page.title;
+      const page = batchPages[0];
+      title = batchPages.map(item => item.title).join(' / ');
       designJob.current = page.id;
       const notes = notesByPage.get(page.id);
       if (pages.length > 1) $('generationProgress').querySelector('progress').value = completed;
       update();
       markWorkingDesignPage();
       try {
-        if (!page.document?.trim()) Object.assign(page, await api(`/pages/${enc(id)}/${enc(page.id)}/document`, json('POST', {language}), 'text'));
-        if (project?.id !== id) break;
-        if (page.design_notes !== notes) await savePage(page, {design_notes: notes});
+        for (const member of batchPages) {
+          if (!member.document?.trim()) Object.assign(member, await api(`/pages/${enc(id)}/${enc(member.id)}/document`, json('POST', {language}), 'text'));
+        }
+        const prompt = batchPages.length > 1
+          ? `${batchPages.map((member, index) => `状态 ${index + 1}：${member.title}\\n${member.document}\\n设计备注：${notesByPage.get(member.id) || '无'}`).join('\\n\\n')}\\n\\n请在同一张图中通过清晰标注或分区展示以上同一面板的多个阶段状态。保持共享组件的形态、布局和视觉风格一致，只呈现各阶段的状态差异。`
+          : notes;
+        if (page.design_notes !== prompt) await savePage(page, {design_notes: prompt});
         if (project?.id !== id || designJob?.id !== id) break;
-        const payload = {project_id: id, page_id: page.id, prompt: notes, ...(referenceArtifactId ? {reference_artifact_id: referenceArtifactId} : {})};
+        const payload = {project_id: id, page_id: page.id, page_ids: batchPages.map(member => member.id), prompt, ...(referenceArtifactId ? {reference_artifact_id: referenceArtifactId} : {})};
         const artifact = await api('/designs/generate', json('POST', payload), 'image');
-        if (project?.id === id) designFailures.delete(page.id);
+        if (project?.id === id) {
+          for (const member of batchPages) {
+            const linked = {...artifact, page_id: member.id};
+            if (member.id !== page.id) project.artifacts.push(linked);
+            designFailures.delete(member.id);
+          }
+        }
         addDesignVersion(payload, artifact);
         referenceArtifactId = artifact.id;
       } catch (error) {
-        failures.push(page.title);
-        if (project?.id === id) designFailures.set(page.id, {batch: true, reason: error.message, payload: {project_id: id, page_id: page.id, prompt: notes}});
+        failures.push(...batchPages.map(member => member.title));
+        if (project?.id === id) for (const member of batchPages) designFailures.set(member.id, {batch: true, reason: error.message, payload: {project_id: id, page_id: member.id, prompt: notesByPage.get(member.id)}});
       }
-      completed++;
+      completed += batchPages.length;
     }
   } finally {
     const succeeded = completed - failures.length;
