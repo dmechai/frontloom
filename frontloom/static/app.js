@@ -372,7 +372,7 @@ function updateBriefsDocumentView(view = briefsDocumentView, edit = briefsShared
   $('briefsSharedPreview').classList.toggle('hidden', edit);
   $('briefsSharedEdit').classList.toggle('hidden', !edit);
 }
-for (const id of ['specSharedDraftToggle', 'specPageToolsToggle']) {
+for (const id of ['specPageToolsToggle']) {
   const toggle = $(id);
   toggle.onclick = () => {
     const panel = $(toggle.getAttribute('aria-controls'));
@@ -1162,7 +1162,7 @@ async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`));
 function openProject(data) {
   if (project?.id !== data.id) {
     updateBriefsDocumentView('shared', false);
-    for (const id of ['specSharedDraftToggle', 'specPageToolsToggle']) {
+    for (const id of ['specPageToolsToggle']) {
       const toggle = $(id);
       $(toggle.getAttribute('aria-controls')).hidden = true;
       toggle.setAttribute('aria-expanded', 'false');
