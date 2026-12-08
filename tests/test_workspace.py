@@ -110,7 +110,8 @@ class WorkspaceTests(unittest.TestCase):
                 data = response.json()
                 self.assertEqual([page["id"] for page in data["pages"]], ["keep"])
                 self.assertEqual(data["artifacts"], [])
-                self.assertEqual(data["analysis"], {})
+                self.assertNotIn("summary", data["analysis"])
+                self.assertFalse(data["analysis"]["design_brief_stale"])
 
     def test_project_load_retires_legacy_shared_direction_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,7 +253,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 saved = client.get(f"/api/projects/{project}").json()
                 self.assertEqual(len(saved["pages"]), 6)
-                self.assertEqual(sum(page["selected"] for page in saved["pages"]), 2)
+                self.assertEqual(sum(page["selected"] for page in saved["pages"]), 0)
+                self.assertEqual(sum(page["recommended"] for page in saved["pages"]), 2)
                 self.assertEqual(saved["analysis"]["recommended_design_count"], 2)
                 self.assertEqual(saved["pages"][5]["features"], ["Keep for analysis"])
 
@@ -282,7 +284,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("account settings", prompt)
                 self.assertIn("Evidence-based design tokens", calls[1].args[0][0]["content"])
                 saved = client.get(f"/api/projects/{project_id}").json()
-                self.assertTrue(saved["pages"][0]["selected"])
+                self.assertFalse(saved["pages"][0]["selected"])
                 self.assertEqual(saved["analysis"]["scope"], "single")
                 self.assertEqual(saved["analysis"]["target_page"], "account settings")
                 saved["analysis"]["design_brief"] = "Shared design rules: consistent green palette, navigation, and responsive layout."
@@ -302,7 +304,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("Plan a full frontend redesign", calls[-2].args[0][1]["content"])
                 self.assertEqual(full.json()["pages"][0]["features"], ["Overview"])
                 self.assertEqual(full.json()["pages"][1]["title"], "Settings dialog")
-                self.assertTrue(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
+                self.assertFalse(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
 
     def test_brief_canvas_import_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
