@@ -1040,15 +1040,15 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
         "design_system": analysis.get("design_system", {}),
         "inventory_summary": analysis.get("summary", ""),
         "design_recommendation": analysis.get("design_recommendation", ""),
+        "existing_design_brief": analysis.get("design_brief", ""),
         "journeys": analysis.get("journeys", []),
         "source_evidence_excerpts": source_evidence,
         "pages": [{key: page.get(key) for key in ("title", "path", "purpose", "features", "interactions", "states", "flows", "evidence", "selected", "recommended")} for page in project["pages"]],
     }
     language = "Simplified Chinese" if payload.language == "zh" else "English"
-    preferences = [item[:80] for item in payload.style_preferences[:12] if isinstance(item, str)]
-    style_direction = {"preferences": preferences, "notes": payload.style_notes.strip()[:4000]}
+    style_direction = {"refinement_ideas": payload.style_notes.strip()[:4000]}
     content = await chat([
-        {"role": "system", "content": f"Create a concise, evidence-grounded shared frontend design contract in Markdown for the whole project (or explicitly focused scope). Organize it under these headings: Shared invariants; Evidence-based design tokens; Shared component contracts; Responsive and accessibility rules; Page-specific composition; Consistency checklist and anti-patterns. {DESIGN_CONTRACT_GUIDE} Synthesize product, users, information architecture, navigation and journeys. Use repository evidence for existing rules and mark any recommendation or assumption; do not invent existing token values, features, or prescribe implementation code. Distinguish immutable shared control rules from page-specific layout/content. Write in {language}. Incorporate the user-provided style direction in this request: {json.dumps(style_direction, ensure_ascii=False)}"},
+        {"role": "system", "content": f"Create a concise, evidence-grounded shared frontend design contract in Markdown for the whole project (or explicitly focused scope). Organize it under these headings: Shared invariants; Evidence-based design tokens; Shared component contracts; Responsive and accessibility rules; Page-specific composition; Consistency checklist and anti-patterns. {DESIGN_CONTRACT_GUIDE} Synthesize product, users, information architecture, navigation and journeys. Use repository evidence for existing rules and mark any recommendation or assumption; do not invent existing token values, features, or prescribe implementation code. Distinguish immutable shared control rules from page-specific layout/content. When an existing_design_brief is provided, treat it as the starting point and refine/rewrite it using the latest inventory rather than ignoring it; honor refinement_ideas without reintroducing obsolete assumptions. Write in {language}. Incorporate the user-provided refinement ideas: {json.dumps(style_direction, ensure_ascii=False)}"},
         {"role": "user", "content": json.dumps(context | {"user_style_direction": style_direction}, ensure_ascii=False)},
     ], request)
     current = project_record(project_id)

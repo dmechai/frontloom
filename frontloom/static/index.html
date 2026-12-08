@@ -369,21 +369,12 @@
           <p id="sharedDesignContractHint" class="briefs-meta" data-en="This is the visual contract for every page: define shared tokens and control rules (including button sizing and disclosure indicators), responsive/accessibility rules, then list page-specific layout differences. Page briefs describe function only; approved images may vary composition but must not redefine shared controls.">这是所有页面共用的视觉契约：明确共享设计 token 和控件规则（包括按钮尺寸、展开标记）、响应式与无障碍要求，再列出各页专属布局差异。逐页文档只写功能；确认图可以有不同布局，但不能另行定义全站控件。</p>
           <div class="briefs-list-actions"><button id="saveSharedDesignBrief" class="primary briefs-primary" type="button" disabled data-en="Save shared brief">保存总纲</button></div>
         </div>
-        <button id="specSharedDraftToggle" class="quiet spec-disclosure" type="button" aria-expanded="false" aria-controls="specSharedDraftTools" data-en="Shared direction drafting options">共享方向起草选项</button>
-        <div id="specSharedDraftTools" hidden>
-        <div id="sharedStyleControls" class="shared-style-controls">
-          <fieldset><legend>从盘点建议中选择设计倾向</legend>
-            <label><input type="checkbox" name="sharedStyle" value="品牌气质">品牌气质</label>
-            <label><input type="checkbox" name="sharedStyle" value="色彩倾向">色彩倾向</label>
-            <label><input type="checkbox" name="sharedStyle" value="留白感">留白感</label>
-            <label><input type="checkbox" name="sharedStyle" value="圆角质感">圆角质感</label>
-          </fieldset>
-          <label for="sharedStyleNotes">还有什么风格或禁忌（可选）</label>
-          <textarea id="sharedStyleNotes" rows="2" placeholder="例如：避免过度渐变，保持品牌稳重感"></textarea>
-          <button id="draftSharedDesignBrief" class="primary briefs-primary" type="button" disabled aria-describedby="sharedDesignBriefStatus inventorySharedModelHelp">生成设计总纲</button>
+        <div class="shared-style-controls">
+          <label for="sharedStyleNotes" data-en="Optional ideas for refining the existing brief">希望 AI 结合哪些想法精修现有总纲（可选）</label>
+          <textarea id="sharedStyleNotes" rows="3" data-placeholder-en="Describe changes to make; AI will refine the existing brief." placeholder="例如：保持品牌稳重感，减少渐变；在现有总纲基础上修改"></textarea>
+          <button id="draftSharedDesignBrief" class="primary briefs-primary" type="button" disabled aria-describedby="sharedDesignBriefStatus inventorySharedModelHelp">AI 精修设计总纲</button>
         </div>
         <p id="inventorySharedModelHelp" class="briefs-meta"></p>
-        </div>
       </section>
       <div class="spec-extras">
         <button id="specPageToolsToggle" class="quiet spec-disclosure" type="button" aria-expanded="false" aria-controls="specPageTools" data-en="More page brief options">更多页面文档选项</button>

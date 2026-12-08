@@ -903,14 +903,9 @@ function translate() {
   $('workspaceStages').setAttribute('aria-label', tr('工作区阶段', 'Workspace stages'));
   updateBriefsNavigation();
   $('briefsSharedModes').setAttribute('aria-label', tr('共享设计方向显示方式', 'Shared direction display mode'));
-  const styleLabels = ['Brand character', 'Color direction', 'Whitespace', 'Corner treatment'];
-  for (const [index, input] of [...$('sharedStyleControls').querySelectorAll('fieldset input[name="sharedStyle"]')].entries()) {
-    const label = input.closest('label');
-    label.replaceChildren(input, document.createTextNode(tr(input.value, styleLabels[index] || input.value)));
-  }
-  $('sharedStyleControls').querySelector('legend').textContent = tr('设计倾向', 'Design preferences');
-  $('sharedStyleControls').querySelector('[for="sharedStyleNotes"]').textContent = tr('补充风格要求（可选）', 'Additional style requirements (optional)');
-  $('sharedStyleNotes').placeholder = tr('例如：避免过度渐变', 'For example: avoid heavy gradients');
+  $('sharedStyleNotes').previousElementSibling.textContent = tr('希望 AI 结合哪些想法精修现有总纲（可选）', 'Ideas for refining the existing brief (optional)');
+  $('sharedStyleNotes').placeholder = tr('例如：保持品牌稳重感，减少渐变；在现有总纲基础上修改', 'For example: keep the brand restrained and reduce gradients; refine the existing brief.');
+  $('draftSharedDesignBrief').textContent = tr('AI 精修设计总纲', 'Refine design brief with AI');
   updateBriefsDocumentView();
   renderProjectForm();
   renderProjectHistory();
@@ -1830,25 +1825,10 @@ function openDesignRevision(pageId) {
   $('designNotes').focus({preventScroll: true});
   $('designNotes').scrollIntoView({block: 'center'});
 }
-function inferSharedStyleChoices() {
-  const recommendation = project?.analysis?.design_recommendation || '';
-  const normalized = recommendation.toLocaleLowerCase();
-  const terms = {
-    '品牌气质': /品牌|brand|professional|trust|playful|温暖|稳重|活泼/,
-    '色彩倾向': /色彩|颜色|配色|color|palette|暖色|冷色|中性/,
-    '留白感': /留白|间距|密度|whitespace|spacing|airy|compact/,
-    '圆角质感': /圆角|边角|质感|radius|rounded|soft/,
-  };
-  for (const input of document.querySelectorAll('input[name="sharedStyle"]')) {
-    input.checked = Boolean(normalized && terms[input.value]?.test(normalized));
-  }
-  $('sharedStyleControls').dataset.projectId = String(project?.id || '');
-}
 function renderSharedDesignBrief() {
   const textarea = $('sharedDesignBrief');
   if (!textarea) return;
   const id = project?.id;
-  if ($('sharedStyleControls').dataset.projectId !== String(id || '')) inferSharedStyleChoices();
   const saved = project?.analysis?.design_brief || '';
   const value = id ? sharedBriefDrafts.get(id) ?? saved : '';
   if ((textarea.dataset.projectId !== String(id ?? '') || document.activeElement !== textarea) && textarea.value !== value) textarea.value = value;
@@ -1893,7 +1873,7 @@ function renderSharedDesignBrief() {
         : !project.pages.length ? tr('○ 盘点或补充页面后可保存共享方向。', '○ Inventory or add pages before saving a shared direction.')
           : locked ? tr('◷ 请等待当前操作完成。', '◷ Wait for the current operation to finish.')
             : dirty ? tr('● 有未保存的修改', '● Unsaved changes')
-              : saved.trim() ? (project.analysis?.design_brief_stale ? tr('⚠ 源码已更新。可重新生成共享设计方向，或手动检查并更新内容。', '⚠ Source updated. Regenerate the shared design direction or manually review and update it.') : tr('✓ 已保存 · 将与单页文档共同用于设计', '✓ Saved · Used with page briefs for design'))
+              : saved.trim() ? (project.analysis?.design_brief_stale ? tr('⚠ 源码已更新；新总纲生成失败，可结合当前盘点结果重试精修。', '⚠ Source updated; the new brief could not be generated. Retry using the latest inventory.') : tr('✓ 已保存 · 将与单页文档共同用于设计', '✓ Saved · Used with page briefs for design'))
                 : tr('○ 尚未建立 · 编辑后可与单页文档一同提交', '○ Not set up · Edit to include it alongside page briefs'));
   if (project && (!project.analysis || !project.pages.length)) implementationText('inventorySharedModelHelp', tr('自动起草需要可用的盘点结果。', 'AI drafting requires inventory results.'));
   else if (locked || sharedBriefBusy) implementationText('inventorySharedModelHelp', tr('请等待当前操作完成。', 'Wait for the current operation to finish.'));
@@ -1941,13 +1921,11 @@ $('draftSharedDesignBrief').onclick = async () => {
   if ($('draftSharedDesignBrief').disabled || sharedBriefBusy) return;
   const existing = Boolean(project?.analysis?.design_brief?.trim());
   const dirty = sharedBriefDrafts.has(project.id);
-  const send = tr('将向配置的文本模型发送相关盘点输入与风格要求，以起草并保存共享方向。', 'Send relevant inventory inputs and style requirements to the configured text model to draft and save the shared direction.');
-  const replacement = existing || dirty ? tr('成功后将替换当前共享方向及其未保存修改；不会覆盖单页文档。', 'On success, this replaces the current direction and any unsaved edits. It does not overwrite page briefs.') : '';
+  const send = tr('将把最新盘点结果、现有总纲及你的修改想法发送给文本模型，生成并保存新版总纲。', 'Send the latest inventory, existing brief, and your refinement ideas to the text model.');
+  const replacement = existing || dirty ? tr('AI 将结合最新盘点结果与现有总纲进行重写；成功后替换当前总纲，不覆盖单页文档。', 'AI will use the latest inventory and existing brief; success replaces the shared brief, not page briefs.') : '';
   if (!confirm([send, replacement].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
-  const preferences = [...document.querySelectorAll('input[name="sharedStyle"]:checked')].map(input => input.value);
   const notes = $('sharedStyleNotes').value.trim();
-  const addition = [preferences.length ? `- 设计倾向：结合盘点建议重点体现${preferences.join('、')}。` : '', notes ? `- 风格或禁忌：${notes}` : ''].filter(Boolean);
   sharedBriefBusy = 'draft';
   $('sharedDesignBriefError').textContent = '';
   $('sharedDesignBriefError').classList.add('hidden');
@@ -1956,9 +1934,9 @@ $('draftSharedDesignBrief').onclick = async () => {
   renderSharedDesignBrief();
   renderAvailability();
   try {
-    const result = await api(`/projects/${enc(id)}/design-brief`, json('POST', {language, style_preferences: preferences, style_notes: notes}), 'text');
+    const result = await api(`/projects/${enc(id)}/design-brief`, json('POST', {language, style_notes: notes}), 'text');
     if (project?.id !== id) return;
-    const content = [result.design_brief, addition.length ? `\n\n## 用户补充的风格与禁忌\n${addition.join('\n')}` : ''].join('');
+    const content = result.design_brief;
     await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: content}));
     if (project?.id !== id) return;
     const data = await api(`/projects/${enc(id)}`);
