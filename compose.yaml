@@ -3,11 +3,13 @@ services:
     profiles: [internal]
     build: .
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       WRITABLE_PROJECT_ROOTS: ${FRONTLOOM_WRITABLE_ROOTS:-/workspace/projects:/workspace/web3alpha}
     ports:
-      - "127.0.0.1:8793:8080"
+      - "127.0.0.1:${FRONTLOOM_PORT:-8793}:8080"
     volumes:
       - ./data:/app/data
       # Least-privilege mount for the first local workspace.
@@ -26,7 +28,7 @@ services:
       ISOLATE_BROWSER_WORKSPACES: "true"
       ALLOW_BROWSER_CHANNEL: "true"
     ports:
-      - "127.0.0.1:8794:8080"
+      - "127.0.0.1:${FRONTLOOM_PUBLIC_PORT:-8794}:8080"
     volumes:
       # Public workspace data must survive container recreation; this includes
       # projects.json and generated design images for every browser workspace.

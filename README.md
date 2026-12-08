@@ -67,21 +67,19 @@ Open <http://localhost:8080>. Set `ALLOWED_PROJECT_ROOTS` in `.env` to the paren
 
 ### Run with Docker Compose
 
-Copy `.env.example` to `.env`, set `FRONTLOOM_PROJECTS_DIR` to a trusted parent directory containing the projects you intend to use, then run:
+You do not need to create `.env` to start Front Loom or browse the workspace. Configure a model API key later from **Server model settings**. Create `.env` from `.env.example` only when you need custom deployment settings.
 
 ```sh
-cp .env.example .env
-# Edit .env and set FRONTLOOM_PROJECTS_DIR=/srv/frontloom-projects
 docker compose up -d --build
 ```
 
-The service binds to `localhost:8793` by default. Open <http://localhost:8793>. Compose mounts the configured projects directory at `/workspace/projects` in the container.
+The internal workspace binds to `localhost:8793` by default; set `FRONTLOOM_PORT` to change the host port. Compose mounts the configured projects directory at `/workspace/projects` in the container.
 
 ## Configuration and model support
 
 See [`.env.example`](.env.example) for all settings. Common server-side values include `DATA_DIR`, `ALLOWED_PROJECT_ROOTS`, `WRITABLE_PROJECT_ROOTS`, `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME`, and `IMAGE_MODEL`. Front Loom supports OpenAI-compatible Chat Completions, Anthropic Messages, and Gemini text interfaces; image generation supports OpenAI Images and Gemini image output. Available capabilities depend on the provider and model.
 
-Never commit real API keys, tokens, or secret-bearing environment files. Browser-configured credentials are stored in that browser's site storage; server credentials belong in a protected `.env` or deployment secret store.
+Never commit real API keys, tokens, or secret-bearing environment files. Browser relay credentials are stored in that browser's site storage. Server model settings are stored in `data/model_config.json`, readable and writable only by the service account; environment variables and `.env` take precedence over saved web settings.
 
 ## Security and limitations
 

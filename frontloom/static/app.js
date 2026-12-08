@@ -169,7 +169,9 @@ async function api(path, options = {}, relayKind) {
       413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
       409: detail,
       422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
-      503: detail || tr('请在页面顶部的「模型设置」填写对应渠道。', 'Configure the corresponding channel in Model settings at the top of the page.'),
+      503: detail === 'Configure a model API key in Server model settings.'
+        ? tr('尚未配置模型 API key。点击页头「服务端模型设置」即可填写；你仍可继续浏览和编辑。', 'No model API key is configured. Add one in Server model settings; you can continue browsing and editing.')
+        : detail || tr('请在页头的「服务端模型设置」填写 API key。', 'Add an API key in Server model settings at the top of the page.'),
     };
     const error = new Error(errors[response.status] || detail || `${response.status} ${response.statusText}` || tr('服务器返回了空错误响应。', 'The server returned an empty error response.'));
     error.status = response.status;
@@ -721,7 +723,9 @@ function renderAvailability() {
   const source = !config
     ? tr('尚未确认配置来源。请关闭对话框并检查工作台连接。', 'The configuration source is not yet known. Close this dialog and check the workspace connection.')
     : !config.channel_configurable
-      ? tr('当前使用服务端配置。此部署不允许在浏览器中编辑渠道或获取模型列表；需要启用功能、切换模型或恢复连接时，请联系管理员。', 'This deployment uses server configuration. Browser editing and model discovery are disabled. Contact your administrator to enable a capability, switch models, or restore access.')
+      ? config.ai_configured
+        ? tr('当前使用服务端配置。此部署不允许在浏览器中编辑渠道或获取模型列表；需要切换模型或恢复连接时，请联系管理员。', 'This deployment uses server configuration. Browser editing and model discovery are disabled. Contact your administrator to switch models or restore access.')
+        : tr('模型服务尚未配置。你可以先浏览界面；使用 AI 功能前，请点击页头「服务端模型设置」填写 API key。', 'No model service is configured. You can explore the workspace now; before using AI features, add an API key in Server model settings.')
       : config.ai_configured
         ? tr('此部署允许在浏览器中配置渠道。未就绪的浏览器渠道将使用服务端配置。', 'This deployment allows browser configuration. Channels that are not ready in the browser fall back to server settings.')
         : tr('此部署允许在浏览器中配置渠道。设置会自动保存；图片可复用文本渠道并使用不同的模型。', 'This deployment allows browser configuration. Changes save automatically, and images can reuse the text channel with a different model.');
@@ -733,7 +737,7 @@ function renderAvailability() {
   textHint.dataset.ready = String(textOk);
   const textMessage = textOk ? tr('文本模型可用，可进行源码盘点与文档起草。', 'Text model ready for source inventory and brief drafting.') : config?.channel_configurable
     ? tr('文本模型未就绪。请检查模型设置；仍可手写、编辑和保存文档。', 'The text model is not ready. Check Model settings. You can still write, edit, and save briefs.')
-    : tr('文本模型未就绪。请联系管理员；仍可手写、编辑和保存文档。', 'The text model is not ready. Contact your administrator. You can still write, edit, and save briefs.');
+    : config?.ai_configured ? tr('文本模型未就绪。请联系管理员；仍可手写、编辑和保存文档。', 'The text model is not ready. Contact your administrator. You can still write, edit, and save briefs.') : tr('尚未配置文本模型。点击页头「服务端模型设置」添加 API key；仍可手写、编辑和保存文档。', 'No text model is configured. Add an API key in Server model settings; you can still write, edit, and save briefs.');
   if (textHint.textContent !== textMessage) textHint.textContent = textMessage;
   const designScopeCount = project?.pages.filter(page => page.selected).length || 0;
   const projectScope = project?.analysis?.scope === 'single' ? tr('单页修改', 'Single-page change') : project?.analysis?.scope === 'full' ? tr('全量重设计', 'Whole frontend') : '';
@@ -747,7 +751,7 @@ function renderAvailability() {
   $('imageModelHint').classList.toggle('hidden', !project || imageOk);
   $('imageModelHint').textContent = config?.channel_configurable
     ? tr('生图暂不可用。请在「模型设置」配置图片渠道和模型后再生成；导入已有图片是可选操作。', 'Generation is unavailable. Configure the image channel and model in Model settings; importing existing images is optional.')
-    : tr('生图暂不可用，请联系管理员配置图片模型；导入已有图片是可选操作。', 'Generation is unavailable. Contact your administrator to configure an image model; importing existing images is optional.');
+    : config?.ai_configured ? tr('生图暂不可用，请联系管理员配置图片模型；导入已有图片是可选操作。', 'Generation is unavailable. Contact your administrator to configure an image model; importing existing images is optional.') : tr('尚未配置图片模型。点击页头「服务端模型设置」填写 API key；也可以导入已有图片。', 'No image model is configured. Add an API key in Server model settings, or import an existing image.');
   $('relayStatus').classList.toggle('hidden', !config?.channel_configurable);
   const storage = relayStorageAvailable
     ? tr('配置已保存在此浏览器。清空输入框可删除对应配置。', 'Settings are saved in this browser. Clear a field to remove its saved value.')
@@ -3796,6 +3800,36 @@ $('languageBtn').onclick = () => run(null, async () => {
   renderWorkspace();
   await listProjects();
 });
+const serverModelDialog = document.createElement('dialog');
+serverModelDialog.id = 'serverModelDialog';
+serverModelDialog.innerHTML = `<form id="serverModelForm" style="padding:24px;min-width:min(420px,90vw)"><h2>服务端模型设置</h2><p>API key 仅在提交时发送。已有密钥不会回传；留空即可保留。</p><label>模型服务地址<input name="model_base_url" type="url" required style="display:block;width:100%;margin:6px 0 12px"></label><label>API key<input name="model_api_key" type="password" autocomplete="new-password" placeholder="未配置时填写；已配置可留空" style="display:block;width:100%;margin:6px 0 12px"></label><label>文本模型<input name="model_name" required style="display:block;width:100%;margin:6px 0 12px"></label><label>图片模型<input name="image_model" required style="display:block;width:100%;margin:6px 0 12px"></label><p id="serverModelError" role="alert"></p><button type="button" id="serverModelClose">关闭</button> <button class="primary" type="submit">保存</button></form>`;
+document.body.append(serverModelDialog);
+$('serverModelSettingsBtn').onclick = async () => {
+  try {
+    const saved = await api('/model-config');
+    const form = $('serverModelForm');
+    form.elements.model_base_url.value = saved.model_base_url || config?.default_base_url || 'https://api.openai.com/v1';
+    form.elements.model_api_key.value = '';
+    form.elements.model_api_key.required = !saved.configured;
+    form.elements.model_name.value = saved.model_name || config?.default_text_model || 'gpt-4o-mini';
+    form.elements.image_model.value = saved.image_model || config?.default_image_model || 'gpt-image-1';
+    $('serverModelError').textContent = saved.configured ? 'API key 已配置' : '尚未配置 API key；保存时填写即可。';
+    serverModelDialog.showModal();
+  } catch (error) { $('serverModelError').textContent = error.message; serverModelDialog.showModal(); }
+};
+$('serverModelClose').onclick = () => serverModelDialog.close();
+$('serverModelForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    await api('/model-config', json('PUT', Object.fromEntries(new FormData(form))));
+    config = await api('/config');
+    $('modelSetupHint').classList.toggle('hidden', config.ai_configured);
+    renderAvailability();
+    serverModelDialog.close();
+  } catch (error) { $('serverModelError').textContent = error.message; }
+};
+
 async function initializeWorkspace() {
   specStartup = 'loading';
   renderBriefsNext();
@@ -3805,6 +3839,7 @@ async function initializeWorkspace() {
   try {
     translate();
     config = await api('/config');
+    $('modelSetupHint').classList.toggle('hidden', config.ai_configured);
     renderAvailability();
     await listProjects();
     specStartup = 'ready';

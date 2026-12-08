@@ -67,21 +67,19 @@ uvicorn frontloom.app:app --host localhost --port 8080
 
 ### 使用 Docker Compose
 
-将 `.env.example` 复制为 `.env`，把 `FRONTLOOM_PROJECTS_DIR` 设为包含目标项目的可信父目录，然后运行：
+普通用户无需创建 `.env`，直接启动即可浏览工作台；可通过页头「服务端模型设置」配置模型 API key。只有需要自定义部署参数时才创建 `.env`（可参考 `.env.example`）。
 
 ```sh
-cp .env.example .env
-# 编辑 .env，设置 FRONTLOOM_PROJECTS_DIR=/srv/frontloom-projects
 docker compose up -d --build
 ```
 
-服务默认仅绑定 `localhost:8793`，打开 <http://localhost:8793> 即可访问。Compose 会将配置的项目目录挂载到容器内的 `/workspace/projects`。
+内部工作区默认仅绑定 `localhost:8793`；可用 `FRONTLOOM_PORT` 自定义宿主机端口。Compose 会将项目目录挂载到容器内的 `/workspace/projects`。
 
 ## 配置与模型支持
 
 全部配置项见 [`.env.example`](.env.example)。常用服务端配置包括 `DATA_DIR`、`ALLOWED_PROJECT_ROOTS`、`WRITABLE_PROJECT_ROOTS`、`MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_NAME` 和 `IMAGE_MODEL`。Front Loom 支持 OpenAI 兼容的 Chat Completions、Anthropic Messages 和 Gemini 文本接口；图片生成支持 OpenAI Images 与 Gemini 图片输出。具体可用能力取决于服务商和模型。
 
-不要提交真实 API 密钥、令牌或包含密钥的环境文件。浏览器端配置的凭据保存在该浏览器的站点存储中；服务端凭据应放在受保护的 `.env` 或部署密钥管理系统中。
+不要提交真实 API 密钥、令牌或包含密钥的环境文件。浏览器渠道凭据保存在该浏览器的站点存储中；页头「服务端模型设置」中的模型凭据保存在 `data/model_config.json`，仅服务账户可读写。环境变量和 `.env` 设置优先于网页保存值。
 
 ## 安全与限制
 
