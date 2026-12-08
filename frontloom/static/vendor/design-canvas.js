@@ -39,7 +39,7 @@
       const bottom = Math.max(...cards.map(card => card.offsetTop + card.offsetHeight));
       const width = right - left;
       const height = bottom - top;
-      layout.zoom = clamp(Math.min((viewport.clientWidth - 32) / width, (viewport.clientHeight - 32) / height, 1), minZoom, maxZoom);
+      layout.zoom = clamp(Math.min((viewport.clientWidth - 48) / width, (viewport.clientHeight - 48) / height, 1), minZoom, maxZoom);
       layout.x = (viewport.clientWidth - width * layout.zoom) / 2 - left * layout.zoom;
       layout.y = (viewport.clientHeight - height * layout.zoom) / 2 - top * layout.zoom;
       layout.fitted = 'all';
@@ -53,7 +53,7 @@
       const image = card.querySelector('.image-button');
       const width = image?.offsetWidth || card.offsetWidth;
       const left = card.offsetLeft + (image?.offsetLeft || 0);
-      layout.zoom = clamp((viewport.clientWidth - 32) / width, minZoom, maxZoom);
+      layout.zoom = clamp((viewport.clientWidth - 48) / width, minZoom, maxZoom);
       layout.x = (viewport.clientWidth - width * layout.zoom) / 2 - left * layout.zoom;
       layout.y = 16 - card.offsetTop * layout.zoom;
       layout.fitted = 'current';
@@ -62,7 +62,7 @@
     }
 
     function arrange() {
-      const available = viewport.clientWidth - 32;
+      const available = viewport.clientWidth - 48;
       if (!layout || available <= 0 || !stage.children.length) return;
       const cards = [...stage.children];
       const single = cards.length === 1;

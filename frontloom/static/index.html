@@ -127,8 +127,7 @@
     .model-discovery { border-left:0; border-top:1px solid #e5ebed; margin-top:17px; padding-top:14px; }
     .model-footer { padding:10px 14px; }
   }
- .workspace-header .inventory-current-stage { display:none; }
- .workspace-header .workspace-stages a[aria-current="location"] .inventory-current-stage { display:inline; }
+
  .workspace-header .workspace-stages { min-width:0; gap:clamp(6px,1vw,14px); }
  .workspace-header .workspace-stages a { min-width:0; white-space:nowrap; }
  #designPanel .design-input-links a { display:inline-flex; align-items:center; min-height:36px; padding:7px 11px; border:1px solid #d7e4dc; border-radius:8px; background:#f7fbf8; color:var(--fl-action); text-decoration:none; transition:background-color .15s,border-color .15s,transform .15s; }
@@ -136,13 +135,20 @@
  #designPanel .design-input-links a:active { transform:translateY(1px); }
  #designPanel .design-input-links a:focus-visible { outline:3px solid #2177b6; outline-offset:2px; }
  .design-model { align-self:start; align-content:start; padding:8px 10px; }
+ :root { --fl-space-1:4px; --fl-space-2:8px; --fl-space-3:12px; --fl-space-4:16px; --fl-space-5:24px; --fl-space-6:32px; }
+ #deployImplementation { margin-top:var(--fl-space-4); }
+ #workspace textarea, #workspace select, #workspace input:not([type=checkbox]):not([type=radio]) { border:1px solid #cbd8d0; border-radius:8px; background:#fff; padding:10px 12px; transition:border-color .15s, box-shadow .15s, background .15s; }
+ #workspace textarea { min-height:88px; line-height:1.55; }
+ #workspace :is(textarea,select,input:not([type=checkbox]):not([type=radio])):hover:not(:disabled):not([readonly]) { border-color:#8eae98; background:#fcfffd; }
+ #workspace :is(textarea,select,input:not([type=checkbox]):not([type=radio])):focus-visible { border-color:#238844; box-shadow:0 0 0 3px #23884420; outline:2px solid #2177b6; outline-offset:2px; }
+ #workspace :is(textarea,select,input):disabled, #workspace textarea[readonly] { background:#f0f3f1; color:#66736b; cursor:not-allowed; }
  @media(max-width:700px) { .workspace-header .workspace-stages { order:3; width:100%; overflow-x:auto; flex-wrap:nowrap; padding:3px 1px 6px; } }
  @media(prefers-reduced-motion:reduce) { #designPanel .design-input-links a { transition:none; } }
 </style></head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
   <a class="workspace-brand" href="/"><span aria-hidden="true">✳</span>Front Loom</a>
-  <nav class="workspace-nav workspace-stages" id="workspaceStages" aria-label="工作区阶段"><a id="setupNav" href="#project" aria-current="location"><span aria-hidden="true">⌂</span><span data-en="Repository">仓库接入</span></a><a id="inventoryNav" href="#briefs"><span aria-hidden="true">1</span><span><span data-en="Inventory">盘点</span><small class="workspace-stage-status" id="inventoryStageStatus">未开始</small><small class="workspace-stage-status inventory-current-stage" data-en="Current">当前</small></span></a><a id="specNav" href="#specHeading"><span aria-hidden="true">2</span><span><span data-en="Docs">文档</span><small class="workspace-stage-status" id="specStageStatus">未开始</small></span></a><a id="designNav" href="#design"><span aria-hidden="true">3</span><span><span data-en="Design & review">设计与审阅</span><small class="workspace-stage-status" id="designStageStatus">未开始</small></span></a><a id="implementationNav" href="#implementation"><span aria-hidden="true">4</span><span><span data-en="Write back">写回</span><small class="workspace-stage-status" id="writeStageStatus">未开始</small></span></a></nav>
+  <nav class="workspace-nav workspace-stages" id="workspaceStages" aria-label="工作区阶段"><a id="setupNav" href="#project" aria-current="location"><span aria-hidden="true">⌂</span><span data-en="Repository">仓库接入</span></a><a id="inventoryNav" href="#briefs"><span aria-hidden="true">1</span><span><span data-en="Inventory">盘点</span><small class="workspace-stage-status" id="inventoryStageStatus">未开始</small></span></a><a id="specNav" href="#specHeading"><span aria-hidden="true">2</span><span><span data-en="Docs">文档</span><small class="workspace-stage-status" id="specStageStatus">未开始</small></span></a><a id="designNav" href="#design"><span aria-hidden="true">3</span><span><span data-en="Design & review">设计与审阅</span><small class="workspace-stage-status" id="designStageStatus">未开始</small></span></a><a id="implementationNav" href="#implementation"><span aria-hidden="true">4</span><span><span data-en="Write back">写回</span><small class="workspace-stage-status" id="writeStageStatus">未开始</small></span></a></nav>
   <div class="header-tools"><div class="header-model-status" role="status"><span id="textHeaderStatus"></span><span id="imageHeaderStatus"></span></div><button class="quiet" id="modelSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="modelSettings"><span aria-hidden="true">⚙</span> <span data-en="Model settings">模型设置</span></button><button class="language" id="languageBtn" type="button">EN</button></div>
   <div class="workspace-project-bar"><div class="workspace-project-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg><strong data-en="Current project:">当前项目：</strong><span id="headerProjectName">—</span><span id="headerProjectState" class="workspace-project-state" role="status">未连接</span></div><div class="workspace-write-context"><span id="writeHeaderAccess" role="status"></span><span id="writeHeaderTask" role="status"></span></div></div>
 </header>

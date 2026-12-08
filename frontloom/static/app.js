@@ -545,7 +545,7 @@ function renderSpecPages() {
       };
       const copy = node('span', '');
       const titleNode = node('strong', title);
-      const sourceNode = node(source ? 'code' : 'small', source ? (source.length > 136 ? `${source.slice(0, 135)}…` : source) : tr('未提供源码来源', 'No source reference'));
+      const sourceNode = node(source ? 'code' : 'small', source ? (source.length > 136 ? `${source.slice(0, 135)}…` : source) : tr('无源码证据', 'No source evidence'));
       const badge = node('span', status, 'spec-badge');
       badge.dataset.state = state;
       copy.append(titleNode, sourceNode);
@@ -651,7 +651,12 @@ function updateBriefsNavigation() {
     designStageStatus: (approved === selected.length && selected.length) ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
     writeStageStatus: implementationStageLabel(),
   };
-  for (const [id, text] of Object.entries(states)) if ($(id).textContent !== text) $(id).textContent = text;
+  const currentStatus = {inventory: 'inventoryStageStatus', spec: 'specStageStatus', design: 'designStageStatus', review: 'designStageStatus', write: 'writeStageStatus'}[stage];
+  for (const [id, text] of Object.entries(states)) {
+    const label = id === currentStatus ? tr('当前', 'Current') : text;
+    if ($(id).textContent !== label) $(id).textContent = label;
+  }
+  $('setupNav').dataset.current = String(stage === 'setup');
 }
 window.addEventListener('hashchange', () => {
   updateBriefsNavigation();
@@ -1420,7 +1425,7 @@ function renderPages() {
     type.append(identity);
     if (project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考页面', 'Reference page'), 'briefs-page-role'));
     if (page.recommended) type.append(node('small', tr('★ 系统推荐', '★ System recommendation'), 'briefs-recommendation'));
-    type.append(node('small', page.purpose || tr('未提供用途', 'No purpose provided'), 'docs-only'));
+    if (page.purpose) type.append(node('small', page.purpose, 'docs-only'));
     const flows = Array.isArray(page.flows) ? page.flows.filter(flow => typeof flow === 'string') : [];
     if (flows.length) type.append(node('small', tr(`主要功能：${flows.join(' · ')}`, `Key functions: ${flows.join(' · ')}`)));
     const actions = node('div', '', 'inventory-type-actions');
@@ -1470,14 +1475,10 @@ function renderPages() {
     type.append(evidenceCell);
     const files = inventorySourceEvidence(page);
     const rationale = node('div', '', 'inventory-fact inventory-only');
-    rationale.append(node('strong', tr('候选依据', 'Candidate rationale')));
-    if (page.purpose) rationale.append(node('p', tr(`用途：${page.purpose}`, `Purpose: ${page.purpose}`)));
-    rationale.append(node('p', tr('未提供独立设计理由。', 'No separate design rationale was reported.')));
-    const grouping = node('div', '', 'inventory-fact inventory-only');
-    grouping.append(node('strong', tr('模板归组', 'Template grouping')), node('p', tr('未提供此候选的归组关系。', 'No grouping was reported for this candidate.')));
+    if (page.purpose) rationale.append(node('strong', tr(`用途：${page.purpose}`, `Purpose: ${page.purpose}`)));
     const evidence = node('div', '', 'inventory-fact inventory-only');
     evidence.append(node('strong', tr('源码证据', 'Source evidence')));
-    type.append(rationale, grouping, evidence);
+    type.append(rationale, evidence);
     if (files.length) {
       const list = node('ul', '', 'briefs-evidence');
       for (const entry of files) {
@@ -1489,7 +1490,7 @@ function renderPages() {
       evidence.append(list.cloneNode(true));
     } else {
       evidenceCell.append(node('small', tr('无源码证据', 'No source evidence')));
-      evidence.append(node('p', tr('依据不足：未提供源码证据。', 'Insufficient evidence: no source references were provided.')));
+      evidence.append(node('p', tr('依据不足：暂无可核查的源码证据。', 'Insufficient evidence: no verifiable source evidence is available.')));
     }
     const choice = document.createElement('input');
     choice.type = 'checkbox';
