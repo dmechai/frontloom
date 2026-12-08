@@ -3525,7 +3525,8 @@ async function runDesignBatch(pages) {
   const batches = legacyNoPanelIds ? pages.map(page => [page]) : [...pages.reduce((groups, page) => groups.set(page.panelId, [...(groups.get(page.panelId) || []), page]), new Map()).values()];
   const names = pages.map(page => page.title).join(tr('、', ', '));
   const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
-  if (!confirm([tr(`为以下页面补稿：${names}？`, `Generate designs for: ${names}?`), textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
+  const mergeNotice = tr('同一面板的多个阶段将合并为一张图。', 'Multiple stages in the same panel will be combined into one image.');
+  if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个页面：\n${names}？`, `Generate ${batches.length} images for ${pages.length} pages:\n${names}?`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
   const notesByPage = new Map(pages.map(page => [page.id, page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '')]));
   if (pages.length > 1) overview = true;
@@ -3556,6 +3557,9 @@ async function runDesignBatch(pages) {
         const prompt = batchPages.length > 1
           ? `${batchPages.map((member, index) => `状态 ${index + 1}：${member.title}\\n${member.document}\\n设计备注：${notesByPage.get(member.id) || '无'}`).join('\\n\\n')}\\n\\n请在同一张图中通过清晰标注或分区展示以上同一面板的多个阶段状态。保持共享组件的形态、布局和视觉风格一致，只呈现各阶段的状态差异。`
           : notes;
+        if (prompt.length > 4000) {
+          throw new Error(tr(`该面板合并后的提示词为 ${prompt.length} 个字符，超过 4000 字符上限。请缩短阶段文档或设计备注后重试。`, `The combined prompt for this panel is ${prompt.length} characters, over the 4,000-character limit. Shorten the stage documents or design notes and try again.`));
+        }
         if (page.design_notes !== prompt) await savePage(page, {design_notes: prompt});
         if (project?.id !== id || designJob?.id !== id) break;
         const payload = {project_id: id, page_id: page.id, page_ids: batchPages.map(member => member.id), prompt, ...(referenceArtifactId ? {reference_artifact_id: referenceArtifactId} : {})};
