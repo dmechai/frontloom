@@ -481,6 +481,10 @@ function renderBriefsPreview(value, preview = $('briefsSharedPreview')) {
 }
 function renderInventoryNext() {
   const count = project?.pages.filter(page => page.id && page.selected).length || 0;
+  const scopePages = project?.pages.filter(page => page.id && page.selected) || [];
+  const scopeGroups = project ? groupDesignPages(scopePages) : [];
+  const imageCount = scopeGroups.length;
+  const groupPreview = scopeGroups.map((group, i) => `${i + 1}. ${group[0].panelId || tr('暂按单独一图（缺少面板标识）', 'Separate image for now (missing panel ID)')}: ${group.map(page => page.title).join(tr('、', ', '))}`).join('；');
   const busy = pageSelectionBusy || inventoryBusy() || projectConnecting;
   const tally = tr(`已选择 ${count} 个模板`, `${count} ${count === 1 ? 'template' : 'templates'} selected`);
   if ($('inventoryCandidateTally').textContent !== tally) $('inventoryCandidateTally').textContent = tally;
@@ -488,12 +492,12 @@ function renderInventoryNext() {
   const confirmButton = $('confirmInventoryScope');
   confirmButton.hidden = !project?.analysis?.scope || confirmed;
   confirmButton.disabled = !count || busy;
-  confirmButton.textContent = tr(`确认这 ${count} 个页面`, `Confirm these ${count} pages`);
+  confirmButton.textContent = tr(`确认设计范围（预计 ${imageCount} 张图）`, `Confirm design scope (${imageCount} estimated images)`);
   $('inventoryContinue').disabled = !count || busy || !confirmed;
   const help = busy ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
     : !project ? tr('请先接入项目。', 'Connect a project first.')
       : !count ? tr('请先核对源码证据并勾选至少一个代表模板。', 'Review the source evidence and select at least one representative template.')
-        : tr(`${tally}。下一步编写页面文档并准备共享设计方向，不会生成设计稿。`, `${tally}. Next, write page briefs and prepare the shared design direction. No designs will be generated.`);
+        : tr(`${tally} → 预计 ${imageCount} 张图。分组：${groupPreview}。下一步编写内容单元文档，不会生成设计稿。`, `${tally} → ${imageCount} images estimated. Groups: ${groupPreview}. Next, write content-unit briefs; no designs will be generated.`);
   if ($('inventoryHandoffHelp').textContent !== help) $('inventoryHandoffHelp').textContent = help;
 }
 $('confirmInventoryScope').onclick = async () => {
@@ -1464,7 +1468,8 @@ function renderPages() {
     identity.append(node('span', tr('✓ 已入选', '✓ Selected'), 'inventory-choice-state inventory-only'));
     type.append(identity);
     if (project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考页面', 'Reference page'), 'briefs-page-role'));
-    if (page.recommended) type.append(node('small', tr('★ 系统推荐', '★ System recommendation'), 'briefs-recommendation'));
+    if (page.recommended) type.append(node('small', tr('★ AI 推荐', '★ AI recommendation'), 'briefs-recommendation'));
+    if (!Array.isArray(page.evidence) || !page.evidence.length || Number(page.confidence) < 0.6) type.append(node('small', tr('推断 · 需核实', 'Inference · verify'), 'briefs-warning'));
     if (page.document_stale) type.append(node('small', tr('源码已更新。可重新生成文档，或手动检查并更新内容。', 'Source updated. Regenerate the brief or manually review and update it.'), 'briefs-warning'));
     if (page.purpose) type.append(node('small', page.purpose, 'docs-only'));
     const flows = Array.isArray(page.flows) ? page.flows.filter(flow => typeof flow === 'string') : [];
@@ -3516,17 +3521,23 @@ function addDesignVersion(payload, artifact) {
 function pendingDesignPages() {
   return project?.pages.filter(page => page.selected && designQueuePageIds.has(page.id) && !project.artifacts.some(item => item.page_id === page.id && item.brief_revision === page.brief_revision)) ?? [];
 }
+// Shared by the scope preview and generation confirmation/execution. Missing panel IDs
+// deliberately remain independent image groups rather than silently merging.
+function groupDesignPages(pages) {
+  if (pages.some(page => !page.panelId)) return pages.map(page => [page]);
+  return [...pages.reduce((groups, page) => groups.set(page.panelId, [...(groups.get(page.panelId) || []), page]), new Map()).values()];
+}
 $('batchDesign').onclick = () => run($('batchDesign'), () => runDesignBatch(pendingDesignPages()), $('designFeedback'));
 async function runDesignBatch(pages) {
   if (!project || generating || pageSelectionBusy || !pages.length || !project.analysis?.design_brief?.trim() || !(config?.ai_configured || relayReady('image'))) return;
   const missingBrief = pages.some(page => !page.document?.trim());
   if (missingBrief && !(config?.ai_configured || relayReady('text'))) return;
   const legacyNoPanelIds = pages.some(page => !page.panelId);
-  const batches = legacyNoPanelIds ? pages.map(page => [page]) : [...pages.reduce((groups, page) => groups.set(page.panelId, [...(groups.get(page.panelId) || []), page]), new Map()).values()];
-  const names = pages.map(page => page.title).join(tr('、', ', '));
+  const batches = groupDesignPages(pages);
+  const names = batches.map((group, index) => `${group[0].panelId || tr('暂按单独一图（缺少面板标识）', 'separate image for now (missing panel ID)')}: ${group.map(page => page.title).join(tr('、', ', '))}`).join('\n');
   const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
-  const mergeNotice = tr('同一面板的多个阶段将合并为一张图。', 'Multiple stages in the same panel will be combined into one image.');
-  if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个页面：\n${names}？`, `Generate ${batches.length} images for ${pages.length} pages:\n${names}?`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
+  const mergeNotice = legacyNoPanelIds ? tr('至少一个候选缺少面板标识，因此本批次所有内容单元将各自生成一张图。', 'At least one candidate lacks a panel ID, so every content unit in this batch will get its own image.') : tr('同一面板的多个内容单元将合并为一张图。', 'Content units in the same panel will be combined into one image.');
+  if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个内容单元：\n${names}`, `Generate ${batches.length} images for ${pages.length} content units:\n${names}`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
   const notesByPage = new Map(pages.map(page => [page.id, page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '')]));
   if (pages.length > 1) overview = true;
