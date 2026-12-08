@@ -1,6 +1,6 @@
 <div align="center">
 
-# Front Loom
+# Front Loom - 界面焕新
 
 **Turn an existing frontend codebase into page briefs, a shared visual direction, and reviewable designs.**
 
