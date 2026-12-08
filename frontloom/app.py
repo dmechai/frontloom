@@ -923,8 +923,13 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
     try:
         await draft_design_brief(payload.project_id, request, BriefInput(language=payload.language))
         data = project_record(payload.project_id).get("analysis", data)
-    except Exception:
+        data["design_brief_status"] = "ready"
+        data.pop("design_brief_error", None)
+    except Exception as exc:
         logging.getLogger(__name__).exception("Automatic shared design brief drafting failed")
+        data["design_brief_status"] = "failed"
+        data["design_brief_error"] = exc.__class__.__name__
+    store(payload.project_id, {"analysis": data})
     return data
 
 

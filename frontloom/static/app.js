@@ -1269,9 +1269,12 @@ function renderInventoryStatus() {
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
     : project ? tr('尚未盘点。请选择分析范围并启动。', 'Not yet analyzed. Choose a scope and start the inventory.')
     : tr('连接项目后，选择分析范围并启动盘点。', 'Connect a project, choose an analysis scope, and start the inventory.');
-  const error = state === 'error' ? tr(`${task.error} 可检查后重试；现有编辑内容仍保留。`, `${task.error} Check the issue and retry. Existing edits are still available.`) : '';
+  const briefFailed = state === 'ready' && project?.analysis?.design_brief_status === 'failed';
+  const error = state === 'error' ? tr(`${task.error} 可检查后重试；现有编辑内容仍保留。`, `${task.error} Check the issue and retry. Existing edits are still available.`)
+    : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
+  $('retryDesignBriefFromInventory').classList.toggle('hidden', !briefFailed);
   $('briefsElapsed').textContent = state === 'running' ? tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`) : '';
   $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('开始分析 · 进行中', 'Start analysis · In progress') : state === 'error' ? tr('重试分析', 'Retry analysis') : state === 'ready' ? tr('重新分析', 'Run analysis again') : tr('开始分析', 'Start analysis');
   const hasResults = Boolean(project?.analysis || state === 'ready');
@@ -1962,6 +1965,12 @@ $('draftSharedDesignBrief').onclick = async () => {
     delete project.analysis.confirmed_page_ids;
   }
 }
+$('retryDesignBriefFromInventory').onclick = () => {
+  location.hash = '#briefsSharedPanel';
+  updateBriefsDocumentView('shared', true);
+  renderSharedDesignBrief();
+  $('draftSharedDesignBrief').click();
+};
 $('analyzeBtn').onclick = async () => {
   if (!project || $('analyzeBtn').disabled || analysisRun || briefWrite || analysisAdding) return;
   const scope = currentAnalysisScope();
