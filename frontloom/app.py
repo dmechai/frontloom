@@ -216,7 +216,7 @@ class GenerateInput(BaseModel):
     project_id: str
     page_id: str
     page_ids: list[str] = Field(default_factory=list, max_length=50)
-    prompt: str = Field(default="", max_length=4000)
+    prompt: str = Field(default="", max_length=32000)
     base_artifact_id: str | None = None
     reference_artifact_id: str | None = None
 

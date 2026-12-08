@@ -3557,10 +3557,10 @@ async function runDesignBatch(pages) {
         const prompt = batchPages.length > 1
           ? `${batchPages.map((member, index) => `状态 ${index + 1}：${member.title}\\n${member.document}\\n设计备注：${notesByPage.get(member.id) || '无'}`).join('\\n\\n')}\\n\\n请在同一张图中通过清晰标注或分区展示以上同一面板的多个阶段状态。保持共享组件的形态、布局和视觉风格一致，只呈现各阶段的状态差异。`
           : notes;
-        if (prompt.length > 4000) {
-          throw new Error(tr(`该面板合并后的提示词为 ${prompt.length} 个字符，超过 4000 字符上限。请缩短阶段文档或设计备注后重试。`, `The combined prompt for this panel is ${prompt.length} characters, over the 4,000-character limit. Shorten the stage documents or design notes and try again.`));
+        if (prompt.length > 32000) {
+          throw new Error(tr(`该面板合并后的提示词为 ${prompt.length} 个字符，超过 32000 字符上限。请缩短阶段文档或设计备注后重试。`, `The combined prompt for this panel is ${prompt.length} characters, over the 32,000-character limit. Shorten the stage documents or design notes and try again.`));
         }
-        if (page.design_notes !== prompt) await savePage(page, {design_notes: prompt});
+        if (batchPages.length === 1 && page.design_notes !== prompt) await savePage(page, {design_notes: prompt});
         if (project?.id !== id || designJob?.id !== id) break;
         const payload = {project_id: id, page_id: page.id, page_ids: batchPages.map(member => member.id), prompt, ...(referenceArtifactId ? {reference_artifact_id: referenceArtifactId} : {})};
         const artifact = await api('/designs/generate', json('POST', payload), 'image');
