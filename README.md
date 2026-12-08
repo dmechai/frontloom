@@ -1,39 +1,57 @@
 <div align="center">
 
-# Front Loom - 界面焕新
+# Front Loom
 
-**Turn an existing frontend codebase into page briefs, a shared visual direction, and reviewable designs.**
+**Give AI-built frontends a design direction worth shipping.**
+
+Turn an existing frontend into page briefs, a shared visual system, reviewable designs, and carefully reviewed implementation changes.
 
 </div>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/FastAPI-API-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
+  <img src="https://img.shields.io/badge/FastAPI-API-009688?style=flat-square&logo=fastapi" alt="FastAPI">
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
 </p>
 
-**导航：** [GitHub 仓库](https://github.com/dmechai/frontloom) · [许可证](LICENSE)
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> · <a href="README.md">English</a> · <a href="https://github.com/dmechai/frontloom">GitHub</a> · <a href="LICENSE">MIT License</a>
+</p>
 
-Front Loom 面向需要梳理既有网站并规划改版的产品与前端团队：它从可访问的源码中整理页面类型和功能文档，帮助团队统一设计方向、逐页审阅设计，并可选地生成代码改动方案。
+## What is Front Loom?
 
-## 核心功能
+Front Loom is a self-hosted AI-assisted frontend redesign workspace for teams improving an existing website. Instead of asking an AI to redesign a whole codebase in one opaque step, it helps you inventory the site's real pages, document their purpose and behavior, agree on a shared visual direction, and review designs page by page. When you are ready, it can prepare implementation changes grounded in the confirmed designs and accessible source code.
 
-- **源码页面盘点**：分析服务器可访问项目中的前端源码，归纳有证据支持的代表性页面类型；不会把每个 URL 都当作独立设计页面。
-- **页面功能文档**：按页面起草并编辑 Markdown 文档，描述功能、内容层级、交互和状态。
-- **共享设计方向**：建立可审阅的共享设计总纲，并将其与页面专属文档一起用于设计请求。
-- **逐页设计审阅**：调用配置的图片模型生成或细修设计稿，导入图片，并由用户选择和确认版本。
-- **代码方案与审阅**：依据确认稿、文档和可读源码生成差异方案；用户审阅并明确确认后才写回项目。
-- **导出与多模型接口**：导出项目资料和图片；支持兼容接口的文本与图片模型（具体协议见下文）。
+The result is a more deliberate, traceable redesign process: people stay in control of what is selected, approved, and written back, while AI helps with analysis, design exploration, and implementation proposals.
 
-## 快速开始
+## Technology
 
-### 环境要求
+- **Backend:** Python 3.11+, FastAPI, Pydantic Settings, HTTPX
+- **Frontend:** HTML, CSS, and JavaScript; an interactive design canvas
+- **AI providers:** OpenAI-compatible Chat Completions and Images, Anthropic Messages, and Gemini text/image interfaces
+- **Operations:** Docker Compose or direct Uvicorn deployment; configuration through environment variables
+- **Tests:** Python `unittest`
 
-- Python 3.11 或更新版本；
-- 可访问的前端项目目录；
-- 用于 AI 分析/文档或设计生成的兼容模型服务及其 API 密钥（也可在界面中配置）。
+## Features
 
-### 本地运行
+- **Project connection and source inventory:** Connect a server-accessible frontend project and identify representative page types with source evidence.
+- **Editable page briefs:** Create and refine Markdown briefs describing page goals, content hierarchy, interactions, and states.
+- **Shared design brief:** Define a project-wide visual direction and use it alongside page-specific context.
+- **AI-assisted design exploration:** Generate or refine page designs with a configured image model, import existing images, and compare versions.
+- **Explicit design approval:** Select and approve artifacts before treating them as implementation references.
+- **Implementation planning and review:** Produce proposed code changes based on approved designs, briefs, and readable source; review the diff before applying it.
+- **Export and optional deployment workflow:** Export project materials and images, and request deployment where a project deployment recipe is available.
+- **Multiple model channels:** Configure text and image providers on the server, with optional browser-side channels when enabled.
+
+## Quick start
+
+### Requirements
+
+- Python 3.11 or newer
+- A frontend project directory accessible to the Front Loom process
+- A compatible text and/or image model service, configured in the environment or workspace settings
+
+### Run locally
 
 ```sh
 git clone https://github.com/dmechai/frontloom.git
@@ -45,68 +63,46 @@ cp .env.example .env
 uvicorn frontloom.app:app --host localhost --port 8080
 ```
 
-打开 <http://localhost:8080>。在 `.env` 中将 `ALLOWED_PROJECT_ROOTS` 设为包含目标项目的服务器目录；配置模型参数后，在工作区连接项目并按需开始分析。服务启动后应能看到 Front Loom 页面。首次使用请确认服务账户对项目有读取权限；仅在确有需要时授予写入权限。
+Open <http://localhost:8080>. Set `ALLOWED_PROJECT_ROOTS` in `.env` to the parent directory of the project you want to connect, then configure model access. Give the service account only the filesystem permissions it needs.
 
-### Docker Compose
+### Run with Docker Compose
 
-复制 `.env.example` 为 `.env`，设置 `FRONTLOOM_PROJECTS_DIR` 指向可信项目父目录，再运行：
+Copy `.env.example` to `.env`, set `FRONTLOOM_PROJECTS_DIR` to a trusted parent directory containing the projects you intend to use, then run:
 
 ```sh
 cp .env.example .env
-# 编辑 .env：设置 FRONTLOOM_PROJECTS_DIR=/srv/frontloom-projects
+# Edit .env and set FRONTLOOM_PROJECTS_DIR=/srv/frontloom-projects
 docker compose up -d --build
 ```
 
-默认服务只绑定本机 `localhost:8793`，访问 <http://localhost:8793>。Compose 将项目目录挂载到容器 `/workspace/projects`。不要把不可信或含密钥的宽泛目录放入可访问项目范围。
+The service binds to `localhost:8793` by default. Open <http://localhost:8793>. Compose mounts the configured projects directory at `/workspace/projects` in the container.
 
-## 配置说明
+## Configuration and model support
 
-配置文件示例见 [`.env.example`](.env.example)。以下是常用服务端配置：
+See [`.env.example`](.env.example) for all settings. Common server-side values include `DATA_DIR`, `ALLOWED_PROJECT_ROOTS`, `WRITABLE_PROJECT_ROOTS`, `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME`, and `IMAGE_MODEL`. Front Loom supports OpenAI-compatible Chat Completions, Anthropic Messages, and Gemini text interfaces; image generation supports OpenAI Images and Gemini image output. Available capabilities depend on the provider and model.
 
-```dotenv
-DATA_DIR=./data
-ALLOWED_PROJECT_ROOTS=/workspace/projects
-WRITABLE_PROJECT_ROOTS=
-MODEL_BASE_URL=https://api.openai.com/v1
-MODEL_API_KEY=
-MODEL_NAME=gpt-4o-mini
-IMAGE_MODEL=gpt-image-1
-ALLOW_BROWSER_CHANNEL=false
-ALLOW_PRIVATE_RELAY=false
-```
+Never commit real API keys, tokens, or secret-bearing environment files. Browser-configured credentials are stored in that browser's site storage; server credentials belong in a protected `.env` or deployment secret store.
 
-| 变量 | 用途 |
-|---|---|
-| `DATA_DIR` | 项目元数据和生成图片的持久化目录。 |
-| `ALLOWED_PROJECT_ROOTS` | 允许浏览/连接的目录，使用冒号分隔；仅授权必要路径。 |
-| `WRITABLE_PROJECT_ROOTS` | 可写目录范围；留空表示不配置原生部署写入范围。连接项目时仍需明确授权写入。 |
-| `MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_NAME` | 服务端文本模型接口、密钥和模型名。 |
-| `IMAGE_MODEL` | 图片模型名。图片默认复用文本 API 的地址和密钥，也可在界面单独配置图片渠道。 |
-| `ALLOW_BROWSER_CHANNEL` | 设为 `true` 后允许在浏览器的模型设置中填写模型中转配置。 |
-| `ALLOW_PRIVATE_RELAY` | 仅限受信任的自托管环境；允许 HTTP 或内网中转地址。 |
+## Security and limitations
 
-Front Loom 支持 OpenAI-compatible Chat Completions、Anthropic Messages 和 Gemini 文本接口；图片生成支持 OpenAI Images 与 Gemini 图片输出。实际可用模型及能力取决于服务商。浏览器填写的密钥保存在该浏览器站点存储中；服务端密钥只应放在未纳入版本控制的 `.env` 或安全的部署密钥管理中。**绝不要提交真实 API 密钥、令牌或含密钥的环境文件。**
+- Front Loom does **not** include built-in user accounts or authentication. Protect any non-local deployment with an external access control such as a VPN, gateway, or authenticated reverse proxy.
+- Restrict allowed project roots and container mounts to trusted, necessary directories. Enable write access only for trusted users and only to narrowly scoped paths.
+- Source code is not uploaded wholesale, but selected source excerpts and project context may be sent to the model provider you configure. Review that provider's data policies before use.
+- Model and image-generation requests may incur provider charges. Review generated output yourself.
+- Proposed code changes require human review before application. A syntax check is not a substitute for building and testing the target project.
+- The project must be accessible from the server or container running Front Loom; connecting a directory from the user's browser machine is not currently supported.
 
-## 安全与限制
+## Development
 
-- Front Loom **没有内置登录或账户系统**。公开部署必须由反向代理、VPN、访问网关等外部访问控制保护；不要直接向不可信用户开放。
-- 将 `ALLOWED_PROJECT_ROOTS` 和 Docker 挂载范围限制为必要目录。仅对可信用户开放写入，并同时配置窄范围的可写目录。
-- 源码不会整体上传，但被选取的源码片段、页面盘点、文档、设计要求及设计图可能发送给你配置的模型服务商。使用前请审查服务商的数据处理政策。
-- 图片生成和模型调用可能产生费用；模型调用受服务商额度、上下文和超时限制影响。生成内容须人工核对。
-- 代码方案需经人工审阅后才写入；语法检查不等于项目构建、测试或运行验证。请在目标项目中自行验证实际效果。
-- 项目源码必须能被运行 Front Loom 的服务器或容器访问；浏览器本机目录连接器尚未实现。
-
-## 开发与贡献
-
-欢迎提交问题和改进建议。提交改动前请运行测试：
+Install dependencies and run the test suite:
 
 ```sh
 pip install -r requirements.txt
 python3 -m unittest discover -s tests -v
 ```
 
-请在 Pull Request 中说明改动目的、验证方式及相关安全影响。不要在提交内容或问题报告中包含密钥、私有源码或其他敏感信息。
+Contributions are welcome. In pull requests, describe the change, how it was verified, and any security impact. Do not include credentials, private source code, or other sensitive information.
 
-## 许可证
+## License
 
-Front Loom 以 MIT License 发布，详见 [`LICENSE`](LICENSE)。内置画布视口交互包含依据 MIT 许可证改编的 Infinite Canvas 源码，详见[上游许可证副本](frontloom/static/licenses/infinite-canvas.txt)。
+Front Loom is released under the [MIT License](LICENSE). The built-in canvas viewport interaction includes Infinite Canvas source adapted under MIT; see the [upstream license copy](frontloom/static/licenses/infinite-canvas.txt).
