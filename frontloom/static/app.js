@@ -797,7 +797,7 @@ function renderAvailability() {
 
   $('sharedBriefDesignHint').textContent = hasSharedBrief
     ? tr('使用已保存的共享总纲和各内容单元的功能文档。缺少功能文档时，先调用文本模型起草。', 'Uses the saved shared brief and each content unit’s brief. A text model drafts missing content-unit briefs first.')
-    : tr('请先在「内容单元与功能文档」生成或保存共享设计总纲，再开始生图。', 'Draft or save the shared design brief in Pages and briefs before generating images.');
+    : tr('请先在「内容单元与功能文档」生成或保存共享设计总纲，再开始生图。', 'Draft or save the shared design brief in Content units and briefs before generating images.');
   $('sharedBriefDesignHint').classList.toggle('warning', !hasSharedBrief);
   const singleScope = currentAnalysisScope() === 'single';
   const targetNeeded = singleScope && (!$('targetPage').value.trim() || !$('analysisNotes').value.trim());
@@ -1595,7 +1595,7 @@ function renderPages() {
       }
       select.value = candidates.includes(current) || current === `single:${page.id}` ? current : `single:${page.id}`;
       select.onchange = () => { savePanelGroup(page.id, select.value); renderPages(); renderInventoryNext(); };
-      groupPicker.append(select); type.append(groupPicker);
+      groupPicker.append(select, node('small', tr('选择相同面板可合并；缺少面板标识的内容单元默认独立，也可手动合并。', 'Choose the same panel to combine units. Units without a panel ID stay separate by default, but can be grouped manually.'), 'inventory-help')); type.append(groupPicker);
     }
     row.append(choiceLabel, type);
     choice.onchange = async () => {
@@ -2499,7 +2499,7 @@ function renderDesignSidebar(pages, page, versions, selected) {
     control.setAttribute('aria-haspopup', 'dialog');
     control.dataset.designFocus = 'current-preview';
     preview.replaceChildren(control);
-  } else preview.replaceChildren(node('p', page ? tr('为当前内容单元生成或导入第一张设计稿。', 'Generate or import the first draft for this content unit.') : tr('选择内容单元后在这里审阅设计稿。', 'Select a page to review its drafts here.')));
+  } else preview.replaceChildren(node('p', page ? tr('为当前内容单元生成或导入第一张设计稿。', 'Generate or import the first draft for this content unit.') : tr('选择内容单元后在这里审阅设计稿。', 'Select a content unit to review its drafts here.')));
 }
 const orphanLinks = new WeakSet();
 function renderOrphanDesignArchive() {
@@ -2510,7 +2510,7 @@ function renderOrphanDesignArchive() {
   const targets = project.pages.filter(page => page.selected && page.document?.trim());
   $('orphanDesignList').replaceChildren(...orphans.map(item => {
     const row = node('li', '', 'orphan-design-item');
-    const title = item.prompt?.match(/^Design a frontend visual for (.+?)\./m)?.[1] || tr(`旧内容单元稿件 ${item.id}`, `Legacy page design ${item.id}`);
+    const title = item.prompt?.match(/^Design a frontend visual for (.+?)\./m)?.[1] || tr(`旧内容单元稿件 ${item.id}`, `Legacy content-unit design ${item.id}`);
     row.append(node('strong', `${title} · ${designVersionName(item)}`), node('span', tr('⊘ 未关联内容单元', '⊘ Unlinked'), 'design-draft-tag'));
     row.append(button(tr('预览', 'Preview'), () => previewImage(item, `${title} · ${item.id}`)));
     const select = document.createElement('select');
@@ -3581,7 +3581,7 @@ function savePanelGroup(pageId, groupId) {
   try { localStorage.setItem(`frontloom-panel-groups:${project.id}`, JSON.stringify(overrides)); } catch { /* Group edits remain usable in memory only where storage is unavailable. */ }
 }
 function restoreSuggestedPanelGroups() {
-  if (!Object.keys(overrides).length) return;
+  if (!Object.keys(overrides).length) { implementationText('inventoryHandoffHelp', tr('当前已使用 AI 建议分组。', 'AI-suggested groups are already in use.')); return; }
   try { localStorage.removeItem(`frontloom-panel-groups:${project.id}`); } catch { /* Storage is optional. */ }
   renderPages(); renderInventoryNext(); renderAvailability();
   implementationText('inventoryHandoffHelp', tr('已恢复 AI 建议分组；预计图数已更新。', 'Restored AI-suggested groups; the image estimate has been updated.'));
@@ -3592,11 +3592,12 @@ async function runDesignBatch(pages) {
   if (!project || generating || pageSelectionBusy || !pages.length || !project.analysis?.design_brief?.trim() || !(config?.ai_configured || relayReady('image'))) return;
   const missingBrief = pages.some(page => !page.document?.trim());
   if (missingBrief && !(config?.ai_configured || relayReady('text'))) return;
-  const legacyNoPanelIds = pages.some(page => !page.panelId);
   const batches = groupDesignPages(pages);
   const names = batches.map(group => `${designGroupLabel(group)}: ${group.map(page => page.title).join(tr('、', ', '))}`).join('\n');
   const textNotice = missingBrief ? tr(`缺失的功能文档将先由 ${designProvider('text')} 起草。`, `Missing briefs will first be drafted by ${designProvider('text')}.`) : '';
-  const mergeNotice = legacyNoPanelIds ? tr('缺少面板标识的内容单元默认各自生成一张图；上方明细已反映手动分组。', 'Units without a panel ID default to separate images; the groups above reflect your manual changes.') : tr('同一面板的多个内容单元将合并为一张图；上方明细已反映手动分组。', 'Content units in the same panel are combined; the groups above reflect your manual changes.');
+  const overrides = panelGroupOverrides();
+  const manuallyGrouped = batches.some(group => group.length > 1 && group.some(page => Object.hasOwn(overrides, page.id)));
+  const mergeNotice = manuallyGrouped ? tr('上方明细反映最终分组；其中手动调整的内容单元按调整后的分组生成。', 'The list above shows the final groups, including units moved by manual changes.') : tr('上方明细反映 AI 建议的默认分组；相同面板合并，缺少面板标识的内容单元默认独立。', 'The list above shows AI-suggested default groups: units in the same panel combine, while units without a panel ID stay separate.');
   if (!confirm([tr(`将生成 ${batches.length} 张图，覆盖 ${pages.length} 个内容单元：\n${names}`, `Generate ${batches.length} images for ${pages.length} content units:\n${names}`), mergeNotice, textNotice, designProviderNotice()].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
   const notesByPage = new Map(pages.map(page => [page.id, page.id === $('designTarget').value ? $('designNotes').value : (page.design_notes || '')]));
