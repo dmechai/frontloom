@@ -655,7 +655,7 @@ $('analysisScope').onchange = () => {
 $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 updateAnalysisScope();
 function updateBriefsNavigation() {
-  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav'];
+  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'implementationNav'];
   for (const id of navs) $(id).removeAttribute('aria-current');
   const hash = location.hash;
   const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && ['', '#workspace'].includes(hash)) ? 'setup'
@@ -684,7 +684,7 @@ function updateBriefsNavigation() {
   } else delete document.body.dataset.visibleDesignStage;
   renderDesignHandoff(stage);
   if (project && previousStage !== document.body.dataset.visibleDesignStage) renderAvailability();
-  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'designNav', write: 'designNav'}[stage];
+  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'designNav', write: 'implementationNav'}[stage];
   if (navId) $(navId).setAttribute('aria-current', 'location');
   const pages = project?.pages || [];
   const selected = pages.filter(page => page.selected);
