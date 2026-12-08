@@ -12,6 +12,9 @@ Turn an existing frontend into page briefs, a shared visual system, reviewable d
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/FastAPI-API-009688?style=flat-square&logo=fastapi" alt="FastAPI">
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
+  <img src="https://img.shields.io/github/stars/dmechai/frontloom?style=flat-square" alt="GitHub stars">
+  <img src="https://img.shields.io/github/forks/dmechai/frontloom?style=flat-square" alt="GitHub forks">
+  <img src="https://img.shields.io/github/issues/dmechai/frontloom?style=flat-square" alt="GitHub issues">
 </p>
 
 <p align="center">
