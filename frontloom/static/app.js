@@ -3802,7 +3802,7 @@ $('languageBtn').onclick = () => run(null, async () => {
 });
 const serverModelDialog = document.createElement('dialog');
 serverModelDialog.id = 'serverModelDialog';
-serverModelDialog.innerHTML = `<form id="serverModelForm" style="padding:24px;min-width:min(420px,90vw)"><h2>服务端模型设置</h2><p>API key 仅在提交时发送。已有密钥不会回传；留空即可保留。</p><label>模型服务地址<input name="model_base_url" type="url" required style="display:block;width:100%;margin:6px 0 12px"></label><label>API key<input name="model_api_key" type="password" autocomplete="new-password" placeholder="未配置时填写；已配置可留空" style="display:block;width:100%;margin:6px 0 12px"></label><label>文本模型<input name="model_name" required style="display:block;width:100%;margin:6px 0 12px"></label><label>图片模型<input name="image_model" required style="display:block;width:100%;margin:6px 0 12px"></label><p id="serverModelError" role="alert"></p><button type="button" id="serverModelClose">关闭</button> <button class="primary" type="submit">保存</button></form>`;
+serverModelDialog.innerHTML = `<form id="serverModelForm" style="padding:24px;min-width:min(420px,90vw)"><h2 data-en="Server Model Settings">服务端模型设置</h2><p data-en="The API key is sent only when you submit. Existing keys are never returned; leave the field blank to keep the current key.">API key 仅在提交时发送。已有密钥不会回传；留空即可保留。</p><label><span data-en="Model service URL">模型服务地址</span><input name="model_base_url" type="url" required style="display:block;width:100%;margin:6px 0 12px"></label><label>API key<input name="model_api_key" type="password" autocomplete="new-password" placeholder="未配置时填写；已配置可留空" data-placeholder-en="Enter if not configured; leave blank to keep the current key" style="display:block;width:100%;margin:6px 0 12px"></label><label><span data-en="Text model">文本模型</span><input name="model_name" required style="display:block;width:100%;margin:6px 0 12px"></label><label><span data-en="Image model">图片模型</span><input name="image_model" required style="display:block;width:100%;margin:6px 0 12px"></label><p id="serverModelError" role="alert"></p><button type="button" id="serverModelClose" data-en="Close">关闭</button> <button class="primary" type="submit" data-en="Save">保存</button></form>`;
 document.body.append(serverModelDialog);
 $('serverModelSettingsBtn').onclick = async () => {
   try {
@@ -3813,9 +3813,10 @@ $('serverModelSettingsBtn').onclick = async () => {
     form.elements.model_api_key.required = !saved.configured;
     form.elements.model_name.value = saved.model_name || config?.default_text_model || 'gpt-4o-mini';
     form.elements.image_model.value = saved.image_model || config?.default_image_model || 'gpt-image-1';
-    $('serverModelError').textContent = saved.configured ? 'API key 已配置' : '尚未配置 API key；保存时填写即可。';
+    $('serverModelError').textContent = saved.configured ? tr('API key 已配置', 'API key is configured') : tr('尚未配置 API key；保存时填写即可。', 'No API key is configured; enter one before saving.');
+    translate();
     serverModelDialog.showModal();
-  } catch (error) { $('serverModelError').textContent = error.message; serverModelDialog.showModal(); }
+  } catch (error) { $('serverModelError').textContent = error.message; translate(); serverModelDialog.showModal(); }
 };
 $('serverModelClose').onclick = () => serverModelDialog.close();
 $('serverModelForm').onsubmit = async event => {
