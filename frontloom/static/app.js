@@ -501,7 +501,7 @@ function renderInventoryNext() {
   const help = busy ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
     : !project ? tr('请先接入项目。', 'Connect a project first.')
       : !count ? tr('请先核对源码证据并勾选至少一个代表模板。', 'Review the source evidence and select at least one representative template.')
-        : tr(`${tally} → 预计 ${imageCount} 张图。分组：${groupPreview}。下一步编写内容单元文档，不会生成设计稿。`, `${tally} → ${imageCount} images estimated. Groups: ${groupPreview}. Next, write content-unit briefs; no designs will be generated.`);
+        : tr(`${tally} → 预计 ${imageCount} 张图。分组：${groupPreview}。选择相同面板即可合并；缺少面板标识的内容单元会单独成组。下一步编写内容单元文档，不会生成设计稿。`, `${tally} → ${imageCount} images estimated. Groups: ${groupPreview}. Choose the same panel to combine units; units without a panel ID stay separate. Next, write content-unit briefs; no designs will be generated.`);
   if ($('inventoryHandoffHelp').textContent !== help) $('inventoryHandoffHelp').textContent = help;
 }
 $('restorePanelGroups').onclick = restoreSuggestedPanelGroups;
@@ -823,7 +823,7 @@ function renderAvailability() {
   const importScope = importing ? tr(`正在导入：${designImportJob.title}`, `Importing: ${designImportJob.title}`)
     : hasTarget ? tr(`导入目标：${selectedPage.title} · 将新增版本，无需图片模型。`, `Import into ${selectedPage.title} as a new version. No image model needed.`)
       : selectedPage ? tr(`导入前请保存「${selectedPage.title}」的功能文档。`, `Save the functional brief for “${selectedPage.title}” before importing.`)
-        : tr('请先选择要导入图片的内容单元。', 'Select a page to import an image into.');
+        : tr('请先选择要导入图片的内容单元。', 'Select a content unit to import an image into.');
   for (const id of ['designImportScope', 'designInspectorImportHelp']) {
     if ($(id).textContent !== importScope) $(id).textContent = importScope;
   }
@@ -2072,7 +2072,7 @@ $('analyzeBtn').onclick = async () => {
         const pageChangeNotice = $('inventoryPageChangeNotice');
         pageChangeNotice.hidden = removedPages.length === 0;
         pageChangeNotice.textContent = removedPages.length
-          ? tr(`内容单元列表已更新。以下旧内容单元稿将转入「未关联的历史设计稿」归档区：${removedPages.map(page => page.title).join('、')}。`, `The content-unit list changed. Designs for these previous pages will move to “Unlinked historical designs”: ${removedPages.map(page => page.title).join(', ')}.`)
+          ? tr(`内容单元列表已更新。以下旧内容单元稿将转入「未关联的历史设计稿」归档区：${removedPages.map(page => page.title).join('、')}。`, `The content-unit list changed. Designs for these previous content units will move to “Unlinked historical designs”: ${removedPages.map(page => page.title).join(', ')}.`)
           : '';
         openProject(data);
       }
@@ -2388,7 +2388,7 @@ function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
   implementationText('designNextTitle', review ? tr('确认后可进行下一步', 'Next steps after approval') : tr('设计画布', 'Design canvas'));
   implementationText('designNextHelp', review ? (canPlan
     ? tr('所选内容单元的最新版均已确认。可导出资料或进入代码方案；生成方案不会写入源码。', 'The latest versions for all selected content units are approved. Export the package or proceed to the code proposal. Generating it does not write source files.')
-    : tr(`已确认所选内容单元的最新版：${approved}/${pages.length}。全部确认后可进入代码方案。`, `Latest versions approved: ${approved}/${pages.length}. Approve all selected content units to proceed to the code proposal.`))
+    : tr(`已确认所选内容单元的最新版：${approved}/${pages.length}。全部确认后可进入代码方案。`, `Latest content-unit versions approved: ${approved}/${pages.length}. Approve all selected content units to proceed to the code proposal.`))
     : tr('预览、比较和导入不会确认稿件。进入审阅后，可逐个内容单元核对并单独确认。', 'Previewing, comparing, and importing do not approve drafts. In Review, check and explicitly approve each content unit.'));
   const next = $('designNextLink');
   next.hidden = review ? !canPlan : !project?.artifacts.length;
@@ -2477,7 +2477,7 @@ function renderDesignSidebar(pages, page, versions, selected) {
   $('designPreviewState').hidden = !selected;
   implementationText('designPreviewState', tr('◎ 当前预览', '◎ Current preview'));
   const savedInput = (available, dirty) => dirty ? tr('● 有未保存的修改；设计使用已保存内容', '● Unsaved changes; design uses saved inputs') : available ? tr('✓ 已保存', '✓ Saved') : tr('○ 尚未保存', '○ Not saved');
-  implementationText('designPageInput', page ? `${tr('内容单元文档：', 'Page brief: ')}${savedInput(page.document?.trim(), briefDrafts.has(briefKey(project.id, page.id)))}` : tr('尚未选入设计内容单元，请先调整设计范围。', 'No content units selected for design. Adjust the design scope first.'));
+  implementationText('designPageInput', page ? `${tr('内容单元文档：', 'Content-unit brief: ')}${savedInput(page.document?.trim(), briefDrafts.has(briefKey(project.id, page.id)))}` : tr('尚未选入设计内容单元，请先调整设计范围。', 'No content units selected for design. Adjust the design scope first.'));
   implementationText('designSharedInput', `${tr('共享设计方向：', 'Shared design direction: ')}${savedInput(project.analysis?.design_brief?.trim(), sharedBriefDrafts.has(project.id))}`);
   $('designBriefLink').hidden = !page;
   const details = $('designVersionDetails');
@@ -3076,7 +3076,7 @@ function renderHandoff() {
   const approved = selected.filter(handoffApproval).length;
   implementationText('implementationProject', project?.name || tr('未连接项目', 'No project connected'));
   implementationText('implementationPath', project?.path || '—');
-  implementationText('implementationScope', project?.analysis?.scope === 'single' ? tr('单内容单元修改', 'Single-content-unit change') : project?.analysis?.scope === 'full' ? tr('全量重设计', 'Whole frontend') : selected.length ? tr('所选内容单元', 'Selected pages') : '—');
+  implementationText('implementationScope', project?.analysis?.scope === 'single' ? tr('单内容单元修改', 'Single-content-unit change') : project?.analysis?.scope === 'full' ? tr('全量重设计', 'Whole frontend') : selected.length ? tr('所选内容单元', 'Selected content units') : '—');
   implementationText('implementationTargets', selected.length ? selected.map(page => page.path ? `${page.title} · ${page.path}` : page.title).join(tr('、', ', ')) : project?.analysis?.target_page || '—');
   implementationText('handoffIntro', project ? tr(`已确认 ${approved}/${selected.length} 个所选内容单元。方案使用已确认设计稿、功能文档和相关源码片段。生成不会写入项目。`, `${approved}/${selected.length} selected content units approved. The proposal uses approved designs, briefs, and relevant source excerpts. Generating does not write to the project.`) : tr('连接项目并确认所选内容单元的设计稿后，即可在此交接审阅。', 'Connect a project and approve the selected designs to start handoff.'));
   const inputs = $('implementationInputTags');
@@ -3553,8 +3553,7 @@ function addDesignVersion(payload, artifact) {
 function pendingDesignPages() {
   return project?.pages.filter(page => page.selected && designQueuePageIds.has(page.id) && !project.artifacts.some(item => item.page_id === page.id && item.brief_revision === page.brief_revision)) ?? [];
 }
-// Shared by the scope preview and generation confirmation/execution. Missing panel IDs
-// deliberately remain independent image groups rather than silently merging.
+// Missing panel IDs stay independent, while known IDs continue to merge normally.
 function panelGroupOverrides() {
   try { const stored = JSON.parse(localStorage.getItem(`frontloom-panel-groups:${project?.id}`) || '{}'); return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}; } catch { return {}; }
 }
@@ -3567,10 +3566,10 @@ function designGroupLabel(group, overrides = panelGroupOverrides()) {
 }
 function groupDesignPages(pages) {
   const overrides = panelGroupOverrides();
-  const hasMissingPanel = pages.some(page => !page.panelId);
   const groups = new Map();
   for (const page of pages) {
-    const groupId = Object.hasOwn(overrides, page.id) ? overrides[page.id] : hasMissingPanel ? `single:${page.id}` : page.panelId;
+    const hasOverride = Object.hasOwn(overrides, page.id);
+    const groupId = hasOverride ? overrides[page.id] : page.panelId;
     const key = groupId || `single:${page.id}`;
     groups.set(key, [...(groups.get(key) || []), page]);
   }
@@ -3582,8 +3581,10 @@ function savePanelGroup(pageId, groupId) {
   try { localStorage.setItem(`frontloom-panel-groups:${project.id}`, JSON.stringify(overrides)); } catch { /* Group edits remain usable in memory only where storage is unavailable. */ }
 }
 function restoreSuggestedPanelGroups() {
+  if (!Object.keys(overrides).length) return;
   try { localStorage.removeItem(`frontloom-panel-groups:${project.id}`); } catch { /* Storage is optional. */ }
   renderPages(); renderInventoryNext(); renderAvailability();
+  implementationText('inventoryHandoffHelp', tr('已恢复 AI 建议分组；预计图数已更新。', 'Restored AI-suggested groups; the image estimate has been updated.'));
 }
 
 $('batchDesign').onclick = () => run($('batchDesign'), () => runDesignBatch(pendingDesignPages()), $('designFeedback'));
