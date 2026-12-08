@@ -674,6 +674,18 @@ def save_setup(payload: SetupInput) -> dict[str, Any]:
     return {"ready": True, "projects_root": str(path)}
 
 
+@app.get("/api/version")
+def api_version() -> dict[str, str]:
+    for repository in (Path(__file__).resolve().parent.parent, Path("/host/root/code/frontloom")):
+        try:
+            commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=repository, check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+            if commit:
+                return {"version": commit}
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return {"version": "unavailable"}
+
+
 @app.get("/api/config")
 def config() -> dict[str, Any]:
     return {

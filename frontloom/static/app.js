@@ -16,6 +16,21 @@ let compareDesignId;
 let approvalBusy = false;
 let designFailure;
 const designFailures = new Map();
+let initialVersion = null;
+let versionNoticeDismissed = false;
+async function pollVersion() {
+  try {
+    const {version} = await api('/version');
+    if (initialVersion === null) initialVersion = version;
+    else if (version && version !== 'unavailable' && version !== initialVersion && !versionNoticeDismissed) $('versionNotice').hidden = false;
+  } catch { /* The update check is optional; existing work remains available. */ }
+}
+$('versionNotice').querySelector('button').onclick = () => { versionNoticeDismissed = true; $('versionNotice').hidden = true; };
+$('versionNotice').querySelector('button').onkeydown = event => { if (event.key === 'Escape') { versionNoticeDismissed = true; $('versionNotice').hidden = true; } };
+$('versionNotice').querySelector('span').onclick = () => location.reload();
+$('versionNotice').querySelector('span').onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); location.reload(); } };
+setInterval(pollVersion, 5 * 60 * 1000);
+pollVersion();
 let designJob;
 let designInspectorReturn;
 let designPreviewReturn;
@@ -545,10 +560,18 @@ function renderSpecPages() {
       };
       const copy = node('span', '');
       const titleNode = node('strong', title);
-      const sourceNode = node(source ? 'code' : 'small', source ? (source.length > 136 ? `${source.slice(0, 135)}…` : source) : tr('无源码证据', 'No source evidence'));
+      const sourceNode = node('span', source ? (source.length > 136 ? `${source.slice(0, 135)}…` : source) : tr('无源码证据', 'No source evidence'), 'spec-source-detail');
       const badge = node('span', status, 'spec-badge');
       badge.dataset.state = state;
-      copy.append(titleNode, sourceNode);
+      const sourceInfo = node('span', 'ⓘ', 'spec-source-info');
+      sourceInfo.tabIndex = 0;
+      sourceInfo.setAttribute('role', 'button');
+      sourceInfo.setAttribute('aria-expanded', 'false');
+      sourceInfo.onclick = () => sourceInfo.setAttribute('aria-expanded', sourceInfo.getAttribute('aria-expanded') !== 'true' ? 'true' : 'false');
+      sourceInfo.onkeydown = event => { if (event.key === 'Escape') sourceInfo.setAttribute('aria-expanded', 'false'); };
+      sourceInfo.setAttribute('aria-label', tr('查看源码证据', 'View source evidence'));
+      sourceInfo.append(sourceNode);
+      copy.append(titleNode, sourceInfo);
       row.append(radio, copy, badge);
       return row;
     }));
@@ -856,6 +879,8 @@ function translate() {
     renderPages();
     renderHandoff();
   }
+  $('versionNotice').querySelector('button').setAttribute('aria-label', tr('关闭更新提示', 'Dismiss update notice'));
+  $('versionNotice').querySelector('span').textContent = tr('有新版本，点击刷新即可使用', 'A new version is available. Click to refresh.');
   $('languageBtn').textContent = tr('EN', '中文');
   $('languageBtn').setAttribute('aria-label', tr('Switch to English', '切换到简体中文'));
   $('modelSettingsClose').setAttribute('aria-label', tr('关闭模型设置', 'Close model settings'));
