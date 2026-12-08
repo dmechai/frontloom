@@ -63,7 +63,7 @@ DESIGN_CONTRACT_GUIDE = """
 Shared visual contract (source of truth for every page):
 - Define shared invariants separately from page-specific composition. The shared rules win for common controls; a page reference may vary layout/content, not silently redefine a shared control.
 - Include an evidence-based token table for color, typography, spacing, radius, elevation and breakpoints. Derive existing values from source evidence when possible; mark proposed values as proposals, never pretend guesses are existing facts.
-- Specify component contracts for navigation, buttons (variants, sizing, wrapping, disabled/loading/focus), fields, cards, badges and disclosure/accordion controls (marker/icon, open/closed state, keyboard behavior).
+- Add a standalone component specification section with evidence-based concrete values for navigation height/background/type/active state, primary and secondary button color/size/radius, card background/border/padding/radius, and field height/border/placeholder. Mark unavailable values as proposals. Specify component contracts for navigation, buttons (variants, sizing, wrapping, disabled/loading/focus), fields, cards, badges and disclosure/accordion controls (marker/icon, open/closed state, keyboard behavior).
 - State responsive and accessibility rules, including focus visibility, contrast, semantic controls and reduced-motion expectations.
 - For each representative page, describe only its distinct information hierarchy and functional layout. Do not duplicate or override shared tokens.
 - End with a short consistency checklist and anti-patterns: no one-off global overrides, browser-default triangles where the contract says otherwise, arbitrary per-page button sizing, duplicated component styles, or runtime-injected global CSS.
@@ -217,6 +217,7 @@ class GenerateInput(BaseModel):
     page_id: str
     prompt: str = Field(default="", max_length=4000)
     base_artifact_id: str | None = None
+    reference_artifact_id: str | None = None
 
 
 class ApprovalInput(BaseModel):
@@ -1169,18 +1170,22 @@ def design_request(payload: GenerateInput) -> tuple[str, dict[str, Any], Path | 
     prompt = design_prompt(project, payload.page_id, notes if not payload.base_artifact_id else "")
     page = next((page for page in project.get("pages", []) if page["id"] == payload.page_id), None)
     metadata = {"brief_revision": brief_revision(page, project.get("analysis", {}).get("design_brief", "")) if page else None}
-    if not payload.base_artifact_id:
+    reference_id = payload.base_artifact_id or payload.reference_artifact_id
+    if not reference_id:
         return prompt, metadata, None
-    base = next((item for item in project.get("artifacts", []) if item["id"] == payload.base_artifact_id and item["page_id"] == payload.page_id), None)
-    if not base:
-        raise HTTPException(404, "Reference design not found for this page.")
-    if not notes:
-        raise HTTPException(422, "Add revision notes before editing an existing design.")
-    image_path = workspace_data() / "projects" / payload.project_id / base["filename"]
+    reference = next((item for item in project.get("artifacts", []) if item["id"] == reference_id), None)
+    if not reference or (payload.base_artifact_id and reference["page_id"] != payload.page_id):
+        raise HTTPException(404, "Reference design not found.")
+    image_path = workspace_data() / "projects" / payload.project_id / reference["filename"]
     if not image_path.is_file():
         raise HTTPException(404, "Reference image not found.")
-    prompt += f"\n\nEdit the supplied reference image. Preserve the layout and visual details unless the revision notes or current requirements call for a change.\n\nRevision notes:\n{notes}"
-    return prompt, metadata | {"base_artifact_id": base["id"], "revision_notes": notes}, image_path
+    if payload.base_artifact_id:
+        if not notes:
+            raise HTTPException(422, "Add revision notes before editing an existing design.")
+        prompt += f"\n\nEdit the supplied reference image. Preserve the layout and visual details unless the revision notes or current requirements call for a change.\n\nRevision notes:\n{notes}"
+        return prompt, metadata | {"base_artifact_id": reference["id"], "revision_notes": notes}, image_path
+    prompt += "\n\nUse the supplied image strictly as a shared component style reference. Keep navigation, buttons, cards, and form controls consistent in visual style and specific shape; do not copy its page-specific content or layout."
+    return prompt, metadata | {"reference_artifact_id": reference["id"]}, image_path
 
 
 @app.post("/api/designs/prompt")

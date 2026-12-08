@@ -3529,6 +3529,7 @@ async function runDesignBatch(pages) {
   renderArtifacts();
   let completed = 0;
   const failures = [];
+  let referenceArtifactId;
   let title = pages[0].title;
   const update = () => {
     $('generationProgressText').textContent = tr(`批量生图 · 已处理 ${completed}/${pages.length} · 正在处理：${title}`, `Batch generation · ${completed}/${pages.length} processed · Working on: ${title}`);
@@ -3549,10 +3550,11 @@ async function runDesignBatch(pages) {
         if (project?.id !== id) break;
         if (page.design_notes !== notes) await savePage(page, {design_notes: notes});
         if (project?.id !== id || designJob?.id !== id) break;
-        const payload = {project_id: id, page_id: page.id, prompt: notes};
+        const payload = {project_id: id, page_id: page.id, prompt: notes, ...(referenceArtifactId ? {reference_artifact_id: referenceArtifactId} : {})};
         const artifact = await api('/designs/generate', json('POST', payload), 'image');
         if (project?.id === id) designFailures.delete(page.id);
         addDesignVersion(payload, artifact);
+        referenceArtifactId = artifact.id;
       } catch (error) {
         failures.push(page.title);
         if (project?.id === id) designFailures.set(page.id, {batch: true, reason: error.message, payload: {project_id: id, page_id: page.id, prompt: notes}});
