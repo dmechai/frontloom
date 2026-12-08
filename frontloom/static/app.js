@@ -2155,8 +2155,9 @@ $('analyzeBtn').onclick = async () => {
       if (project?.id === id) {
         const recommended = data.pages.filter(page => page.id && page.recommended);
         const alreadyChosen = data.pages.some(page => page.id && page.selected);
+    const singleTarget = scope === 'single' ? data.pages.find(page => page.id && page.selected) : null;
         const initialTargets = scope === 'single'
-          ? [data.pages.find(page => page.id && page.focus) || data.pages.find(page => page.id && (page.path === target || page.path.includes(target) || page.title.includes(target))) || (recommended.length === 1 ? recommended[0] : null)].filter(Boolean)
+          ? [singleTarget || data.pages.find(page => page.id && page.focus) || data.pages.find(page => page.id && (page.path === target || page.path.includes(target) || page.title.includes(target))) || (recommended.length === 1 ? recommended[0] : null)].filter(Boolean)
           : recommended;
         if (!alreadyChosen && initialTargets.length) {
           for (const page of initialTargets) {
@@ -2235,7 +2236,7 @@ function renderDesignTargets() {
   if (previous !== picker.value) $('designNotes').value = project.pages.find(page => page.id === picker.value)?.design_notes || '';
   const targetPage = project.pages.find(page => page.id === picker.value);
   $('designTargetName').textContent = targetPage?.title || tr('尚未选择内容单元', 'No content unit selected');
-  $('designTargetRecommendation').textContent = targetPage?.recommended ? tr('★ AI 推荐目标 · 可随时更换', '★ AI-recommended target · change any time') : tr('当前设计范围中的目标', 'Target in the current design scope');
+  $('designTargetRecommendation').textContent = targetPage?.recommended ? tr('★ AI 推荐目标 · 可随时更换', '★ AI-recommended target · change any time') : targetPage ? tr('当前设计范围中的目标', 'Target in the current scope') : previous ? tr('原目标已不在当前范围。请返回调整范围，或明确更换目标。', 'Previous target is outside the current scope. Adjust scope or explicitly choose another target.') : tr('尚无 AI 推荐目标；请先完成文档并明确选择目标。', 'No AI-recommended target yet. Complete briefs and explicitly choose a target.');
   const queue = $('designQueueTargets');
   queue.replaceChildren();
   for (const page of project.pages.filter(item => item.selected)) {
