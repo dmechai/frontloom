@@ -492,7 +492,9 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(module.settings, "deployment_projects", f"{tmp}=fixture"),
                 patch.object(module.settings, "deployment_queue", queue),
                 patch.object(module.settings, "data_dir", root / "data"),
-                patch.object(module, "chat", reply),
+                patch.object(module.settings, "allow_browser_channel", True),
+                patch.object(module, "relay_addresses", return_value=["93.184.216.34"]),
+                patch.object(module, "chat_with_channel", reply),
                 TestClient(module.app) as client,
             ):
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
@@ -518,7 +520,23 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post(plan_url).status_code, 409)
                 self.assertEqual(client.post(f"/api/artifacts/{project}/{artifact['id']}/approve").status_code, 200)
                 jobs_url = f"/api/implementation/{project}/jobs"
-                response = client.post(jobs_url)
+                headers = {"X-Frontloom-text-Base-Url": "https://relay.example/v1", "X-Frontloom-text-Key": "test-key",
+                           "X-Frontloom-text-Model": "browser-model", "X-Frontloom-text-Protocol": "responses"}
+                with (
+                    patch.object(module, "chat_with_channel", side_effect=module.HTTPException(503, "Relay unavailable")),
+                    self.assertLogs(module.__name__, level="WARNING") as logs,
+                ):
+                    self.assertEqual(client.post(jobs_url, headers=headers).status_code, 202)
+                    for _ in range(100):
+                        failed = client.get(jobs_url).json()
+                        if failed["status"] != "running":
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(failed["status"], "failed", failed)
+                    self.assertIn("Relay unavailable", failed["detail"])
+                self.assertIn("http_status=503", "\n".join(logs.output))
+                self.assertNotIn("test-key", "\n".join(logs.output))
+                response = client.post(jobs_url, headers=headers)
                 self.assertEqual(response.status_code, 202, response.text)
                 for _ in range(100):
                     result = client.get(jobs_url).json()
@@ -528,6 +546,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual(reply.await_count, 2)
+                for call in reply.await_args_list:
+                    self.assertEqual(call.args[1], ("https://relay.example/v1", "test-key", "browser-model", "responses"))
                 implementation_instructions = reply.await_args_list[0].args[0][0]["content"]
                 self.assertIn("Implement ONE approved page at a time", implementation_instructions)
                 self.assertIn("PRECEDENCE RULE", implementation_instructions)
@@ -566,7 +586,7 @@ class WorkspaceTests(unittest.TestCase):
             page_ids = {}
             calls = []
 
-            async def respond(messages, request, *, images=()):
+            async def respond(messages, text_channel, *, images=()):
                 payload = json.loads(messages[1]["content"])
                 target = payload["target_page"]
                 page_id = target["id"]
@@ -589,7 +609,7 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(module.settings, "allowed_project_roots", tmp),
                 patch.object(module.settings, "writable_project_roots", tmp),
                 patch.object(module.settings, "data_dir", root / "data"),
-                patch.object(module, "chat", reply),
+                patch.object(module, "chat_with_channel", reply),
                 TestClient(module.app) as client,
             ):
                 project = client.post("/api/projects", json={"path": tmp, "writable": True}).json()["id"]

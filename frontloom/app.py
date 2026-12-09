@@ -296,7 +296,10 @@ def browser_channel(request: Request | None, capability: Literal["text", "image"
     return relay_base(base), _valid_key(key), model, protocol
 
 
-def channel(request: Request | None, capability: Literal["text", "image"]) -> tuple[str, str, str, str]:
+ChannelConfig = tuple[str, str, str, str]
+
+
+def channel(request: Request | None, capability: Literal["text", "image"]) -> ChannelConfig:
     selected = browser_channel(request, capability)
     if selected:
         return selected
@@ -465,9 +468,13 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
 
 
 async def chat(messages: list[dict[str, str]], request: Request | None = None, *, images: tuple[str, ...] = ()) -> str:
+    return await chat_with_channel(messages, channel(request, "text"), images=images)
+
+
+async def chat_with_channel(messages: list[dict[str, str]], text_channel: ChannelConfig, *, images: tuple[str, ...] = ()) -> str:
     started = time.monotonic()
     input_bytes = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + sum(len(image) * 3 // 4 for image in images)
-    base, api_key, model, protocol = channel(request, "text")
+    base, api_key, model, protocol = text_channel
     if not api_key:
         raise HTTPException(503, "Configure the text relay endpoint and API key in Model settings.")
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -1678,6 +1685,10 @@ def page_implementation_context(source: dict[str, str], page: dict[str, Any]) ->
 
 @app.post("/api/implementation/{project_id}/plan")
 async def plan_implementation(project_id: str, request: Request) -> dict[str, Any]:
+    return await generate_implementation_plan(project_id, channel(request, "text"))
+
+
+async def generate_implementation_plan(project_id: str, text_channel: ChannelConfig) -> dict[str, Any]:
     project, root, designs = implementation_project(project_id)
     names, _ = inventory(root)
     pages = [page for page in project["pages"] if page.get("selected")]
@@ -1786,7 +1797,7 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
         page_changes = None
         page_coverage = None
         for attempt in range(4):
-            result = await chat(messages, request, images=(page_images[page["id"]],))
+            result = await chat_with_channel(messages, text_channel, images=(page_images[page["id"]],))
             try:
                 page_changes, page_coverage = apply_page_model_edits(result, staged, page["id"], page_evidence_paths(page), set(page_source))
                 validation = validate_implementation({name: {"after": text} for name, text in page_changes.items()})
@@ -1876,19 +1887,21 @@ async def start_implementation_job(project_id: str, request: Request) -> dict[st
     key = implementation_plan_file(project_id)
     previous = implementation_jobs.get(key)
     if previous is None or previous.done():
+        text_channel = channel(request, "text")
         pages = [page for page in project["pages"] if page.get("selected")]
         implementation_progress[key] = {
             "status": "running", "completed": 0, "total": len(pages),
             "page": pages[0]["title"] if pages else "", "stage": "starting",
         }
-        implementation_jobs[key] = asyncio.create_task(run_implementation_job(project_id, request))
+        implementation_jobs[key] = asyncio.create_task(run_implementation_job(project_id, text_channel))
     return {"status": "running"}
 
 
-async def run_implementation_job(project_id: str, request: Request) -> dict[str, Any]:
+async def run_implementation_job(project_id: str, text_channel: ChannelConfig) -> dict[str, Any]:
     try:
-        return {"status": "ready", "proposal": await plan_implementation(project_id, request)}
+        return {"status": "ready", "proposal": await generate_implementation_plan(project_id, text_channel)}
     except HTTPException as exc:
+        logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
         detail = str(exc.detail)
         return {"status": "failed", "detail": f"{detail}\n\n{implementation_error_advice(detail)}"}
     except Exception:
