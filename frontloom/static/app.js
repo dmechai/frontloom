@@ -2376,16 +2376,23 @@ function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
   const pages = project?.pages.filter(page => page.selected) || [];
   const approved = pages.filter(handoffApproval).length;
   const canPlan = Boolean(pages.length && approved === pages.length);
-  const review = stage === 'review';
-  implementationText('designNextTitle', review ? tr('确认后可进行下一步', 'Next steps after approval') : tr('设计画布', 'Design canvas'));
-  implementationText('designNextHelp', review ? (canPlan
-    ? tr('所选内容单元的最新版均已确认。可导出资料或进入代码方案；生成方案不会写入源码。', 'The latest versions for all selected content units are approved. Export the package or proceed to the code proposal. Generating it does not write source files.')
-    : tr(`已确认所选内容单元的最新版：${approved}/${pages.length}。全部确认后可进入代码方案。`, `Latest content-unit versions approved: ${approved}/${pages.length}. Approve all selected content units to proceed to the code proposal.`))
-    : tr('预览、比较和导入不会确认稿件。进入审阅后，可逐个内容单元核对并单独确认。', 'Previewing, comparing, and importing do not approve drafts. In Review, check and explicitly approve each content unit.'));
+  const firstPending = pages.find(page => !handoffApproval(page));
   const next = $('designNextLink');
-  next.hidden = review ? !canPlan : !project?.artifacts.length;
-  next.href = review ? '#implementation' : '#design';
-  implementationText('designNextLink', review ? tr('进入代码方案 →', 'Open code proposal →') : tr('前往审阅 →', 'Go to Review →'));
+  implementationText('designNextTitle', tr('下一步', 'Next step'));
+  implementationText('designNextHelp', !pages.length
+    ? tr('尚无选中的内容单元。请先返回内容单元盘点并选择设计范围。', 'No content units are selected. Return to inventory and choose a design scope first.')
+    : canPlan
+      ? tr(`已确认 ${approved}/${pages.length} 个内容单元的最新版。进入写回页只打开入口，不会生成代码或修改文件。`, `${approved}/${pages.length} latest designs are approved. Opening the write-back stage does not generate code or modify files.`)
+      : tr(`已确认 ${approved}/${pages.length}。${firstPending.document?.trim() ? `「${firstPending.title}」的最新版尚未确认。` : `「${firstPending.title}」尚无可确认的设计稿。`}请继续审阅后再进入写回。`, `${approved}/${pages.length} approved. ${firstPending.document?.trim() ? `The latest design for “${firstPending.title}” is not approved.` : `“${firstPending.title}” has no design to approve yet.`} Continue review before entering write-back.`));
+  next.hidden = !pages.length;
+  next.href = canPlan ? '#implementation' : '#design-review';
+  implementationText('designNextLink', canPlan ? tr('下一步：进入写回 →', 'Next: Enter write-back →') : tr('继续审阅 →', 'Continue review →'));
+  next.onclick = canPlan || !pages.length ? null : event => {
+    event.preventDefault();
+    if (pageDesigns(firstPending.id).length) selectReviewVersion(pageDesigns(firstPending.id).at(-1));
+    else selectDesignTarget(firstPending.id);
+    location.hash = 'design-review';
+  };
   $('designExportApproved').hidden = !project?.artifacts.some(isCurrentApproval);
 }
 $('designCompareWith').onchange = () => {
