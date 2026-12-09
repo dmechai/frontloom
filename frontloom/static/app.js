@@ -508,7 +508,7 @@ function renderInventoryNext() {
   const btn = $('confirmInventoryScope');
   btn.hidden = !plan?.length;
   btn.disabled = Boolean(submittingPlan || (run && !['failed','done'].includes(run.status)));
-  btn.textContent = run?.status === 'done' ? tr('查看设计图', 'Review designs') : run?.status === 'failed' ? tr('重试未完成的图', 'Retry unfinished designs') : tr(`确认并生成 ${plan?.length || 0} 张图`, `Confirm and generate ${plan?.length || 0} designs`);
+  btn.textContent = run?.status === 'done' ? tr('查看设计图', 'Review designs') : run?.status === 'failed' ? tr('查看生成任务', 'View generation task') : tr(`确认并生成 ${plan?.length || 0} 张图`, `Confirm and generate ${plan?.length || 0} designs`);
   $('inventoryHandoffHelp').textContent = planMessage(run);
   $('adjustInventoryScope').disabled = btn.disabled;
 }
@@ -518,7 +518,14 @@ $('adjustInventoryScope').onclick = () => {
   $('confirmInventoryScope').closest('section').hidden = true;
   $(currentAnalysisScope() === 'single' ? 'targetPage' : 'scopeFull').focus();
 };
-$('confirmInventoryScope').onclick = () => runDesignBatch();
+$('confirmInventoryScope').onclick = () => {
+  if (project?.plan_run) {
+    location.hash = 'design';
+    if (project.plan_run.status === 'failed') $('batchDesign').closest('details').open = true;
+    return;
+  }
+  return runDesignBatch();
+};
 function specPageState(page) {
   const key = briefKey(project.id, page.id);
   if (briefWrite?.key === key || pageBriefGenerating.has(page.id)) return ['busy', tr('◷ 处理中', '◷ Working')];
@@ -3585,8 +3592,14 @@ async function runDesignBatch() {
     if (project?.id !== owner.id) return;
     location.hash = 'design';
     await loadProject(owner.id);
-  } catch (e) { feedback.textContent = e.message; }
-  finally { submittingPlan = false; if (project === owner && !owner.plan_run) $('confirmInventoryScope').disabled = false; else renderInventoryNext(); }
+  } catch (e) {
+    submittingPlan = false;
+    renderInventoryNext();
+    if (project === owner) feedback.textContent = e.message;
+    return;
+  }
+  finally { submittingPlan = false; }
+  renderInventoryNext();
 }
 async function watchPlan(id, version) {
   if (watchingPlan === version) return;
