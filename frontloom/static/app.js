@@ -493,6 +493,13 @@ const planActive = run => ['preparing', 'generating'].includes(run?.status);
 function planMessage(run) {
   if (!run) return '';
   if (run.status === 'done') return tr('设计图已生成，可进入审阅。', 'Designs are ready for review.');
+  if (run.status === 'failed' && !run.step) {
+    const completed = Object.keys(run.completed || {}).length;
+    const total = run.total || project?.analysis?.image_plan?.length;
+    const count = total ? `${completed}/${total}` : String(completed);
+    const reason = run.failure_reason || Object.values(run.errors || {}).join('；') || tr('生成中断', 'Generation interrupted');
+    return tr(`${reason} · 已完成 ${count}，可重试剩余设计图。`, `${reason} · Completed ${count}. Retry the remaining designs.`);
+  }
   const position = `${run.current}/${run.total}`;
   const title = project?.pages.find(p => p.id === run.page_id)?.title || '';
   const step = run.step === 'page_document' ? tr(`第 ${position} 张的页面文档：${title}`, `page brief for image ${position}: ${title}`)
@@ -527,6 +534,7 @@ $('adjustInventoryScope').onclick = () => {
 };
 $('confirmInventoryScope').onclick = () => {
   if (project?.plan_run) {
+    if (watchingPlan?.detailsFailed) watchingPlan.query();
     location.hash = project.plan_run.status === 'failed' ? 'batchDesign' : 'design';
     return;
   }
@@ -662,14 +670,14 @@ function updateAnalysisScope() {
 $('analysisScope').onchange = () => setAnalysisScope(currentAnalysisScope());
 $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 updateAnalysisScope();
+const designRoutes = new Set(['#design', '#designPanel', '#canvasViewport', '#batchDesign', '#design-review', '#designPageReview', '#orphanDesignArchive']);
 function updateBriefsNavigation() {
   const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'implementationNav'];
   for (const id of navs) $(id).removeAttribute('aria-current');
   const hash = location.hash;
   const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && ['', '#workspace'].includes(hash)) ? 'setup'
     : ['#specHeading', '#briefsSharedPanel', '#briefsPagePanel'].includes(hash) ? 'spec'
-      : ['#design-review', '#designPageReview', '#orphanDesignArchive'].includes(hash) ? 'design'
-        : ['#design', '#designPanel', '#canvasViewport', '#batchDesign'].includes(hash) ? 'design'
+      : designRoutes.has(hash) ? 'design'
           : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
   document.body.dataset.workspaceStage = stage;
   document.body.dataset.projectConnected = String(Boolean(project));
@@ -712,13 +720,24 @@ function updateBriefsNavigation() {
   }
   $('setupNav').dataset.current = String(stage === 'setup');
 }
+function focusDesignRoute() {
+  const target = $(location.hash.slice(1));
+  if (location.hash === '#design-review') {
+    const pending = project.pages.find(page => page.selected && !handoffApproval(page));
+    if (pending) {
+      const latest = pageDesigns(pending.id).at(-1);
+      if (latest) selectReviewVersion(latest);
+      else selectDesignTarget(pending.id);
+    }
+  }
+  const details = target.closest('details');
+  if (details) details.open = true;
+  if (target.disabled && details) details.querySelector('summary').focus();
+  else target.focus();
+}
 window.addEventListener('hashchange', () => {
   updateBriefsNavigation();
-  if (project && location.hash === '#batchDesign') {
-    const retry = $('batchDesign');
-    retry.closest('details').open = true;
-    retry.focus();
-  }
+  if (project && designRoutes.has(location.hash)) focusDesignRoute();
   if (project) return;
   if (document.body.dataset.workspaceStage !== 'setup') $('disconnectedStageTitle').focus();
   else if (location.hash === '#project') $('projectTitle').focus();
@@ -1143,7 +1162,7 @@ $('projectConnectForm').onsubmit = event => {
   connectProject({path, writable: $('projectWritable').checked}, $('submitProject'));
 };
 
-async function connectProject({saved, path, writable}, trigger) {
+async function connectProject({saved, path, writable, restoringDesign = false}, trigger) {
   if (projectConnecting) return;
   projectRequest = {saved, path, state: 'busy', started: Date.now()};
   projectConnecting = true;
@@ -1167,7 +1186,10 @@ async function connectProject({saved, path, writable}, trigger) {
     projectConnecting = false;
     renderProjectForm();
     renderAvailability();
-    if (projectRequest.state === 'success') showConnectedInventory(true);
+    if (projectRequest.state === 'success') {
+      showConnectedInventory(!restoringDesign);
+      if (restoringDesign && designRoutes.has(location.hash)) focusDesignRoute();
+    }
     else if (document.activeElement === document.body) {
       const restored = trigger.isConnected ? trigger : [...$('projectHistoryList').querySelectorAll('button')].find(control => control.dataset.savedProject === saved?.id);
       (restored || $('projectHistory').querySelector('summary')).focus({preventScroll: true});
@@ -2402,9 +2424,8 @@ function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
   implementationText('designNextLink', canPlan ? tr('下一步：进入写回 →', 'Next: Enter write-back →') : tr('继续审阅 →', 'Continue review →'));
   next.onclick = canPlan || !pages.length ? null : event => {
     event.preventDefault();
-    if (pageDesigns(firstPending.id).length) selectReviewVersion(pageDesigns(firstPending.id).at(-1));
-    else selectDesignTarget(firstPending.id);
-    location.hash = 'design-review';
+    if (location.hash === '#design-review') focusDesignRoute();
+    else location.hash = 'design-review';
   };
   $('designExportApproved').hidden = !project?.artifacts.some(isCurrentApproval);
 }
@@ -3415,12 +3436,14 @@ function renderDesignTask() {
     counts[!item ? 'empty' : isCurrentApproval(item) ? 'approved' : designNeedsReview(item) ? 'stale' : 'pending']++;
   }
   const failures = pages.flatMap(page => designFailures.has(page.id) ? [{page, failure: designFailures.get(page.id)}] : []);
+  const run = project.plan_run;
+  const batchFailures = run?.status === 'failed' ? Math.max(1, Object.keys(run.errors || {}).length) : 0;
   const metrics = [
     ['approved', '✓', tr('已确认', 'Approved'), counts.approved],
     ['pending', '◷', tr('待确认', 'Needs approval'), counts.pending],
     ['stale', '!', tr('需重审', 'Review again'), counts.stale],
     ['empty', '○', tr('无稿件', 'No draft'), counts.empty],
-    ['failed', '×', tr('生成失败', 'Generation failed'), failures.length],
+    ['failed', '×', tr('生成失败', 'Generation failed'), failures.length + batchFailures],
   ];
   const totals = $('designTotals');
   const key = JSON.stringify(metrics);
@@ -3628,13 +3651,15 @@ async function runDesignBatch() {
 }
 function renderPlanProgress() {
   const run = project?.plan_run, unknown = watchingPlan?.unknown;
-  $('planQueryNow').hidden = !unknown;
+  const detailsFailed = watchingPlan?.detailsFailed;
+  $('planQueryNow').hidden = !(unknown || detailsFailed);
   if (!run && !unknown && !designJob) $('generationProgress').classList.add('hidden');
   if ((!run && !unknown) || (designJob && !planActive(run) && !unknown)) return;
   const area = $('generationProgress');
   area.classList.remove('hidden');
   area.classList.toggle('complete', !unknown && !planActive(run));
-  implementationText('generationProgressText', [planMessage(run), unknown && tr('连接中断，正在重新查询。', 'Connection interrupted. Reconnecting.')].filter(Boolean).join(' · '));
+  const progress = detailsFailed ? tr('任务已结束，最新稿件尚未载入。请重新查询以刷新画布。', 'Task finished. Query again to load the latest designs.') : planMessage(run);
+  implementationText('generationProgressText', [progress, unknown && tr('连接中断，正在重新查询。', 'Connection interrupted. Reconnecting.')].filter(Boolean).join(' · '));
   implementationText('generationElapsed', '');
   const meter = area.querySelector('progress');
   meter.max = run?.total || 1;
@@ -3657,7 +3682,7 @@ function watchPlan(id, version, unknown = false) {
     querying = true;
     let next = 1200;
     try {
-      const state = await api(`/projects/${enc(id)}/image-plan/status`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+      const state = watch.terminal || await api(`/projects/${enc(id)}/image-plan/status`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
       if (!current()) return;
       if (state.plan_id && state.plan_id !== version) {
         const latest = await api(`/projects/${enc(id)}`);
@@ -3670,23 +3695,24 @@ function watchPlan(id, version, unknown = false) {
       project.plan_run = state.status ? state : null;
       renderAvailability();
       if (!planActive(state)) {
-        try {
-          const latest = await api(`/projects/${enc(id)}`);
-          if (current() && latest.analysis?.plan_id === version && latest.plan_run?.run_id === state.run_id) openProject({...latest, plan_run: state.status ? state : null});
-          else if (current()) openProject(latest);
-        } catch { /* 已确认终态，详情刷新失败仍允许修改和重试。 */ }
-        if (current()) stopPlanWatch();
+        watch.terminal = state;
+        const latest = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+        if (!current()) return;
+        stopPlanWatch();
+        if (latest.analysis?.plan_id === version && latest.plan_run?.run_id === state.run_id) openProject({...latest, plan_run: state.status ? state : null});
+        else openProject(latest);
         return;
       }
     } catch {
       if (!current()) return;
-      watch.unknown = true;
+      if (watch.terminal) watch.detailsFailed = true;
+      else watch.unknown = true;
       renderAvailability();
       next = delay;
       delay = Math.min(delay * 2, 8000);
     } finally {
       querying = false;
-      if (current()) watch.timer = setTimeout(watch.query, next);
+      if (current() && !watch.terminal) watch.timer = setTimeout(watch.query, next);
     }
   };
   watch.query();
@@ -3953,10 +3979,9 @@ async function initializeWorkspace() {
     let lastId;
     try { lastId = localStorage.getItem(lastInventoryProjectKey); } catch { /* Storage is optional. */ }
     const last = savedProjects.find(item => String(item.id) === lastId);
-    if (!project && !projectConnecting && ['', '#workspace', '#design', '#briefs'].includes(location.hash) && last) {
-      const stage = location.hash;
-      await connectProject({saved: last}, $('projectHistory').querySelector('summary'));
-      if (project && stage === '#design') location.hash = stage;
+    const restoringDesign = designRoutes.has(location.hash);
+    if (!project && !projectConnecting && last && (restoringDesign || ['', '#workspace', '#briefs'].includes(location.hash))) {
+      await connectProject({saved: last, restoringDesign}, $('projectHistory').querySelector('summary'));
       if (!project) $('projectHistory').open = true;
     }
   } catch (error) {

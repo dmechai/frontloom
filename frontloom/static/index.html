@@ -418,7 +418,7 @@
   </section>
   </div>
 </section>
-<section id="designPanel" class="design-review" aria-labelledby="designTitle">
+<section id="designPanel" tabindex="-1" class="design-review" aria-labelledby="designTitle">
   <div id="design" class="design-intro" tabindex="-1">
     <span class="design-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1-2.6H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"/><path d="M7 11h.01M10 7h.01M15 7h.01M18 11h.01"/></svg></span>
     <div id="design-review" class="design-intro-copy" tabindex="-1"><h2 id="designTitle" data-en="Design canvas and version review">设计画布与版本</h2><p id="designProjectContext" class="design-context">尚未连接项目</p></div>
@@ -519,7 +519,7 @@
         <strong id="designTextState"></strong><strong id="designModelState"></strong><p id="imageModelHint" class="hidden" role="status"></p>
         <label class="active-model hidden"><span data-en="Image model in use">当前图片模型</span><select id="activeImageModel"></select></label>
       </section>
-        <section id="designPageReview" aria-labelledby="designHistoryTitle">
+        <section id="designPageReview" tabindex="-1" aria-labelledby="designHistoryTitle">
           <div class="design-side-heading"><h3 id="designHistoryTitle" class="design-heading" data-en="Version list">版本列表</h3></div>
           <ul id="designVersionList" class="design-list"></ul>
         </section>
@@ -529,7 +529,7 @@
             <select id="designSidebarBase" hidden aria-hidden="true" tabindex="-1" aria-describedby="designRevisionModelHelp"></select>
           </div>
         <details class="design-disclosure" open><summary><span data-en="Design scope">设计范围</span> <span id="designPageCount"></span></summary><ul id="designPageList" class="design-list"></ul></details>
-        <section id="orphanDesignArchive" class="design-surface orphan-design-archive hidden" aria-labelledby="orphanDesignTitle">
+        <section id="orphanDesignArchive" tabindex="-1" class="design-surface orphan-design-archive hidden" aria-labelledby="orphanDesignTitle">
       <h3 id="orphanDesignTitle" class="design-heading" data-en="Unlinked legacy designs">未关联的历史设计稿</h3>
       <p id="orphanDesignHelp" data-en="These designs belong to content unit records that are no longer in the current inventory. Preview them, then explicitly link one to a selected content unit with a saved brief. Linking does not approve it.">这些稿件关联到当前盘点中已不存在的旧内容单元记录。可先预览，再明确选择一个已选且有文档的内容单元进行关联；关联不会自动确认。</p>
           <ul id="orphanDesignList" class="design-list"></ul>
@@ -735,5 +735,5 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=4" defer></script>
-<script src="/static/app.js?v=71" defer></script>
+<script src="/static/app.js?v=72" defer></script>
 </body></html>
