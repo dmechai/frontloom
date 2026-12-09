@@ -1,0 +1,423 @@
+"""源码结构索引。索引不存源码；只有由准入清单确认的路径才可以回读。"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import posixpath
+import re
+from collections import defaultdict, deque
+from hashlib import sha256
+from html.parser import HTMLParser
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote
+from uuid import uuid4
+
+IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "coverage", "__pycache__", ".cache"}
+CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
+SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
+STYLE = {".css", ".scss"}
+VERSION = 1
+
+
+def source_paths(root, *, exclude=None, probe=False):
+    for current, dirs, names in os.walk(root):
+        base = Path(current)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in IGNORE_DIRS
+                         and not (base / d).is_symlink() and base / d != exclude)
+        for name in sorted(names):
+            path = base / name
+            if (name.startswith(".") or path.suffix.lower() not in CODE_EXTENSIONS
+                    or any(term in name.lower() for term in ("secret", "credential", ".env", "id_rsa"))
+                    or (probe and path.suffix.lower() in {".md", ".json"})
+                    or path.is_symlink() or not path.is_file()):
+                continue
+            yield path.relative_to(root).as_posix()
+
+
+def read_bytes(root, name):
+    path = root / name
+    if not path.is_relative_to(root) or path.resolve(strict=True) != path or not path.is_file():
+        raise OSError("路径不再是索引中的普通文件")
+    return path.read_bytes()
+
+
+def save_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{uuid4().hex}.tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def distinct(values):
+    return list(dict.fromkeys(values))
+
+
+def route(value):
+    """只规范化路径部分；哈希路由、面板大小写及查询串保持不变。"""
+    base, sep, fragment = value.strip().partition("#")
+    path, query, search = base.partition("?")
+    path = posixpath.normpath("/" + path.lstrip("/"))
+    return path + query + search + sep + fragment
+
+
+def address(path, panel=""):
+    return route(path) + ("#" + panel if panel and not path.endswith("#" + panel) else "")
+
+
+def file_route(name):
+    p = PurePosixPath(name)
+    parts = list(p.parts)
+    if p.suffix.lower() == ".html":
+        prefix = next((i + 1 for i in reversed(range(len(parts)-1)) if parts[i] in {"static", "public", "templates"}), 0)
+        tail = "/".join(parts[prefix:])
+        return route(tail.removesuffix("index.html") if p.name == "index.html" else tail)
+    if p.suffix.lower() not in SCRIPT or p.stem in {"layout", "+layout", "_layout", "_app", "_document"}:
+        return ""
+    roots = [i for i, d in enumerate(parts[:-1]) if d in {"pages", "views", "routes", "app"}]
+    if not roots:
+        return ""
+    start = roots[-1]
+    if parts[start] == "app" and p.stem not in {"page", "+page"}:
+        return ""
+    tail = [part for part in parts[start+1:-1] if not part.startswith("(")]
+    if p.stem not in {"page", "+page", "index"}:
+        tail.append(re.sub(r"(?:Page|View)$", "", p.stem) or p.stem)
+    return route("/".join(tail))
+
+
+class Markup(HTMLParser):
+    void = set("area base br col embed hr img input link meta param source track wbr".split())
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.headings, self.panels, self.links, self.refs = [], {}, [], []
+        self.ids, self.handlers, self.inline = [], [], []
+        self.title = ""
+        self.main = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict((key, val or "") for key, val in attrs)
+        identifier = a.get("id", "")
+        panel = a.get("data-panel-id") or a.get("panelid") or (
+            identifier if (a.get("role") == "tabpanel" or "data-panel" in a or
+                           (tag in {"section", "main", "article", "div"} and identifier.lower().endswith("panel"))) else "")
+        if identifier:
+            self.ids.append(identifier)
+        if panel:
+            self.panels.setdefault(panel, a.get("aria-label", ""))
+        if tag == "main" or a.get("role") == "main":
+            self.main = True
+        href = a.get("href", "") or a.get("to", "") or a.get("routerlink", "")
+        if tag in {"a", "router-link", "link", "navlink"} and href and not external(href):
+            if tag == "link" and ("stylesheet" in a.get("rel", "") or PurePosixPath(href.split("?")[0]).suffix in STYLE):
+                self.refs.append(href)
+            elif tag != "link" or "to" in a:
+                self.links.append(href)
+        if tag == "script" and a.get("src") and not external(a["src"]):
+            self.refs.append(a["src"])
+        for attr, value in attrs:
+            if attr.startswith("on") and value:
+                self.handlers.extend(re.findall(r"\b([\w$]+)\s*\(", value))
+        if tag not in self.void:
+            self.stack.append((tag, panel, a.get("role", "")))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack)-1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        tags = {frame[0] for frame in self.stack}
+        if "script" in tags or "style" in tags:
+            self.inline.append(data)
+            return
+        text = " ".join(data.split())
+        if not text:
+            return
+        if "title" in tags and "svg" not in tags:
+            self.title += text
+        if tags & {"h1", "h2", "h3", "h4"} and "dialog" not in tags:
+            panel = next((p for _, p, _ in reversed(self.stack) if p), "")
+            if panel and not self.panels[panel]:
+                self.panels[panel] = text
+            if "main" in tags or any(role == "main" for _, _, role in self.stack):
+                self.headings.append(text)
+
+
+def external(ref):
+    return bool(re.match(r"^(?:[a-z][a-z\d+.-]*:|//)", ref, re.I))
+
+
+# 只提取字面引用，不执行源码、配置或模板。
+IMPORT = re.compile(r"""(?:\b(?:import|export)\s+(?:type\s+)?(?:[\w$*, {}\n\t]+?\s+from\s*)?|\b(?:import|require|import\.meta\.glob)\s*\(\s*)(["'`])([^"'`\n]+)\1""")
+CSS_REF = re.compile(r"""(?:@(?:use|import|forward)\s+(?:url\(\s*)?|url\(\s*)["']?([^\s"');]+)""", re.I)
+LAZY = re.compile(r"""\bimport\s*\(\s*([^"'\x60\s][^)]*|['"][^'"]*['"]\s*\+[^)]*)\)""")
+LITERAL = r"""["'`]([^"'`]+)["'`]"""
+
+
+def script_fields(text):
+    refs = [m[2] for m in IMPORT.finditer(text)]
+    for expr in LAZY.findall(text):
+        parts = re.findall(r"""['"]([^'"]*)['"]|([^+\s]+)""", expr)
+        refs.append("".join("*" if var else val for val, var in parts))
+    imported = dict(re.findall(r"""\bimport\s+([\w$]+)(?:\s*,[^;]*?)?\s+from\s*""" + LITERAL, text))
+    imported.update(re.findall(r"""\b(?:const|let)\s+([\w$]+)\s*=\s*(?:lazy|defineAsyncComponent)\s*\(\s*\(\s*\)\s*=>\s*import\(\s*""" + LITERAL, text))
+    mounts = []
+    for m in re.finditer(r"""\bpath\s*[:=]\s*["'](/[^"']*)["']""", text):
+        tail = re.split(r"""\bpath\s*[:=]|\n\s*\}""", text[m.end():m.end()+700], maxsplit=1)[0]
+        comp = re.search(r"(?:component\s*[:=]\s*\{?\s*|element\s*=\s*\{\s*<)([A-Z][\w$]*)", tail, re.I)
+        imp = re.search(r"""\bimport\(\s*""" + LITERAL, tail)
+        target = imported.get(comp[1]) if comp else None
+        mounts.append((m[1], target or (imp[1] if imp else "")))
+    nav = re.findall(r"""(?:\b(?:href|to|routerLink)\s*=\s*\{?\s*|\b(?:navigate|router\.push)\(\s*)""" + LITERAL, text)
+    selectors = re.findall(r"""(?:getElementById|querySelector(?:All)?|\$)\(\s*["']#?([\w:-]+)["']""", text)
+    functions = re.findall(r"\b(?:function|const)\s+([\w$]+)\s*[=(]", text)
+    return refs, mounts, nav, selectors, functions
+
+
+def structure(name, text):
+    suffix = PurePosixPath(name).suffix.lower()
+    info = {"length": len(text)}
+    refs, mounts, links = [], [], []
+    embedded = ""
+    if suffix in {".html", ".jsx", ".tsx", ".vue", ".svelte"}:
+        parser = Markup()
+        # JSX 中的泛型不是 HTML；只分析看起来像标记的输入。
+        try:
+            parser.feed(text)
+            parser.close()
+        except (ValueError, AssertionError):
+            pass
+        info.update(title=parser.title, main=parser.main, headings=distinct(parser.headings),
+                    panels=parser.panels, ids=distinct(parser.ids), handlers=distinct(parser.handlers))
+        refs.extend(parser.refs)
+        links.extend(parser.links)
+        embedded = "\n".join(parser.inline)
+    if suffix in SCRIPT or embedded:
+        js = text if suffix in SCRIPT else embedded
+        imports, mounts, nav, selectors, functions = script_fields(js)
+        refs.extend(imports)
+        links.extend(nav)
+        info.update(selectors=distinct(selectors), functions=distinct(functions))
+    if suffix in STYLE or embedded or suffix in {".vue", ".svelte"}:
+        for ref in CSS_REF.findall(text if suffix != ".html" else embedded):
+            if not external(ref) and not ref.startswith("#") and PurePosixPath(ref.split("?")[0]).suffix.lower() in STYLE | {""}:
+                refs.append(ref)
+    if suffix in SCRIPT:
+        # 单文件组件的 src 引用、Svelte/Vue 的样式引用。
+        refs.extend(re.findall(r"""<(?:style|template|script)\b[^>]*?\bsrc\s*=\s*""" + LITERAL, text))
+    if suffix == ".py":
+        # 页面模板挂载；纯数据 API 不当作可见页面。
+        for m in re.finditer(r"""@\w+\.(?:get|route)\(\s*["'](/[^"']*)["'][^\n]*\n((?:[^@]|@(?!\w+\.))*?)(?=\n(?:@|def |class |async def )|\Z)""", text):
+            tpl = re.search(r"""(?:render_template|TemplateResponse)\(\s*(?:[^,\n]*,\s*)?(?:name\s*=\s*)?["']([^"']+\.html)["']""", m[2])
+            if tpl:
+                refs.append(tpl[1])
+                mounts.append((m[1], tpl[1]))
+    info.update(raw_refs=distinct(v for v in refs if not external(v)), mounts=mounts,
+                navigation=distinct(v for v in links if v and not external(v)))
+    return {k: v for k, v in info.items() if v or k == "length"}
+
+
+def aliases_for(name, text):
+    base = posixpath.dirname(name)
+    if PurePosixPath(name).name in {"tsconfig.json", "jsconfig.json"}:
+        try:
+            cleaned = re.sub(r"^\s*//[^\n]*|/\*.*?\*/", "", text, flags=re.M | re.S)
+            opts = json.loads(re.sub(r",\s*([}\]])", r"\1", cleaned)).get("compilerOptions", {})
+            return [(key, posixpath.join(base, opts.get("baseUrl", ""), value))
+                    for key, values in opts.get("paths", {}).items() if isinstance(values, list)
+                    for value in values if isinstance(value, str)]
+        except (ValueError, TypeError, AttributeError):
+            pass
+    if PurePosixPath(name).stem in {"vite.config", "webpack.config"}:
+        return [(key + "/*", posixpath.join(base, value, "*")) for key, value in
+                re.findall(r"""["']([^"']+)["']\s*:\s*(?:path\.resolve\(\s*__dirname\s*,\s*|new URL\(\s*)?["'](\.[^"']*)["']""", text)]
+    return []
+
+
+class Index:
+    def __init__(self, files, aliases=()):
+        self.files = files
+        self.aliases = list(aliases)
+        self.web = distinct(posixpath.dirname(n) for n in files if PurePosixPath(n).name == "index.html")
+        self.mounts = defaultdict(set)
+        self.reverse = defaultdict(set)
+        for name, info in files.items():
+            for dep in info.get("deps", []):
+                self.reverse[dep].add(name)
+            for path, targets in info.get("routes", {}).items():
+                for target in targets or [name]:
+                    self.mounts[target].add(route(path))
+
+    @classmethod
+    def scan(cls, root, exclude=None):
+        files, aliases = {}, []
+        for name in source_paths(root, exclude=exclude):
+            try:
+                raw = read_bytes(root, name)
+                text = raw.decode("utf-8")
+            except (OSError, UnicodeError, RuntimeError):
+                files[name] = {"error": "文件不可读取或不是 UTF-8 文本"}
+                continue
+            aliases.extend(aliases_for(name, text))
+            files[name] = structure(name, text) | {"sha256": sha256(raw).hexdigest()}
+        idx = cls(files, aliases)
+        for name, info in files.items():
+            deps, gaps, routes = [], [], {}
+            for ref in info.pop("raw_refs", []):
+                targets, gap = idx.resolve(name, ref)
+                deps.extend(targets)
+                if gap:
+                    gaps.append(gap)
+            for path, ref in info.pop("mounts", []):
+                targets, _ = idx.resolve(name, ref) if ref else ([], None)
+                routes.setdefault(route(path), []).extend(targets)
+            if deps:
+                info["deps"] = distinct(deps)
+            if gaps:
+                info["gaps"] = gaps
+            if routes:
+                info["routes"] = routes
+        return cls(files, aliases)
+
+    def resolve(self, name, raw):
+        ref = unquote(raw.split("?")[0].split("#")[0])
+        if not ref or external(ref):
+            return [], None
+        ref = re.sub(r"\$\{[^}]*\}", "*", ref)
+        ext = PurePosixPath(ref).suffix.lower()
+        if ext and ext not in CODE_EXTENSIONS and "*" not in ref:
+            return [], None  # 字体、图片等非源码资源
+        bases = []
+        for key, target in self.aliases:
+            prefix, star, suffix = key.partition("*")
+            if ref == key or (star and ref.startswith(prefix) and ref.endswith(suffix)):
+                middle = ref[len(prefix):len(ref)-len(suffix) or None]
+                bases.append(target.replace("*", middle))
+        local = bool(bases) or ref.startswith((".", "/", "@/", "~/")) or "*" in ref
+        if ref.startswith(("@/", "~/")):
+            bases.extend(["src/" + ref[2:], ref[2:]])
+        elif ref.startswith("/"):
+            bases.extend([ref[1:], "public/" + ref[1:], *(p + "/" + ref[1:] for p in self.web if p)])
+            # /static/x 对应仓库子目录中的 static/x。
+            bases.extend(p + "/" + ref.rsplit("/", 1)[-1] for p in self.web if p and
+                         ref.startswith("/" + PurePosixPath(p).name + "/") and "/" not in ref.lstrip("/").partition("/")[2])
+        else:
+            bases.extend([posixpath.join(posixpath.dirname(name), ref), ref, "src/" + ref, "templates/" + ref])
+            local |= PurePosixPath(name).suffix.lower() in STYLE | {".html", ".py"}
+        bases = distinct(posixpath.normpath(p) for p in bases)
+        if "*" in ref:
+            matches = sorted(n for n in self.files if any(fnmatch.fnmatchcase(n, p) for p in bases))
+            gap = None if len(matches) == 1 or ("*" in raw and "${" not in raw and ref != "*") else "动态依赖待确认"
+            return matches, ({"ref": raw, "reason": gap or "没有命中动态引用", "candidates": matches} if gap or not matches else None)
+        for p in bases:
+            candidates = [p]
+            if not ext:
+                candidates += [p + e for e in sorted(CODE_EXTENSIONS)] + [p + "/index" + e for e in sorted(SCRIPT)]
+                candidates += [posixpath.join(posixpath.dirname(p), "_" + posixpath.basename(p) + ".scss")]
+            for candidate in candidates:
+                if candidate in self.files:
+                    return [candidate], None
+        return [], ({"ref": raw, "reason": "缺失、不合规或无法解析的本地引用"} if local else None)
+
+    def records(self):
+        """第一步只序列化结构；ids、事件符号留给本地反向归属判断。"""
+        for name, info in self.files.items():
+            yield {"source": name, "file_route": file_route(name), **{k: info[k] for k in
+                   ("title", "main", "headings", "panels", "routes", "navigation", "deps", "error", "sha256") if k in info}}
+
+    def entries(self):
+        """必须对账的路由入口或独立面板。普通子标题只作结构证据。"""
+        entries = []
+        for name, info in self.files.items():
+            own = file_route(name)
+            routes = sorted(self.mounts.get(name, ())) or ([own] if own else [])
+            for path in routes:
+                for panel, title in (info.get("panels") or {"": ""}).items():
+                    title = title or info.get("title") or next(iter(info.get("headings", [])), "") or panel or PurePosixPath(name).stem
+                    entries.append({"route": path, "panelId": panel, "title": title, "sources": [name]})
+        return entries
+
+    def read(self, root, name):
+        if name not in self.files or not self.files[name].get("sha256"):
+            raise OSError("文件不在可读索引中")
+        raw = read_bytes(root, name)
+        if sha256(raw).hexdigest() != self.files[name]["sha256"]:
+            raise OSError("源码指纹已变化")
+        return raw.decode("utf-8")
+
+    def selection(self, page, pages):
+        """显式路由挂载是边界，而非把 router 的所有 import 都当作共享依赖。"""
+        roots = set(page["sources"])
+        reasons, gaps = {}, []
+        route_key = page["route"]
+        other_roots = {n for p in pages if p["route"] != route_key for n in p["sources"]} - roots
+        foreign = set(other_roots)
+        for n, paths in self.mounts.items():
+            if paths and route_key not in paths and n not in roots:
+                foreign.add(n)
+        queue = deque((n, "路由、面板或已核实的证据") for n in sorted(roots))
+        # 文件系统路由隐式挂载的共享布局，以及 SPA 的实际入口。
+        for n in self.files:
+            p = PurePosixPath(n)
+            if p.suffix.lower() not in SCRIPT:
+                continue
+            if p.stem in {"layout", "+layout", "_layout", "_app"} and any(
+                    PurePosixPath(s).is_relative_to(p.parent) for s in roots):
+                queue.append((n, "祖先路由布局"))
+            if p.stem in {"App", "main"} and str(p.parent) in {".", "src"} and n not in foreign:
+                queue.append((n, "应用挂载入口"))
+        ids = {page.get("panelId", "")} - {""}
+        handlers = set()
+        for n in roots:
+            ids.update(self.files.get(n, {}).get("ids", []))
+            handlers.update(self.files.get(n, {}).get("handlers", []))
+        for n, info in self.files.items():
+            if n not in foreign and (ids.intersection(info.get("selectors", [])) or handlers.intersection(info.get("functions", []))):
+                queue.append((n, "反向事件绑定"))
+        while queue:
+            n, why = queue.popleft()
+            if n in reasons:
+                continue
+            reasons[n] = why
+            info = self.files.get(n, {})
+            if not info.get("sha256"):
+                gaps.append({"path": n, "reason": info.get("error", "必需文件不在准入清单中")})
+                continue
+            gaps.extend({"path": n, **g} for g in info.get("gaps", []))
+            for dep in info.get("deps", []):
+                if dep not in foreign:
+                    queue.append((dep, "引用：" + n))
+            # 向上找挂载本页的入口；不沿共用库反向走到无关兄弟页。
+            if n in roots or why.startswith("导航挂载"):
+                for parent in sorted(self.reverse.get(n, ())):
+                    if parent not in foreign and (parent in roots or file_route(parent) in {"", route_key, "/"}):
+                        queue.append((parent, "导航挂载：" + n))
+        if not roots:
+            gaps.append({"path": route_key, "reason": "没有可核对的源文件"})
+        return reasons, gaps
+
+    def neighbors(self, page, pages, paths):
+        links = set()
+        for n in paths:
+            for link in self.files.get(n, {}).get("navigation", []):
+                if link.startswith("#"):
+                    links.add(address(page["route"], link[1:]))
+                else:
+                    links.add(route(posixpath.join(posixpath.dirname(page["route"]), link)))
+        return [p["path"] for p in pages if p["path"] != page["path"] and
+                (p["path"] in links or (p["route"] != page["route"] and p["route"] in links))]

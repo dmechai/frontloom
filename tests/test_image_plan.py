@@ -31,10 +31,23 @@ def test_plan_exact_cover_and_retry():
             raise module.HTTPException(502, '模拟失败')
         return module.save_artifact(payload.project_id, payload.page_id, pixel(), '', 'model', {'page_ids': payload.page_ids})
 
-    with tempfile.TemporaryDirectory() as tmp, patch.object(module.settings, 'allowed_project_roots', tmp), patch.object(module.settings, 'data_dir', Path(tmp) / 'data'), patch.object(module, 'generate_design', image), patch.object(module, 'chat', AsyncMock(side_effect=[json.dumps({'pages': pages, 'image_plan': [rows[0]]}), json.dumps(rows)] + ['设计说明'] * 7)), TestClient(module.app) as client:
+    async def text(messages, request):
+        body = json.loads(messages[1]['content'])
+        if 'structure' in body:
+            return json.dumps({'pages': pages})
+        if 'chunks' in body:
+            return json.dumps({'observations': [{'ref': c['ref'], 'purpose': '商品'} for c in body['chunks']]})
+        if 'modules' in body:
+            return json.dumps({'summary': '商品', 'image_plan': [rows[0]]} if 'task' in body else rows)
+        return '设计说明'
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(module.settings, 'allowed_project_roots', tmp), patch.object(module.settings, 'data_dir', Path(tmp) / 'data'), patch.object(module, 'generate_design', image), patch.object(module, 'chat', text), TestClient(module.app) as client:
         source = Path(tmp) / 'source'
         source.mkdir()
-        (source / 'index.html').write_text('<main>商品</main>')
+        for i, title in enumerate(names):
+            directory = source / str(i)
+            directory.mkdir()
+            (directory / 'index.html').write_text(f'<main>{title}</main>')
         pid = client.post('/api/projects', json={'path': str(source)}).json()['id']
         a = client.post('/api/analyze', json={'project_id': pid}).json()
         assert a['module_count'] == 6 and len(a['image_plan']) == 3

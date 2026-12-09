@@ -11,7 +11,10 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
     async def scenario():
         source = tmp_path / 'site'
         source.mkdir()
-        (source / 'index.html').write_text('<main>首页</main>')
+        for i in range(7):
+            folder = source / str(i)
+            folder.mkdir()
+            (folder / 'index.html').write_text(f'<main>页面{i}</main>')
         monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
         monkeypatch.setattr(module.settings, 'allowed_project_roots', str(source))
         pid = module.add_project(module.ProjectInput(path=str(source)))['id']

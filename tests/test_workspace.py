@@ -15,6 +15,13 @@ from fastapi.testclient import TestClient
 from frontloom import app as module
 
 
+def inventory_reply(messages, inventory, features):
+    payload = json.loads(messages[1]['content'])
+    if 'chunks' in payload:
+        return json.dumps({'observations': [{'ref': c['ref'], 'features': features} for c in payload['chunks']]})
+    return json.dumps(inventory)
+
+
 class WorkspaceTests(unittest.TestCase):
     def test_isolated_workspace_cookie_is_initialized_before_api_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -289,12 +296,14 @@ class WorkspaceTests(unittest.TestCase):
     def test_full_analysis_keeps_inventory_but_selects_only_recommended_design_pages(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "index.html").write_text("<main>Home</main>")
+            for i in range(6):
+                (root / f'screen-{i}').mkdir()
+                (root / f'screen-{i}' / 'index.html').write_text(f'<main>Screen {i}</main>')
             inventory = {"summary": "Storefront", "recommended_design_count": 2, "design_recommendation": "Cover the main shop and checkout.", "pages": [
                 {"title": f"Screen {i}", "path": f"/screen-{i}", "recommended": i < 2, "features": ["Keep for analysis"]}
                 for i in range(6)
             ]}
-            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), patch.object(module, "chat", new_callable=AsyncMock, return_value=json.dumps(inventory)), TestClient(module.app) as client:
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), patch.object(module, "chat", side_effect=lambda msgs, req: inventory_reply(msgs, inventory, ['Keep for analysis'])), TestClient(module.app) as client:
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
                 response = client.post("/api/analyze", json={"project_id": project, "scope": "full"})
                 self.assertEqual(response.status_code, 200, response.text)
@@ -309,11 +318,12 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "index.html").write_text("<main><h1>Account</h1><h2>Overview</h2></main><dialog><h2>Settings</h2></dialog>")
-            mock_chat = AsyncMock(return_value=json.dumps({
+            inventory = {
                 "summary": "Account workflow", "product_brief": "A customer portal.",
                 "pages": [{"title": "Account", "path": "/index.html", "focus": True}],
                 "journeys": [], "design_system": {"colors": "green"},
-            }))
+            }
+            mock_chat = AsyncMock(side_effect=lambda msgs, req: inventory_reply(msgs, inventory, ['Overview']))
             with (
                 patch.object(module.settings, "allowed_project_roots", tmp),
                 patch.object(module.settings, "data_dir", root / "data"),
@@ -327,9 +337,10 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 200, result.text)
                 calls = mock_chat.await_args_list
                 prompt = calls[0].args[0][1]["content"]
-                self.assertIn("focused redesign", prompt)
+                self.assertEqual(json.loads(prompt)['task']['scope'], 'single')
+                self.assertNotIn('<main>', prompt)
                 self.assertIn("account settings", prompt)
-                self.assertIn("ordered image_plan", calls[1].args[0][0]["content"])
+                self.assertIn("ordered image_plan", calls[-1].args[0][0]["content"])
                 self.assertIsNone(result.json()['image_plan'])
                 saved = client.get(f"/api/projects/{project_id}").json()
                 self.assertFalse(saved["pages"][0]["selected"])
@@ -345,13 +356,14 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("green", prompt)
                 self.assertIn("Home", prompt)
                 self.assertIn("Use blue accents", prompt)
-                mock_chat.return_value = json.dumps({"pages": [{"title": "Settings dialog", "path": "/"}]})
+                mock_chat.reset_mock()
+                inventory['pages'] = []
                 full = client.post("/api/analyze", json={"project_id": project_id, "scope": "full"})
                 self.assertEqual(full.status_code, 200, full.text)
                 calls = mock_chat.await_args_list
-                self.assertIn("Plan a full frontend redesign", calls[-2].args[0][1]["content"])
+                self.assertEqual(json.loads(calls[0].args[0][1]['content'])['task']['scope'], 'full')
                 self.assertEqual(full.json()["pages"][0]["features"], ["Overview"])
-                self.assertEqual(full.json()["pages"][1]["title"], "Settings dialog")
+                self.assertEqual([p['title'] for p in full.json()['pages']], ['Account'])
                 self.assertFalse(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
 
     def test_brief_canvas_import_and_export(self):
@@ -858,8 +870,12 @@ class WorkspaceTests(unittest.TestCase):
                 if payload["model"] == "invalid-key":
                     return module.httpx.Response(401)
                 messages = payload["messages"]
-                if "frontend product analyst" in messages[0]["content"]:
-                    content = '{"summary":"Inventory","pages":[],"journeys":[]}'
+                try:
+                    body = json.loads(messages[1]['content'])
+                except (IndexError, ValueError):
+                    body = {}
+                if isinstance(body, dict) and body.keys() & {'structure', 'modules', 'chunks'}:
+                    content = inventory_reply(messages, {'summary': 'Inventory', 'pages': []}, ['Demo'])
                 else:
                     content = "# Brief"
                 return module.httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
@@ -882,11 +898,11 @@ class WorkspaceTests(unittest.TestCase):
                 analyzed = client.post("/api/analyze", json={"project_id": project}, headers=headers)
                 self.assertEqual(analyzed.status_code, 200, analyzed.text)
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
-                self.assertIn("<main>Demo</main>", json.loads(calls[-1].content)["messages"][1]["content"])
-                self.assertEqual(analyzed.json()['image_plan'], [])
+                self.assertTrue(any('<main>Demo</main>' in req.content.decode() for req in calls))
+                self.assertIsNone(analyzed.json()['image_plan'])
                 self.assertEqual(client.post(f'/api/projects/{project}/image-plan/run', json={'plan_id': analyzed.json()['plan_id']}).status_code, 409)
                 # Use a standalone manual project fixture for the channel contract below.
-                module.store(project, {'analysis': {}})
+                module.store(project, {'analysis': {}, 'pages': []})
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
                 confirmed = client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": [page]})
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
