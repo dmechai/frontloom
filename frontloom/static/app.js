@@ -3948,8 +3948,10 @@ async function initializeWorkspace() {
     let lastId;
     try { lastId = localStorage.getItem(lastInventoryProjectKey); } catch { /* Storage is optional. */ }
     const last = savedProjects.find(item => String(item.id) === lastId);
-    if (!project && !projectConnecting && ['', '#workspace'].includes(location.hash) && last) {
+    if (!project && !projectConnecting && ['', '#workspace', '#design', '#briefs'].includes(location.hash) && last) {
+      const stage = location.hash;
       await connectProject({saved: last}, $('projectHistory').querySelector('summary'));
+      if (project && stage === '#design') location.hash = stage;
       if (!project) $('projectHistory').open = true;
     }
   } catch (error) {
