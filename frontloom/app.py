@@ -1854,6 +1854,16 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
 
 def implementation_error_advice(detail: str) -> str:
     lowered = detail.lower()
+    if "模型服务地址返回 404" in detail:
+        return "解决办法：检查文本模型设置中的 endpoint 是否填写正确，以及所选协议是否与服务商兼容。"
+    if "模型服务鉴权失败（401）" in detail:
+        return "解决办法：检查文本模型 API key 是否有效、是否有权限，并确认 endpoint 和协议设置正确。"
+    if "模型服务请求过于频繁（429）" in detail:
+        return "解决办法：等待服务商限流解除后重试；如持续发生，请检查账户额度或降低请求频率。"
+    if "模型服务暂时不可用" in detail:
+        return "解决办法：稍后重试并检查服务商状态；若持续失败，请检查文本模型 endpoint 和协议。"
+    if "模型服务拒绝请求" in detail:
+        return "解决办法：检查文本模型 endpoint、协议和请求配置是否符合服务商要求。"
     if "upstream relay rejected the complete source context" in lowered:
         return "Front Loom 未按应用字节预算截断源码；上游中继拒绝了完整上下文请求。请检查模型服务商的上下文/token 上限或中继请求体限制，必要时换用上下文更大的模型或减少本次选中页面。"
     if "required source evidence is unavailable in project inventory" in lowered:
@@ -1903,6 +1913,19 @@ async def run_implementation_job(project_id: str, text_channel: ChannelConfig) -
     except HTTPException as exc:
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
         detail = str(exc.detail)
+        upstream = re.fullmatch(r"The upstream relay returned HTTP (\d+)\. Check the API Key, endpoint and protocol\.", detail)
+        if upstream:
+            status = int(upstream.group(1))
+            if status == 404:
+                detail = f"模型服务地址返回 404，请检查文本模型 endpoint 和协议。原始错误：{detail}"
+            elif status == 401:
+                detail = f"模型服务鉴权失败（401），请检查文本模型 API key 和 endpoint。原始错误：{detail}"
+            elif status == 429:
+                detail = f"模型服务请求过于频繁（429），请稍后重试或检查账户额度。原始错误：{detail}"
+            elif status >= 500:
+                detail = f"模型服务暂时不可用（HTTP {status}），请稍后重试并检查 endpoint 和协议。原始错误：{detail}"
+            else:
+                detail = f"模型服务拒绝请求（HTTP {status}），请检查文本模型 endpoint、协议和 API key。原始错误：{detail}"
         return {"status": "failed", "detail": f"{detail}\n\n{implementation_error_advice(detail)}"}
     except Exception:
         logging.getLogger(__name__).exception("Implementation generation failed")
