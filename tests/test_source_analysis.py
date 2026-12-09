@@ -81,6 +81,50 @@ def test_source_json_retry(tmp_path, recover):
     assert record['read'] == (record['required'] if recover else [])
 
 
+def test_summary_retries_only_the_invalid_batch_or_merge():
+    pages = [{'path': path, 'purpose': 'x' * 10000} for path in ('/a', '/b')]
+    replies = iter(['{"summary":"甲页"}', '[]', '{"summary":"乙页"}',
+                    '{"summary":', '{"image_plan":[]}', '{"summary":"两页汇总"}'])
+    batches_sent = []
+
+    async def send(msg):
+        assert size(msg) <= STRUCTURE_LIMIT
+        batches_sent.append(json.loads(msg[1]['content'])['modules'])
+        return next(replies)
+
+    result = asyncio.run(analysis.summarize(ModelRun('p', 'test', send), pages, {}, ''))
+    assert result['summary'] == '两页汇总'
+    assert len(batches_sent) == 6
+    assert [row['path'] for row in batches_sent[0]] == ['/a']
+    assert [row['path'] for row in batches_sent[1]] == ['/b']
+    assert batches_sent[1] == batches_sent[2]
+    assert batches_sent[3:] == [[{'summary': '甲页'}, {'summary': '乙页'}]] * 3
+
+
+def test_invalid_summary_still_fails_after_two_retries():
+    replies = iter(['{}', '{"summary":{"text":"不是字符串"}}', '{"summary":"  "}'])
+
+    async def send(msg):
+        return next(replies)
+
+    run = ModelRun('p', 'test', send)
+    with pytest.raises(HTTPException, match='跨页汇总没有给出有效摘要') as exc:
+        asyncio.run(analysis.summarize(run, [{'path': '/'}], {}, ''))
+    assert exc.value.status_code == 502
+    assert run.count == 3
+
+
+def test_summary_does_not_retry_relay_errors():
+    async def send(msg):
+        raise HTTPException(524, '中继超时')
+
+    run = ModelRun('p', 'test', send)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(analysis.summarize(run, [{'path': '/'}], {}, ''))
+    assert exc.value.status_code == 524
+    assert run.count == 1
+
+
 def test_nested_static_dependency_and_saved_evidence(tmp_path):
     static = tmp_path / 'frontend' / 'static'
     vendor = static / 'vendor' / 'canvas.js'

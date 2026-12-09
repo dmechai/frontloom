@@ -359,13 +359,21 @@ def verify_versions(index, root, names):
 
 async def summarize(run, pages, task, plan_guide):
     system = ("根据已分析的模块，归纳跨页旅程、共享设计规则、证据和出图计划。"
-              "不修改模块 path。可推断的设计值明确标为建议。返回 JSON："
-              "{summary,product_brief,design_recommendation,journeys:[{title,goal,steps:[{page,action,expected}],"
-              "friction_points,opportunities}],design_system:{palette,typography,border_radius,spacing_unit,mood,components},"
-              "image_plan:[{title,paths,reason}]}。" + plan_guide)
+              "不修改模块 path。可推断的设计值明确标为建议。以下规则仅用于 image_plan 字段：" + plan_guide +
+              " 整份答复只返回一个 JSON 对象，不要只返回出图数组。无论本批是模块事实还是分组摘要，"
+              "顶层 summary 都必须是非空字符串，用任务指定语言写一两句本批概括。按此结构填入实际内容："
+              '{"summary":"…","product_brief":"…","design_recommendation":"…","journeys":[{"title":"…","goal":"…",'
+              '"steps":[{"page":"…","action":"…","expected":"…"}],"friction_points":[],"opportunities":[]}],'
+              '"design_system":{"palette":"…","typography":"…","border_radius":"…","spacing_unit":"…","mood":"…",'
+              '"components":[]},"image_plan":[{"title":"…","paths":["本批模块的实际 path"],"reason":"…"}]}。')
     cards = [{k: p.get(k) for k in ("stable_key", "title", "path", "purpose", *FACTS, "neighbors", "evidence")} for p in pages]
-    render = lambda rows: messages(system, {"task": task, "modules": rows})
-    fits = lambda rows: size(render(rows)) <= STRUCTURE_LIMIT
+
+    def render(rows, retry=False):
+        hint = "上次答复格式无效，请按上述结构重写，务必包含摘要正文。" if retry else ""
+        return messages(system + hint, {"task": task, "modules": rows})
+
+    # 按较长的纠正提示分批，重试仍能原样发送本批全部材料。
+    fits = lambda rows: size(render(rows, retry=True)) <= STRUCTURE_LIMIT
 
     def records():
         for card in cards:
@@ -378,10 +386,18 @@ async def summarize(run, pages, task, plan_guide):
                     yield head | {"facts": part}
 
     async def one(batch):
-        data = parse_json(await run.call("site_summary", STRUCTURE_LIMIT, render(batch)))
-        if not isinstance(data, dict) or not isinstance(data.get("summary"), str) or not data["summary"].strip():
-            raise HTTPException(502, "跨页汇总没有给出有效摘要；已核对的页片可在重试时复用。")
-        return {k: data[k] for k in ("summary", "product_brief", "design_recommendation", "journeys", "design_system", "image_plan") if k in data}
+        for attempt in range(3):
+            raw = await run.call("site_summary", STRUCTURE_LIMIT, render(batch, retry=attempt > 0))
+            try:
+                data = parse_json(raw)
+                if not isinstance(data, dict) or not isinstance(data.get("summary"), str) or not data["summary"].strip():
+                    raise HTTPException(502, "跨页汇总没有给出有效摘要；已核对的页片可在重试时复用。")
+            except HTTPException:
+                if attempt == 2:
+                    raise
+                run.log(stage="site_summary", json_retry=attempt + 1)
+                continue
+            return {k: data[k] for k in ("summary", "product_brief", "design_recommendation", "journeys", "design_system", "image_plan") if k in data}
 
     if not cards:
         return {"summary": "", "image_plan": []}
