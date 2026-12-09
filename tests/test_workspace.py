@@ -282,7 +282,8 @@ class WorkspaceTests(unittest.TestCase):
                 prompt = calls[0].args[0][1]["content"]
                 self.assertIn("focused redesign", prompt)
                 self.assertIn("account settings", prompt)
-                self.assertIn("Evidence-based design tokens", calls[1].args[0][0]["content"])
+                self.assertIn("ordered image_plan", calls[1].args[0][0]["content"])
+                self.assertIsNone(result.json()['image_plan'])
                 saved = client.get(f"/api/projects/{project_id}").json()
                 self.assertFalse(saved["pages"][0]["selected"])
                 self.assertEqual(saved["analysis"]["scope"], "single")
@@ -735,6 +736,10 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(analyzed.status_code, 200, analyzed.text)
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
                 self.assertIn("<main>Demo</main>", json.loads(calls[-1].content)["messages"][1]["content"])
+                self.assertEqual(analyzed.json()['image_plan'], [])
+                self.assertEqual(client.post(f'/api/projects/{project}/image-plan/run', json={'plan_id': analyzed.json()['plan_id']}).status_code, 409)
+                # Use a standalone manual project fixture for the channel contract below.
+                module.store(project, {'analysis': {}})
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
                 confirmed = client.post(f"/api/projects/{project}/inventory-scope", json={"selected_page_ids": [page]})
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
