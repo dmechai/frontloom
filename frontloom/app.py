@@ -1718,11 +1718,95 @@ def implementation_sources(root: Path, names: list[str], pages: list[dict[str, A
     return source
 
 
-def page_implementation_context(source: dict[str, str], page: dict[str, Any]) -> dict[str, str]:
-    missing = page_evidence_paths(page) - set(source)
+def implementation_source_owners(source: dict[str, str], pages: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Index positive page associations; a file with no known owner stays in every request."""
+    def key(value: str) -> str:
+        return re.sub(r"[-_]", "", value.strip("/").casefold())
+
+    evidence: dict[str, set[str]] = {}
+    routes: dict[str, set[str]] = {}
+    subtrees: dict[str, set[str]] = {}
+    components: dict[str, set[str]] = {}
+    panels: dict[str, set[str]] = {}
+    for page in pages:
+        page_id = page["id"]
+        for name in page_evidence_paths(page):
+            evidence.setdefault(name, set()).add(page_id)
+        path, _, anchor = page.get("path", "").partition("#")
+        route = (anchor if anchor.startswith("/") else path).partition("?")[0]
+        if route:
+            route_key = key(route)
+            routes.setdefault(route_key, set()).add(page_id)
+            parts = route_key.split("/")
+            for end in range(1, len(parts) + 1):
+                subtrees.setdefault("/".join(parts[:end]), set()).add(page_id)
+            components.setdefault(key(Path(route).stem), set()).add(page_id)
+        for hint in (anchor, page.get("panelId")):
+            if isinstance(hint, str) and hint and not hint.startswith("/"):
+                panels.setdefault(key(hint), set()).add(page_id)
+
+    owners: dict[str, set[str]] = {}
+    sole_html = sum(name.lower().endswith(".html") for name in source) == 1
+    for name in source:
+        file = Path(name)
+        dirs = [part.casefold() for part in file.parts[:-1]]
+        stem = file.stem.removesuffix(".module")
+        component = re.sub(r"(?:Page|View|Panel|[-_.](?:page|view|panel))$", "", stem)
+        matched = set(routes.get(key(name), ()))
+        # File-based routes and their colocated components/styles. Match whole route
+        # segments, not substrings (e.g. /orders must not claim /preorders).
+        route_roots = [i for i, part in enumerate(dirs) if part in {"pages", "views", "routes", "app"}]
+        if route_roots:
+            relative = dirs[route_roots[-1] + 1:]
+            leaves = {""} if stem.casefold() in {"index", "page", "+page"} else {stem, component or stem}
+            for leaf in leaves:
+                matched.update(routes.get(key("/".join([*relative, leaf])), ()))
+            if not matched:
+                for end in range(len(relative), 0, -1):
+                    matched.update(subtrees.get(key("/".join(relative[:end])), ()))
+                    if matched:
+                        break
+        if file.suffix.lower() == ".html":
+            web_roots = [i for i, part in enumerate(dirs) if part in {"static", "public", "templates"}]
+            relative = dirs[web_roots[-1] + 1:] if web_roots else dirs
+            for leaf in (file.name, stem):
+                matched.update(routes.get(key("/".join(relative + [leaf])), ()))
+            if relative and stem == "index":
+                matched.update(routes.get(key("/".join(relative)), ()))
+        # A citation to a shared library or SPA entry is not exclusive ownership.
+        # Colocated files inside a known page directory were already matched above.
+        shared_entry = (not dirs or dirs[-1] in {"src", "static", "public", "styles", "assets"}) and (
+            stem.casefold() in {"app", "main", "index", "style", "styles", "global", "globals"}
+        )
+        # /#one and index.html#two can refer to the same SPA document.
+        if sole_html and shared_entry and file.name.casefold() == "index.html":
+            continue
+        if not matched and (shared_entry or {"common", "shared", "utils"}.intersection(dirs)):
+            continue
+        if file.suffix.lower() in {".jsx", ".tsx", ".vue", ".svelte"} or component != stem:
+            hints = {key(hint) for hint in (stem, component) if hint}
+            if not matched:
+                for hint in hints:
+                    matched.update(components.get(hint, ()))
+            for hint in hints:
+                matched.update(panels.get(hint, ()))
+        associated = matched | evidence.get(name, set())
+        if associated:
+            owners[name] = associated
+    return owners
+
+
+def page_implementation_context(
+    source: dict[str, str], page: dict[str, Any], owners: dict[str, set[str]] | None = None,
+) -> dict[str, str]:
+    missing = page_evidence_paths(page) - source.keys()
     if missing:
         raise HTTPException(422, f"Required source evidence is unavailable in project inventory: {sorted(missing)}")
-    return dict(source)
+    owners = owners or {}
+    context = {name: text for name, text in source.items() if name not in owners or page["id"] in owners[name]}
+    if not context:
+        raise HTTPException(422, f"页面「{page['title']}」没有可用的目标页或共享源码。请核对页面路由和盘点中的源码证据。")
+    return context
 
 
 @app.post("/api/implementation/{project_id}/plan")
@@ -1737,8 +1821,10 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
     source = implementation_sources(root, names, pages)
     if not source:
         raise HTTPException(422, "No eligible frontend source files found in the project inventory.")
-    for page in pages:
-        page_implementation_context(source, page)
+    owners = implementation_source_owners(source, project["pages"])
+    # Preflight every selected page before calling the relay, but keep paths
+    # rather than snapshots so later pages see the staged version of shared files.
+    paths_by_page = {page["id"]: tuple(page_implementation_context(source, page, owners)) for page in pages}
 
     page_images: dict[str, str] = {}
     for page, design in zip(pages, designs):
@@ -1774,8 +1860,8 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
             "page": page["title"], "stage": "generating", "task_id": task_id,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", input_bytes=sum(len(content.encode("utf-8")) for content in page_implementation_context(staged, page).values()))
-        page_source = page_implementation_context(staged, page)
+        page_source = {name: staged[name] for name in paths_by_page[page["id"]]}
+        implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in page_source.values()))
         system = (
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
             "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
@@ -1842,7 +1928,7 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
         for attempt in range(4):
             result = await chat_with_channel(messages, text_channel, images=(page_images[page["id"]],))
             try:
-                page_changes, page_coverage = apply_page_model_edits(result, staged, page["id"], page_evidence_paths(page), set(page_source))
+                page_changes, page_coverage = apply_page_model_edits(result, page_source, page["id"], page_evidence_paths(page))
                 validation = validate_implementation({name: {"after": text} for name, text in page_changes.items()})
                 break
             except HTTPException as exc:

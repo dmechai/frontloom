@@ -464,14 +464,15 @@ class WorkspaceTests(unittest.TestCase):
             }
             for name, text in files.items():
                 (root / name).write_text(text)
-            page = {"evidence": ["frontloom/static/app.js：设计画布逻辑", "frontloom/static/vendor/canvas.js：画布交互"]}
+            page = {"id": "canvas", "path": "/#canvas", "evidence": ["frontloom/static/app.js：设计画布逻辑", "frontloom/static/vendor/canvas.js：画布交互"]}
             source = module.implementation_sources(root, list(files), [page])
-            context = module.page_implementation_context(source, page)
+            owners = module.implementation_source_owners(source, [page])
+            context = module.page_implementation_context(source, page, owners)
             self.assertEqual(set(source), set(files))
             self.assertEqual(context, source)
             self.assertGreater(sum(len(text.encode()) for text in context.values()), 1_000_000)
             with self.assertRaises(module.HTTPException) as error:
-                module.page_implementation_context({"frontloom/static/app.js": files["frontloom/static/app.js"]}, page)
+                module.page_implementation_context({"frontloom/static/app.js": files["frontloom/static/app.js"]}, page, owners)
             self.assertIn("unavailable in project inventory", error.exception.detail)
 
     def test_implementation_sources_include_every_selected_page_evidence_file(self):
@@ -484,9 +485,9 @@ class WorkspaceTests(unittest.TestCase):
             (root / "frontloom/static/style.css").write_text("C" * 22_000)
             (root / "frontloom/static/vendor.js").write_text("V" * 30_000)
             pages = [
-                {"evidence": ["frontloom/static/index.html：工作台标题", "frontloom/static/style.css：入口样式"]},
-                {"evidence": ["frontloom/static/app.js：页面盘点"]},
-                {"evidence": ["frontloom/static/vendor.js：画布"]},
+                {"id": "home", "path": "/", "evidence": ["frontloom/static/index.html：工作台标题", "frontloom/static/style.css：入口样式"]},
+                {"id": "inventory", "path": "/inventory", "evidence": ["frontloom/static/app.js：页面盘点"]},
+                {"id": "canvas", "path": "/canvas", "evidence": ["frontloom/static/vendor.js：画布"]},
             ]
             source = module.implementation_sources(root, [
                 "frontloom/static/app.js", "frontloom/static/index.html",
@@ -495,6 +496,39 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(set(source), {"frontloom/static/app.js", "frontloom/static/index.html", "frontloom/static/style.css", "frontloom/static/vendor.js"})
             self.assertLessEqual(sum(len(text.encode()) for text in source.values()), 220_000)
             self.assertEqual(module.page_evidence_paths(pages[0]), {"frontloom/static/index.html", "frontloom/static/style.css"})
+            owners = module.implementation_source_owners(source, pages)
+            shared_shell = {"frontloom/static/index.html", "frontloom/static/app.js", "frontloom/static/style.css"}
+            for page in pages:
+                self.assertEqual(set(module.page_implementation_context(source, page, owners)), shared_shell | module.page_evidence_paths(page))
+
+    def test_page_sources_follow_routes_components_and_keep_shared_or_unknown_files(self):
+        shared = {"src/components/Nav.vue", "src/common/theme.css", "src/utils/date.ts", "base.scss", "unclassified.js"}
+        pages = [
+            {"id": "account", "path": "/account/settings/", "panelId": "profilePanel",
+             "evidence": ["src/common/theme.css: colors", "legacy.js：设置", "toolbar.js"]},
+            {"id": "history", "path": "/#/account/settings/history?tab=recent", "evidence": ["toolbar.js"]},
+            {"id": "settings", "path": "/settings"},
+            {"id": "help", "path": "/help.html#faq"},
+        ]
+        account = "src/pages/account/Settings/index.tsx"
+        scoped_style = "src/pages/account/Settings/fields.module.scss"
+        history = "src/app/account/settings/history/page.tsx"
+        settings = "src/routes/settings/+page.svelte"
+        panel = "src/components/ProfilePanel.vue"
+        help_page = "public/help.html"
+        source = dict.fromkeys(shared | {account, scoped_style, history, settings, panel, help_page, "legacy.js", "toolbar.js"}, "source")
+        owners = module.implementation_source_owners(source, pages)
+        expected = [
+            {account, scoped_style, panel, "legacy.js", "toolbar.js"},
+            {history, scoped_style, "toolbar.js"},
+            {settings}, {help_page},
+        ]
+        for page, private_files in zip(pages, expected):
+            with self.subTest(page=page["id"]):
+                self.assertEqual(set(module.page_implementation_context(source, page, owners)), shared | private_files)
+        with self.assertRaises(module.HTTPException) as error:
+            module.page_implementation_context({account: "source"}, {"id": "unknown", "title": "其他"}, owners)
+        self.assertEqual(error.exception.status_code, 422)
 
     def test_page_scoped_implementation_requires_real_page_coverage_and_rejects_style_injection(self):
         source = {"app.js": "const app = true;\n"}
@@ -630,6 +664,10 @@ class WorkspaceTests(unittest.TestCase):
             source = root / "index.html"
             original = '<main><section id="one">One</section><section id="two">Two</section></main>\n'
             source.write_text(original)
+            (root / "shared.css").write_text("main { display: grid; }")
+            (root / "components").mkdir()
+            for name in ("OnePanel", "TwoPanel", "ArchivedPage"):
+                (root / "components" / f"{name}.vue").write_text(f"<template>{name}</template>")
             page_ids = {}
             calls = []
 
@@ -637,9 +675,17 @@ class WorkspaceTests(unittest.TestCase):
                 payload = json.loads(messages[1]["content"])
                 target = payload["target_page"]
                 page_id = target["id"]
-                current = payload["current_source_after_previous_page_stages"]["index.html"]
+                sources = payload["current_source_after_previous_page_stages"]
+                panel = "OnePanel" if page_id == page_ids["one"] else "TwoPanel"
+                self.assertEqual(set(sources), {"index.html", "shared.css", f"components/{panel}.vue"})
+                self.assertEqual(payload["available_source_files"], sorted(sources))
+                current = sources["index.html"]
                 calls.append((page_id, current, len(images)))
-                if page_id == page_ids["one"]:
+                if len(calls) == 1:
+                    # This is a real file in the inventory, but not in the first page's request.
+                    edit = {"path": "components/TwoPanel.vue", "old": "TwoPanel", "new": "unrelated"}
+                    component, summary = "TwoPanel", "Wrong page."
+                elif page_id == page_ids["one"]:
                     edit = {"path": "index.html", "old": '<section id="one">One</section>', "new": '<section id="one" class="hero">One</section>'}
                     component, summary = "section#one", "Applied the approved hero hierarchy to the first page section."
                 else:
@@ -647,7 +693,7 @@ class WorkspaceTests(unittest.TestCase):
                     edit = {"path": "index.html", "old": '<section id="two">Two</section>', "new": '<section id="two" class="feature-grid">Two</section>'}
                     component, summary = "section#two", "Applied the distinct feature layout to the second page section."
                 return json.dumps({
-                    "coverage": {"page_id": page_id, "component": component, "files": ["index.html"], "summary": summary, "consistency": "Shared controls retained."},
+                    "coverage": {"page_id": page_id, "component": component, "files": [edit["path"]], "summary": summary, "consistency": "Shared controls retained."},
                     "edits": [edit],
                 })
 
@@ -663,7 +709,9 @@ class WorkspaceTests(unittest.TestCase):
                 module.store(project, {"analysis": {"design_brief": "Shared rules: clear contrast, consistent navigation, responsive layout."}})
                 image = io.BytesIO()
                 Image.new("RGB", (8, 8)).save(image, format="PNG")
-                for key, title, path in (("one", "First page", "/#one"), ("two", "Second page", "/#two")):
+                archived = client.post("/api/pages", json={"project_id": project, "title": "Archived", "path": "/archived"}).json()
+                client.patch(f"/api/pages/{project}/{archived['id']}", json={"selected": False})
+                for key, title, path in (("one", "First page", "/#one"), ("two", "Second page", "index.html#two")):
                     page = client.post("/api/pages", json={"project_id": project, "title": title, "path": path}).json()
                     page_ids[key] = page["id"]
                     client.patch(f"/api/pages/{project}/{page['id']}", json={"document": f"# {title}"})
@@ -680,8 +728,9 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual([item["page_id"] for item in proposal["coverage"]], [page_ids["one"], page_ids["two"]])
-                self.assertEqual([call[0] for call in calls], [page_ids["one"], page_ids["two"]])
-                self.assertEqual([call[2] for call in calls], [1, 1])
+                self.assertEqual([call[0] for call in calls], [page_ids["one"], page_ids["one"], page_ids["two"]])
+                self.assertEqual([call[2] for call in calls], [1, 1, 1])
+                self.assertNotIn("unrelated", proposal["diff"])
                 self.assertIn("Shared controls retained.", proposal["coverage"][0]["consistency"])
                 self.assertIn('class="hero"', proposal["diff"])
                 self.assertIn('class="feature-grid"', proposal["diff"])
