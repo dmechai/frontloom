@@ -720,8 +720,8 @@ function updateBriefsNavigation() {
   }
   $('setupNav').dataset.current = String(stage === 'setup');
 }
-function focusDesignRoute() {
-  const target = $(location.hash.slice(1));
+function focusDesignRoute(restoringDesign = false) {
+  let target = $(location.hash.slice(1));
   if (location.hash === '#design-review') {
     const pending = project.pages.find(page => page.selected && !handoffApproval(page));
     if (pending) {
@@ -729,6 +729,7 @@ function focusDesignRoute() {
       if (latest) selectReviewVersion(latest);
       else selectDesignTarget(pending.id);
     }
+    if (restoringDesign && project.plan_run?.status === 'failed') target = $('batchDesign');
   }
   const details = target.closest('details');
   if (details) details.open = true;
@@ -1188,7 +1189,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
     renderAvailability();
     if (projectRequest.state === 'success') {
       showConnectedInventory(!restoringDesign);
-      if (restoringDesign && designRoutes.has(location.hash)) focusDesignRoute();
+      if (restoringDesign && designRoutes.has(location.hash)) focusDesignRoute(restoringDesign);
     }
     else if (document.activeElement === document.body) {
       const restored = trigger.isConnected ? trigger : [...$('projectHistoryList').querySelectorAll('button')].find(control => control.dataset.savedProject === saved?.id);
