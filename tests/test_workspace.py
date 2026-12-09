@@ -501,6 +501,22 @@ class WorkspaceTests(unittest.TestCase):
             for page in pages:
                 self.assertEqual(set(module.page_implementation_context(source, page, owners)), shared_shell | module.page_evidence_paths(page))
 
+    def test_directory_index_aliases_in_multi_html_project(self):
+        one, two = "components/OnePanel.vue", "components/TwoPanel.vue"
+        source = dict.fromkeys(("index.html", "404.html", one, two), "source")
+        expected = {
+            "/#one": {"index.html", one},
+            "index.html#two": {"index.html", two},
+            "/": {"index.html"},
+            "/404.html": {"404.html"},
+        }
+        pages = [{"id": str(i), "path": path, "title": path} for i, path in enumerate(expected)]
+        owners = module.implementation_source_owners(source, pages)
+        for page in pages:
+            with self.subTest(route=page["path"]):
+                context = module.page_implementation_context(source, page, owners)
+                self.assertEqual(set(context), expected[page["path"]])
+
     def test_page_sources_follow_routes_components_and_keep_shared_or_unknown_files(self):
         shared = {"src/components/Nav.vue", "src/common/theme.css", "src/utils/date.ts", "base.scss", "unclassified.js"}
         pages = [

@@ -1771,7 +1771,8 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
             relative = dirs[web_roots[-1] + 1:] if web_roots else dirs
             for leaf in (file.name, stem):
                 matched.update(routes.get(key("/".join(relative + [leaf])), ()))
-            if relative and stem == "index":
+            # At the web root, the empty directory key matches "/" (including "/#fragment").
+            if file.name.casefold() == "index.html":
                 matched.update(routes.get(key("/".join(relative)), ()))
         # A citation to a shared library or SPA entry is not exclusive ownership.
         # Colocated files inside a known page directory were already matched above.
