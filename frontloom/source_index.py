@@ -17,7 +17,7 @@ IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next"
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 1
+VERSION = 2
 
 
 def source_paths(root, *, exclude=None, probe=False):
@@ -313,9 +313,10 @@ class Index:
             bases.extend(["src/" + ref[2:], ref[2:]])
         elif ref.startswith("/"):
             bases.extend([ref[1:], "public/" + ref[1:], *(p + "/" + ref[1:] for p in self.web if p)])
-            # /static/x 对应仓库子目录中的 static/x。
-            bases.extend(p + "/" + ref.rsplit("/", 1)[-1] for p in self.web if p and
-                         ref.startswith("/" + PurePosixPath(p).name + "/") and "/" not in ref.lstrip("/").partition("/")[2])
+            # 保留挂载点之后的完整子路径，例如 /static/vendor/canvas.js。
+            mount, _, tail = ref.lstrip("/").partition("/")
+            bases.extend(posixpath.join(p, tail) for p in self.web
+                         if tail and p and PurePosixPath(p).name == mount)
         else:
             bases.extend([posixpath.join(posixpath.dirname(name), ref), ref, "src/" + ref, "templates/" + ref])
             local |= PurePosixPath(name).suffix.lower() in STYLE | {".html", ".py"}

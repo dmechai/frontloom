@@ -47,6 +47,22 @@ def test_late_source_complete_and_gap(tmp_path):
     assert not json.loads(attempt.file(page).read_text())['coverage']['complete']
 
 
+def test_nested_static_dependency_and_saved_evidence(tmp_path):
+    static = tmp_path / 'frontend' / 'static'
+    vendor = static / 'vendor' / 'canvas.js'
+    vendor.parent.mkdir(parents=True)
+    vendor.write_text('function canvas() {}')
+    (static / 'index.html').write_text('<script src="/static/vendor/canvas.js?v=4"></script>')
+    index = Index.scan(tmp_path)
+    assert index.files['frontend/static/index.html']['deps'] == ['frontend/static/vendor/canvas.js']
+    evidence = ['`frontend/static/index.html`：入口；`data/projects.json` 是保存记录。',
+                'frontend/static/vendor/canvas.js 第 3 节：画布。', '流程诊断：`#design` 是面板。',
+                '`missing.js`：尚未恢复']
+    page = analysis.resolve_saved(index, {'path': '/', 'evidence': evidence})
+    assert set(page['sources']) == {'frontend/static/index.html', 'frontend/static/vendor/canvas.js', 'missing.js'}
+    assert any(g['path'] == 'missing.js' for g in index.selection(page, [page])[1])
+
+
 def test_document_part_number_includes_merge():
     events = []
 

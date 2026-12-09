@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .source_index import address, distinct, file_route, load_json, route, save_json
+from .source_index import CODE_EXTENSIONS, address, distinct, file_route, load_json, route, save_json
 from .source_requests import (
     BODY_LIMIT, SOURCE_LIMIT, STRUCTURE_LIMIT, batches, context_parts, digest,
     dump, messages, parse_json, size, slices,
@@ -169,6 +169,27 @@ def focused(pages, target):
     return options
 
 
+def legacy_evidence_paths(index, evidence):
+    """旧证据以文件名或并列文件名开头，后面可能带行号、说明及非源码举例。"""
+    paths = set()
+    for item in evidence:
+        if not isinstance(item, str):
+            continue
+        text = item.strip().removeprefix("./")
+        if text in index.files:
+            paths.add(text)
+            continue
+        # 说明中另有明确引用时，只采纳索引内的文件。开头的必需路径即使缺失也保留以报错。
+        paths.update(name for name in re.findall(r"`([^`]+)`", text) if name in index.files)
+        for part in re.split(r"[、,，]", re.split(r"[:：]", text, maxsplit=1)[0]):
+            match = re.match(r"(?:`([^`]+)`|([^\s`]+))", part.strip())
+            if match:
+                name = (match[1] or match[2]).removeprefix("./")
+                if PurePosixPath(name).suffix.lower() in CODE_EXTENSIONS:
+                    paths.add(name)
+    return paths
+
+
 def resolve_saved(index, page):
     """老项目只用实际命中的路由、面板和证据补建；不会回退到目录前 N 个文件。"""
     path = normalized_route(index, page.get("route") or page.get("path") or "/")
@@ -178,7 +199,7 @@ def resolve_saved(index, page):
     source = page.get("sources") or page.get("evidence") or []
     if isinstance(source, str):
         source = [source]
-    seeds = {re.sub(r"[:：](?:L?\d+).*", "", n).removeprefix("./") for n in source if isinstance(n, str)}
+    seeds = (set(source) if page.get("sources") else legacy_evidence_paths(index, source))
     entries = index.entries()
     matches = [p for p in entries if path in {p["route"], address(p["route"], p["panelId"])}
                and (not panel or p["panelId"] == panel)]
