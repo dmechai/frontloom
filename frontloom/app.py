@@ -442,7 +442,14 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
     last_error: HTTPException | None = None
     for attempt in range(3):
         try:
-            response = await relay_request("POST", url, 600, headers=headers, json=payload, check_status=False)
+            task_id = implementation_task_context.get()
+            if task_id:
+                now = datetime.now(timezone.utc).isoformat()
+                for progress in implementation_progress.values():
+                    if progress.get("task_id") == task_id:
+                        progress.update({"stage": "model_request", "updated_at": now})
+                implementation_log("model_request_started", retry_count=attempt)
+            response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False)
             if implementation_task_context.get():
                 implementation_log("model_http_response", http_status=response.status_code, retry_count=attempt)
             if response.status_code in {502, 503, 504, 524}:
@@ -457,7 +464,7 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
         except httpx.RequestError as exc:
             if implementation_task_context.get():
                 implementation_log("model_http_failure", retry_count=attempt, error_type=type(exc).__name__)
-            last_error = HTTPException(504, f"网络连接错误：{exc.__class__.__name__}")
+            raise HTTPException(504, f"网络连接错误：{exc.__class__.__name__}") from exc
         except HTTPException as exc:
             if exc.status_code not in {502, 503, 504}:
                 raise
@@ -1719,7 +1726,7 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
     coverage_report: list[dict[str, str]] = []
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
-    task_id = uuid4().hex
+    task_id = implementation_task_context.get() or uuid4().hex
     implementation_task_context.set(task_id)
     implementation_page_context.set(None)
     plan_started = time.monotonic()
@@ -1729,7 +1736,8 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
         page_started = time.monotonic()
         implementation_progress[key] = {
             "status": "running", "completed": index - 1, "total": len(pages),
-            "page": page["title"], "stage": "generating",
+            "page": page["title"], "stage": "generating", "task_id": task_id,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", input_bytes=sum(len(content.encode("utf-8")) for content in page_implementation_context(staged, page).values()))
         page_source = page_implementation_context(staged, page)
@@ -1908,6 +1916,11 @@ async def start_implementation_job(project_id: str, request: Request) -> dict[st
 
 
 async def run_implementation_job(project_id: str, text_channel: ChannelConfig) -> dict[str, Any]:
+    task_id = uuid4().hex
+    token = implementation_task_context.set(task_id)
+    key = implementation_plan_file(project_id)
+    implementation_progress.setdefault(key, {}).update({"task_id": task_id, "updated_at": datetime.now(timezone.utc).isoformat()})
+    implementation_log("generation_job_started", stage="generating")
     try:
         return {"status": "ready", "proposal": await generate_implementation_plan(project_id, text_channel)}
     except HTTPException as exc:
@@ -1930,6 +1943,8 @@ async def run_implementation_job(project_id: str, text_channel: ChannelConfig) -
     except Exception:
         logging.getLogger(__name__).exception("Implementation generation failed")
         return {"status": "failed", "detail": "The server could not generate a code proposal."}
+    finally:
+        implementation_task_context.reset(token)
 
 
 @app.get("/api/implementation/{project_id}/jobs")

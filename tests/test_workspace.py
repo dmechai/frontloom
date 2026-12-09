@@ -171,11 +171,23 @@ class WorkspaceTests(unittest.TestCase):
                 result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertIs(result, ok)
                 self.assertEqual(relay.await_count, 3)
-                self.assertTrue(all(call.args[2] == 600 for call in relay.await_args_list))
-            with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[module.httpx.ConnectError("refused"), ok]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
-                result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
-                self.assertIs(result, ok)
-                self.assertEqual(relay.await_count, 2)
+                self.assertTrue(all(call.args[2] == 240 for call in relay.await_args_list))
+            key = Path("heartbeat-test")
+            module.implementation_progress[key] = {"status": "running", "task_id": "heartbeat-id", "stage": "generating"}
+            context_token = module.implementation_task_context.set("heartbeat-id")
+            try:
+                with patch.object(module, "relay_request", new_callable=AsyncMock, return_value=ok):
+                    await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
+                progress = module.implementation_progress[key]
+                self.assertEqual(progress["stage"], "model_request")
+                self.assertTrue(progress["updated_at"])
+            finally:
+                module.implementation_task_context.reset(context_token)
+                module.implementation_progress.pop(key, None)
+            with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=module.httpx.ConnectError("refused")) as relay:
+                with self.assertRaises(module.HTTPException):
+                    await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
+                self.assertEqual(relay.await_count, 1)
             with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[module.httpx.ReadTimeout("read timed out"), ok]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
                 result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertIs(result, ok)

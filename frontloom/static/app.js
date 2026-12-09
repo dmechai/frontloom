@@ -3709,7 +3709,13 @@ async function withImplementationProgress(message, action, operation = 'generate
 
 async function waitForImplementation(id, onProgress) {
   const endpoint = `/implementation/${enc(id)}/jobs`;
-  for (let attempt = 0; attempt < 300 && project?.id === id; attempt++) {
+  let warned = false;
+  for (let attempt = 0; project?.id === id; attempt++) {
+    if (attempt >= 300 && !warned) {
+      warned = true;
+      const keepWaiting = confirm(tr('生成耗时较长，仍在后台进行。选择“确定”继续等待，选择“取消”放弃等待（任务会继续运行）。', 'Generation is taking longer than expected and continues in the background. Choose OK to keep waiting, or Cancel to stop waiting (the job keeps running).'));
+      if (!keepWaiting) return;
+    }
     const result = await api(endpoint, {cache: 'no-store'}).catch(error => {
       if (error.status === 403 || error.status === 404) throw error;
       return null;
@@ -3720,7 +3726,6 @@ async function waitForImplementation(id, onProgress) {
     if (result?.status === 'running') onProgress?.(result);
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
-  if (project?.id === id) throw new Error(tr('等待方案超时。任务可能仍在运行；请重新打开项目查询。', 'Timed out waiting for the proposal. The job may still be running; reopen the project to check.'));
 }
 
 async function restoreImplementation(id) {
