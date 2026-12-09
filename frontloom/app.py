@@ -1724,23 +1724,41 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
         return re.sub(r"[-_]", "", value.strip("/").casefold())
 
     evidence: dict[str, set[str]] = {}
-    routes: dict[str, set[str]] = {}
-    subtrees: dict[str, set[str]] = {}
+    html_routes: dict[str, set[str]] = {}
+    html_subtrees: dict[str, set[str]] = {}
+    view_routes: dict[str, set[str]] = {}
+    view_subtrees: dict[str, set[str]] = {}
     components: dict[str, set[str]] = {}
     panels: dict[str, set[str]] = {}
     for page in pages:
         page_id = page["id"]
         for name in page_evidence_paths(page):
             evidence.setdefault(name, set()).add(page_id)
-        path, _, anchor = page.get("path", "").partition("#")
-        route = (anchor if anchor.startswith("/") else path).partition("?")[0]
-        if route:
-            route_key = key(route)
+        address = page.get("path", "")
+        path, _, anchor = address.partition("#")
+        # In index.html#/two, the document is index.html and the view route is /two.
+        # A fragment-only address uses the root document, just like /#fragment.
+        document = path.partition("?")[0].removeprefix("./") or ("/" if address else "")
+        view = document
+        if anchor.startswith("/"):
+            view = anchor.partition("?")[0]
+        elif Path(document).name.casefold() == "index.html":
+            # The directory index is the directory route, not a view named "index".
+            view = document.rstrip("/").rpartition("/")[0] or "/"
+        elif anchor and document.casefold().endswith(".html"):
+            view = ""  # A named anchor in a document is a panel hint below, not a view route.
+        for value, routes, subtrees in (
+            (document, html_routes, html_subtrees), (view, view_routes, view_subtrees),
+        ):
+            if not value:
+                continue
+            route_key = key(value)
             routes.setdefault(route_key, set()).add(page_id)
             parts = route_key.split("/")
             for end in range(1, len(parts) + 1):
                 subtrees.setdefault("/".join(parts[:end]), set()).add(page_id)
-            components.setdefault(key(Path(route).stem), set()).add(page_id)
+        if view:
+            components.setdefault(key(Path(view).stem), set()).add(page_id)
         for hint in (anchor, page.get("panelId")):
             if isinstance(hint, str) and hint and not hint.startswith("/"):
                 panels.setdefault(key(hint), set()).add(page_id)
@@ -1752,6 +1770,9 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
         dirs = [part.casefold() for part in file.parts[:-1]]
         stem = file.stem.removesuffix(".module")
         component = re.sub(r"(?:Page|View|Panel|[-_.](?:page|view|panel))$", "", stem)
+        suffix = file.suffix.lower()
+        is_html = suffix == ".html"
+        routes, subtrees = (html_routes, html_subtrees) if is_html else (view_routes, view_subtrees)
         matched = set(routes.get(key(name), ()))
         # File-based routes and their colocated components/styles. Match whole route
         # segments, not substrings (e.g. /orders must not claim /preorders).
@@ -1759,6 +1780,8 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
         if route_roots:
             relative = dirs[route_roots[-1] + 1:]
             leaves = {""} if stem.casefold() in {"index", "page", "+page"} else {stem, component or stem}
+            if is_html:
+                leaves.add(file.name)
             for leaf in leaves:
                 matched.update(routes.get(key("/".join([*relative, leaf])), ()))
             if not matched:
@@ -1766,7 +1789,7 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
                     matched.update(subtrees.get(key("/".join(relative[:end])), ()))
                     if matched:
                         break
-        if file.suffix.lower() == ".html":
+        if is_html:
             web_roots = [i for i, part in enumerate(dirs) if part in {"static", "public", "templates"}]
             relative = dirs[web_roots[-1] + 1:] if web_roots else dirs
             for leaf in (file.name, stem):
@@ -1784,7 +1807,8 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
             continue
         if not matched and (shared_entry or {"common", "shared", "utils"}.intersection(dirs)):
             continue
-        if file.suffix.lower() in {".jsx", ".tsx", ".vue", ".svelte"} or component != stem:
+        # A panel name must not claim another page's known HTML document.
+        if (not is_html or not matched) and (suffix in {".jsx", ".tsx", ".vue", ".svelte"} or component != stem):
             hints = {key(hint) for hint in (stem, component) if hint}
             if not matched:
                 for hint in hints:

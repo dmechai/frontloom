@@ -503,13 +503,27 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_directory_index_aliases_in_multi_html_project(self):
         one, two = "components/OnePanel.vue", "components/TwoPanel.vue"
-        source = dict.fromkeys(("index.html", "404.html", one, two), "source")
+        index_panel = "components/IndexPanel.vue"
+        other, guide = "src/pages/two.html", "public/guide/index.html"
+        source = dict.fromkeys(("index.html", "404.html", "OnePanel.html", other, guide, one, two, index_panel), "source")
         expected = {
-            "/#one": {"index.html", one},
-            "index.html#two": {"index.html", two},
-            "/": {"index.html"},
             "/404.html": {"404.html"},
+            "/OnePanel.html#/two": {"OnePanel.html", two},
+            "/#/index": {"index.html", index_panel},
+            "/two": {other, two},
+            "/two.html#one": {other, one},
+            "/two.html#/one": {other, one},
+            "/guide/#/two": {guide, two},
+            "/guide/index.html#one": {guide, one},
+            "/index.html?layout=wide#/two?tab=recent": {"index.html", two},
         }
+        for entry in ("", "/", "index.html", "/index.html", "./index.html"):
+            for suffix in ("", "#", "#/"):
+                if entry or suffix:
+                    expected[entry + suffix] = {"index.html"}
+            for separator in ("#", "#/"):
+                for slug, panel in (("one", one), ("two", two)):
+                    expected[entry + separator + slug] = {"index.html", panel}
         pages = [{"id": str(i), "path": path, "title": path} for i, path in enumerate(expected)]
         owners = module.implementation_source_owners(source, pages)
         for page in pages:
@@ -680,6 +694,7 @@ class WorkspaceTests(unittest.TestCase):
             source = root / "index.html"
             original = '<main><section id="one">One</section><section id="two">Two</section></main>\n'
             source.write_text(original)
+            (root / "archived.html").write_text("<main>Archive</main>")
             (root / "shared.css").write_text("main { display: grid; }")
             (root / "components").mkdir()
             for name in ("OnePanel", "TwoPanel", "ArchivedPage"):
@@ -727,7 +742,7 @@ class WorkspaceTests(unittest.TestCase):
                 Image.new("RGB", (8, 8)).save(image, format="PNG")
                 archived = client.post("/api/pages", json={"project_id": project, "title": "Archived", "path": "/archived"}).json()
                 client.patch(f"/api/pages/{project}/{archived['id']}", json={"selected": False})
-                for key, title, path in (("one", "First page", "/#one"), ("two", "Second page", "index.html#two")):
+                for key, title, path in (("one", "First page", "/#one"), ("two", "Second page", "index.html#/two")):
                     page = client.post("/api/pages", json={"project_id": project, "title": title, "path": path}).json()
                     page_ids[key] = page["id"]
                     client.patch(f"/api/pages/{project}/{page['id']}", json={"document": f"# {title}"})
