@@ -219,6 +219,19 @@ SOURCE_SYSTEM = (
 )
 
 
+async def read_source_batch(run, msg, page, chunks):
+    for attempt in range(3):
+        text = await run.call("page_source", SOURCE_LIMIT, msg, page)
+        try:
+            answer = parse_json(text)
+        except HTTPException:
+            if attempt == 2:
+                raise
+            run.log(stage="page_source", page=page, json_retry=attempt + 1)
+            continue
+        return check_observations(answer, chunks)
+
+
 def coverage_for(index, reasons, gaps):
     files = {}
     for n, why in reasons.items():
@@ -302,8 +315,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt):
         fits = lambda chunks: size(messages("", chunks)) <= BODY_LIMIT and size(render(chunks)) <= SOURCE_LIMIT
         for batch in batches(chunks_for(index, root, reasons, fits), fits):
             try:
-                answer = parse_json(await run.call("page_source", SOURCE_LIMIT, render(batch), page["stable_key"]))
-                observed = check_observations(answer, batch)
+                observed = await read_source_batch(run, render(batch), page["stable_key"], batch)
             except HTTPException as exc:
                 ranges = "、".join(f"{c['path']}:{c['range']}" for c in batch)
                 raise HTTPException(exc.status_code, f"{exc.detail} 未核实区间：{ranges}") from exc

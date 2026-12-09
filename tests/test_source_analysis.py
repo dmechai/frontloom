@@ -47,6 +47,40 @@ def test_late_source_complete_and_gap(tmp_path):
     assert not json.loads(attempt.file(page).read_text())['coverage']['complete']
 
 
+@pytest.mark.parametrize('recover', [True, False])
+def test_source_json_retry(tmp_path, recover):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>购物车</main>')
+    index = Index.scan(root)
+    calls = []
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        if 'structure' in body:
+            return '{"pages":[]}'
+        calls.append(msg)
+        if recover and len(calls) == 3:
+            return json.dumps({'observations': [dict(ref=c['ref'], purpose='购物车') for c in body['chunks']]})
+        return '{"observations":['
+
+    run = ModelRun('p', 'test', send)
+    task = dict(language='中文', scope='full', target='')
+    pages = asyncio.run(analysis.discover(run, index, task))
+    attempt = analysis.Attempt(tmp_path / 'cache', 'task')
+    operation = analysis.analyze_page(run, index, root, pages[0], pages, task, attempt)
+    if recover:
+        asyncio.run(operation)
+    else:
+        with pytest.raises(HTTPException, match='未核实区间：index.html'):
+            asyncio.run(operation)
+    assert calls == [calls[0]] * 3
+    coverage = json.loads(attempt.file(pages[0]).read_text())['coverage']
+    assert coverage['complete'] is recover
+    record = coverage['files']['index.html']
+    assert record['read'] == (record['required'] if recover else [])
+
+
 def test_nested_static_dependency_and_saved_evidence(tmp_path):
     static = tmp_path / 'frontend' / 'static'
     vendor = static / 'vendor' / 'canvas.js'
