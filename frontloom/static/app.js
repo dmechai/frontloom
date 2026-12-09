@@ -515,7 +515,7 @@ function renderInventoryNext() {
   btn.hidden = !plan?.length;
   const busy = Boolean(a?.plan_id && submittingPlan === a.plan_id) || planActive(run) || Boolean(watchingPlan?.unknown);
   btn.disabled = busy || (!run && !plan?.length);
-  btn.textContent = run?.status === 'done' ? tr('查看设计图', 'Review designs') : run?.status === 'failed' ? tr('重试未完成的图', 'Retry unfinished designs') : busy ? tr('正在生成', 'Generation in progress') : tr(`确认并生成 ${plan?.length || 0} 张图`, `Confirm and generate ${plan?.length || 0} designs`);
+  btn.textContent = run?.status === 'done' ? tr('查看设计图', 'Review designs') : run?.status === 'failed' ? tr('查看生成任务', 'View generation task') : busy ? tr('正在生成', 'Generation in progress') : tr(`确认并生成 ${plan?.length || 0} 张图`, `Confirm and generate ${plan?.length || 0} designs`);
   $('inventoryHandoffHelp').textContent = watchingPlan?.unknown ? tr('正在重新查询，请稍后修改。', 'Reconnecting. Wait before editing.') : busy ? tr('生成结束后可修改目标。', 'You can edit the goal after generation.') : '';
   $('adjustInventoryScope').disabled = !a?.scope || inventoryBusy() || busy;
 }
@@ -526,8 +526,8 @@ $('adjustInventoryScope').onclick = () => {
   $(currentAnalysisScope() === 'single' ? 'targetPage' : 'scopeFull').focus();
 };
 $('confirmInventoryScope').onclick = () => {
-  if (project?.plan_run?.status === 'done') {
-    location.hash = 'design';
+  if (project?.plan_run) {
+    location.hash = project.plan_run.status === 'failed' ? 'batchDesign' : 'design';
     return;
   }
   return runDesignBatch();
@@ -669,7 +669,7 @@ function updateBriefsNavigation() {
   const stage = ['#project', '#connectPanel', '#projectHistory'].includes(hash) || (!project && ['', '#workspace'].includes(hash)) ? 'setup'
     : ['#specHeading', '#briefsSharedPanel', '#briefsPagePanel'].includes(hash) ? 'spec'
       : ['#design-review', '#designPageReview', '#orphanDesignArchive'].includes(hash) ? 'design'
-        : ['#design', '#designPanel', '#canvasViewport'].includes(hash) ? 'design'
+        : ['#design', '#designPanel', '#canvasViewport', '#batchDesign'].includes(hash) ? 'design'
           : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
   document.body.dataset.workspaceStage = stage;
   document.body.dataset.projectConnected = String(Boolean(project));
@@ -714,6 +714,11 @@ function updateBriefsNavigation() {
 }
 window.addEventListener('hashchange', () => {
   updateBriefsNavigation();
+  if (project && location.hash === '#batchDesign') {
+    const retry = $('batchDesign');
+    retry.closest('details').open = true;
+    retry.focus();
+  }
   if (project) return;
   if (document.body.dataset.workspaceStage !== 'setup') $('disconnectedStageTitle').focus();
   else if (location.hash === '#project') $('projectTitle').focus();
