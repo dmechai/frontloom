@@ -1230,7 +1230,6 @@ async function loadProject(id) { openProject(await api(`/projects/${enc(id)}`));
 function openProject(data) {
   if (project?.id !== data.id) {
     panelGroupSelection.clear();
-    pendingScopeSelection.clear();
     updateBriefsDocumentView('shared', false);
     for (const id of ['specPageToolsToggle']) {
       const toggle = $(id);
