@@ -316,7 +316,7 @@ def gemini_url(base: str, model: str) -> str:
     return f"{versioned_base(base, 'v1beta')}/models/{model_id}:generateContent"
 
 
-async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, check_status: bool = True, **kwargs: Any) -> httpx.Response:
+async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, check_status: bool = True, raw_transport_errors: bool = False, **kwargs: Any) -> httpx.Response:
     if validate_destination or settings.isolate_browser_workspaces:
         addresses = relay_addresses(url)
         origin = httpx.URL(url)
@@ -328,8 +328,12 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.request(method, url, **kwargs)
     except httpx.TimeoutException as exc:
+        if raw_transport_errors:
+            raise
         raise HTTPException(504, "连接模型中继超时。") from exc
     except httpx.RequestError as exc:
+        if raw_transport_errors:
+            raise
         raise HTTPException(504, "模型中继连接失败，请检查网络和服务状态。") from exc
     if check_status:
         check_relay_response(response)
@@ -394,15 +398,29 @@ def needs_responses_endpoint(response: httpx.Response) -> bool:
     return "/responses" in message and any(term in message for term in ("use", "supported", "only", "require"))
 
 
+class RelayStreamInterrupted(HTTPException):
+    def __init__(self, detail: str):
+        super().__init__(502, f"上游中继中断了模型生成：{detail}")
+
+
 def streamed_text(response: httpx.Response, protocol: str) -> str:
     chunks = []
+    finished = False
     for line in response.iter_lines():
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
-        if not data or data == "[DONE]":
+        if data == "[DONE]":
+            finished = True
             continue
-        event = json.loads(data)
+        if not data:
+            continue
+        try:
+            event = json.loads(data)
+        except json.JSONDecodeError as exc:
+            if any(chunks):
+                raise RelayStreamInterrupted("收到部分内容后，事件数据不完整。") from exc
+            raise
         event_error = event.get("error")
         if event.get("type") in {"response.failed", "response.incomplete"}:
             event_error = event_error or event.get("response", {}).get("error") or event.get("response", {}).get("incomplete_details")
@@ -410,7 +428,9 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
             detail = event_error.get("message") if isinstance(event_error, dict) else str(event_error or event.get("message") or "unknown upstream error")
             code = event_error.get("code") if isinstance(event_error, dict) else None
             suffix = f" ({code})" if code else ""
-            raise HTTPException(502, f"上游中继中断了模型生成：{detail[:500]}{suffix}")
+            raise RelayStreamInterrupted(f"{(detail or 'unknown upstream error')[:500]}{suffix}")
+        if event.get("type") in {"response.completed", "message_stop"}:
+            finished = True
         if protocol == "responses" and event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
             response_event = event.get("response", {})
             implementation_end_reason.set(response_event.get("incomplete_details", {}).get("reason") or response_event.get("status") or event.get("type"))
@@ -433,8 +453,11 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
         elif protocol == "openai":
             for choice in event.get("choices", [])[:1]:
                 if choice.get("finish_reason"):
+                    finished = True
                     implementation_end_reason.set(choice["finish_reason"])
                 chunks.append(choice.get("delta", {}).get("content") or "")
+    if protocol != "gemini" and any(chunks) and not finished:
+        raise RelayStreamInterrupted("收到部分内容后，数据流提前结束。")
     return "".join(chunks)
 
 
@@ -449,7 +472,7 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
                     if progress.get("task_id") == task_id:
                         progress.update({"stage": "model_request", "updated_at": now})
                 implementation_log("model_request_started", retry_count=attempt)
-            response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False)
+            response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False, raw_transport_errors=True)
             if implementation_task_context.get():
                 implementation_log("model_http_response", http_status=response.status_code, retry_count=attempt)
             if response.status_code in {502, 503, 504, 524}:
@@ -457,7 +480,9 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
             if protocol != "openai":
                 check_relay_response(response)
             return response
-        except httpx.TimeoutException:
+        except (httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            raise RelayStreamInterrupted("读取上游数据流时连接中断。") from exc
+        except httpx.ReadTimeout:
             if implementation_task_context.get():
                 implementation_log("model_http_failure", retry_count=attempt, error_type="TimeoutException")
             last_error = HTTPException(504, "上游请求等待超时")
@@ -469,8 +494,11 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
             if exc.status_code not in {502, 503, 504}:
                 raise
             last_error = exc
-            if attempt < 2:
-                await asyncio.sleep(1.5 * (attempt + 1))
+        if attempt < 2:
+            delay = 1.5 * (attempt + 1)
+            if implementation_task_context.get():
+                implementation_log("model_request_retry", retry_count=attempt + 1, delay_seconds=delay)
+            await asyncio.sleep(delay)
     raise HTTPException(504, f"模型中继连续 3 次请求失败。最后错误：{last_error.detail if last_error else '上游超时'}。请检查 endpoint、网络和服务状态后重新生成。")
 
 
@@ -531,17 +559,19 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
                 {"type": "text", "text": messages[last_user]["content"]},
                 *[{"type": "image_url", "image_url": {"url": url}} for url in image_parts],
             ]
-    for stream_attempt in range(3):
+    response_protocol = protocol
+    # The upstream relay already retries; bound additional stream replays here.
+    max_stream_retries = 2
+    for stream_attempt in range(max_stream_retries + 1):
         implementation_end_reason.set(None)
-        response = await relay_chat_with_retries(url, headers, payload, protocol)
-        response_protocol = protocol
-        if protocol == "openai":
-            if needs_responses_endpoint(response):
-                response_protocol = "responses"
-                response = await relay_chat_with_retries(f"{base_v1}/responses", headers, {"model": model, "input": responses_input, "stream": True}, "responses")
-            else:
-                check_relay_response(response)
         try:
+            response = await relay_chat_with_retries(url, headers, payload, response_protocol)
+            if response_protocol == "openai" and needs_responses_endpoint(response):
+                response_protocol = "responses"
+                url = f"{base_v1}/responses"
+                payload = {"model": model, "input": responses_input, "stream": True}
+                response = await relay_chat_with_retries(url, headers, payload, response_protocol)
+            check_relay_response(response)
             if "text/event-stream" in response.headers.get("content-type", ""):
                 text = streamed_text(response, response_protocol)
                 if text.strip():
@@ -567,10 +597,15 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
                     implementation_log("model_response", elapsed_ms=round((time.monotonic() - started) * 1000), input_bytes=input_bytes, output_bytes=len(text.encode("utf-8")), http_status=response.status_code, end_reason=implementation_end_reason.get() or "not_exposed_by_provider_response", parse_result="text")
                 return text
             raise HTTPException(502, "Text relay returned no usable text.")
-        except HTTPException as exc:
-            if "上游中继中断了模型生成" not in str(exc.detail) or stream_attempt == 2:
-                raise
-            await asyncio.sleep(stream_attempt + 1)
+        except (RelayStreamInterrupted, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            if stream_attempt == max_stream_retries:
+                detail = exc.detail if isinstance(exc, RelayStreamInterrupted) else "读取上游数据流时连接中断。"
+                raise HTTPException(502, f"模型生成中断，已重试 {stream_attempt} 次。{detail}") from exc
+            delay = 2 ** stream_attempt
+            if implementation_task_context.get():
+                implementation_log("model_stream_retry", retry_count=stream_attempt + 1, delay_seconds=delay,
+                                   error_type=type(exc.__cause__ or exc).__name__)
+            await asyncio.sleep(delay)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise HTTPException(502, "Text relay returned no usable text.")
     raise HTTPException(502, "The upstream relay repeatedly interrupted model generation.")

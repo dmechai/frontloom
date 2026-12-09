@@ -200,6 +200,41 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(relay.await_count, 3)
         module.asyncio.run(exercise())
 
+    def test_writeback_restarts_interrupted_stream_without_exposing_partial_text(self):
+        partial = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        headers = {"content-type": "text/event-stream"}
+        responses = [
+            module.httpx.RemoteProtocolError("incomplete chunked read"),
+            module.httpx.Response(200, headers=headers, text=partial + 'data: {"error":{"message":"Upstream HTTP/2 stream failed"}}\n\n'),
+            module.httpx.Response(200, headers=headers, text=partial.replace("partial", "complete") + "data: [DONE]\n\n"),
+        ]
+        key = Path("retry-test")
+        progress = {"status": "running", "task_id": "retry-id"}
+
+        def check_progress(delay):
+            self.assertEqual(progress["status"], "running")
+            self.assertNotIn("error", progress)
+
+        with patch.dict(module.implementation_progress, {key: progress}), patch.object(module.httpx.AsyncClient, "request", new_callable=AsyncMock, side_effect=responses) as request, patch.object(module.asyncio, "sleep", new_callable=AsyncMock, side_effect=check_progress) as sleep, self.assertLogs(module.__name__, level="INFO") as logs:
+            token = module.implementation_task_context.set("retry-id")
+            try:
+                text = module.asyncio.run(module.chat_with_channel([], ("https://relay.test", "key", "model", "openai")))
+            finally:
+                module.implementation_task_context.reset(token)
+        self.assertEqual(text, "complete")
+        self.assertEqual(request.await_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.await_args_list], [1, 2])
+        retries = [json.loads(record.getMessage()) for record in logs.records if '"model_stream_retry"' in record.getMessage()]
+        self.assertEqual([(event["task_id"], event["retry_count"]) for event in retries], [("retry-id", n) for n in (1, 2)])
+
+    def test_writeback_retry_limits_by_transport_phase(self):
+        for failure, attempts in [(module.httpx.ReadError("reset"), 3), (module.httpx.ConnectError("DNS"), 1), (module.httpx.ConnectTimeout("timeout"), 1)]:
+            with self.subTest(error=type(failure).__name__), patch.object(module.httpx.AsyncClient, "request", new_callable=AsyncMock, side_effect=failure) as request, patch.object(module.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+                with self.assertRaises(module.HTTPException):
+                    module.asyncio.run(module.chat_with_channel([], ("https://relay.test", "key", "model", "openai")))
+                self.assertEqual(request.await_count, attempts)
+                self.assertEqual(sleep.await_count, attempts - 1)
+
     def test_analysis_surfaces_relay_failure_detail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
