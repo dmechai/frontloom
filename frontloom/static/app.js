@@ -489,11 +489,17 @@ function renderBriefsPreview(value, preview = $('briefsSharedPreview')) {
   preview.replaceChildren(grouped);
 }
 let editingPlan, submittingPlan, watchingPlan;
+const planActive = run => ['preparing', 'generating'].includes(run?.status);
 function planMessage(run) {
-  if (run?.status === 'failed') return Object.values(run.errors || {}).join('；');
-  if (run?.status === 'done') return tr('设计图已生成，可进入审阅。', 'Designs are ready for review.');
-  if (run?.status === 'generating') return tr(`正在生成第 ${run.current} 张，共 ${run.total} 张`, `Generating image ${run.current} of ${run.total}`);
-  return run ? tr('正在准备设计说明', 'Preparing design briefs') : '';
+  if (!run) return '';
+  if (run.status === 'done') return tr('设计图已生成，可进入审阅。', 'Designs are ready for review.');
+  const position = `${run.current}/${run.total}`;
+  const title = project?.pages.find(p => p.id === run.page_id)?.title || '';
+  const step = run.step === 'page_document' ? tr(`第 ${position} 张的页面文档：${title}`, `page brief for image ${position}: ${title}`)
+    : run.step === 'image' || run.status === 'generating' ? tr(`第 ${position} 张设计图`, `image ${position}`)
+    : tr('共享设计说明', 'shared design brief');
+  if (run.status === 'failed') return `${step} · ${run.failure_reason || Object.values(run.errors || {}).join('；') || tr('生成中断', 'Generation interrupted')}`;
+  return tr(`正在${run.step === 'image' ? '生成' : '准备'}${step}`, `Preparing ${step}`) + (run.part ? ` (${run.part}${run.parts ? '/' + run.parts : ''})` : '');
 }
 function renderInventoryNext() {
   const a = project?.analysis, plan = a?.image_plan, run = project?.plan_run;
@@ -507,10 +513,11 @@ function renderInventoryNext() {
   $('imagePlanRows').replaceChildren(...(plan || []).map(row => node('li', `${row.title}：${row.page_ids.map(id => titles.get(id)).join(tr('、', ', '))}`)));
   const btn = $('confirmInventoryScope');
   btn.hidden = !plan?.length;
-  btn.disabled = Boolean(submittingPlan || (run && !['failed','done'].includes(run.status)));
-  btn.textContent = run?.status === 'done' ? tr('查看设计图', 'Review designs') : run?.status === 'failed' ? tr('查看生成任务', 'View generation task') : tr(`确认并生成 ${plan?.length || 0} 张图`, `Confirm and generate ${plan?.length || 0} designs`);
-  $('inventoryHandoffHelp').textContent = planMessage(run);
-  $('adjustInventoryScope').disabled = btn.disabled;
+  const busy = Boolean(a?.plan_id && submittingPlan === a.plan_id) || planActive(run) || Boolean(watchingPlan?.unknown);
+  btn.disabled = busy || (!run && !plan?.length);
+  btn.textContent = run?.status === 'done' ? tr('查看设计图', 'Review designs') : run?.status === 'failed' ? tr('重试未完成的图', 'Retry unfinished designs') : busy ? tr('正在生成', 'Generation in progress') : tr(`确认并生成 ${plan?.length || 0} 张图`, `Confirm and generate ${plan?.length || 0} designs`);
+  $('inventoryHandoffHelp').textContent = watchingPlan?.unknown ? tr('正在重新查询，请稍后修改。', 'Reconnecting. Wait before editing.') : busy ? tr('生成结束后可修改目标。', 'You can edit the goal after generation.') : '';
+  $('adjustInventoryScope').disabled = !a?.scope || inventoryBusy() || busy;
 }
 $('adjustInventoryScope').onclick = () => {
   editingPlan = project?.analysis?.plan_id || 'legacy';
@@ -519,9 +526,8 @@ $('adjustInventoryScope').onclick = () => {
   $(currentAnalysisScope() === 'single' ? 'targetPage' : 'scopeFull').focus();
 };
 $('confirmInventoryScope').onclick = () => {
-  if (project?.plan_run) {
+  if (project?.plan_run?.status === 'done') {
     location.hash = 'design';
-    if (project.plan_run.status === 'failed') $('batchDesign').closest('details').open = true;
     return;
   }
   return runDesignBatch();
@@ -824,10 +830,10 @@ function renderAvailability() {
   $('regenerateCurrentDesign').classList.toggle('hidden', !selectedPage || !pageDesigns(selectedPage.id).length);
   $('regenerateCurrentDesign').disabled = generating || !canGenerate || !hasTarget;
   const remaining = (project?.analysis?.image_plan?.length || 0) - Object.keys(project?.plan_run?.completed || {}).length;
-  $('batchDesign').disabled = generating || submittingPlan || project?.plan_run?.status !== 'failed';
+  $('batchDesign').disabled = generating || Boolean(watchingPlan?.unknown) || Boolean(submittingPlan) || project?.plan_run?.status !== 'failed';
   $('designQueueCount').textContent = tr(`${remaining} 张图待生成`, `${remaining} designs remaining`);
   $('batchDesign').textContent = tr('重试未完成的图', 'Retry unfinished designs');
-  $('designBatchHelp').textContent = planMessage(project?.plan_run);
+  renderPlanProgress();
   $('designProviderNotice').textContent = designProviderNotice();
   const hasReference = Boolean(project?.artifacts.some(item => item.page_id === $('designTarget').value && project.pages.some(page => page.id === item.page_id && page.selected && page.document?.trim())));
   if (!hasReference && designMode === 'refine') {
@@ -1219,8 +1225,10 @@ function openProject(data) {
     $('designNotes').value = '';
     clearPrompt();
   }
+  if (watchingPlan && (watchingPlan.id !== data.id || watchingPlan.version !== data.analysis?.plan_id || watchingPlan.runId !== data.plan_run?.run_id || !planActive(data.plan_run))) stopPlanWatch();
+  if (project?.analysis?.plan_id !== data.analysis?.plan_id) $('generationProgress').classList.add('hidden');
   project = data;
-  if (['preparing', 'generating'].includes(data.plan_run?.status)) watchPlan(data.id, data.analysis.plan_id);
+  if (planActive(data.plan_run)) watchPlan(data.id, data.analysis.plan_id);
   renderWorkspace();
   if (!implementationBusy && !implementation) restoreImplementation(data.id);
 }
@@ -3422,7 +3430,7 @@ function renderDesignTask() {
       return item;
     }));
   }
-  const scope = job ? tr(`涉及内容单元：${job.pages.join('、')}`, `Task content units: ${job.pages.join(', ')}`) : tr('暂无生成任务。补稿与细修均需手动启动。', 'No generation task. Start batch fill or refinement manually.');
+  const scope = !job && project.plan_run ? '' : job ? tr(`涉及内容单元：${job.pages.join('、')}`, `Task content units: ${job.pages.join(', ')}`) : tr('暂无生成任务。补稿与细修均需手动启动。', 'No generation task. Start batch fill or refinement manually.');
   if ($('designTaskScope').textContent !== scope) $('designTaskScope').textContent = scope;
   const list = $('designFailureList');
   const focus = document.activeElement?.dataset.failureControl;
@@ -3583,54 +3591,104 @@ function addDesignVersion(payload, artifact) {
 $('batchDesign').onclick = () => runDesignBatch();
 async function runDesignBatch() {
   const owner = project, a = owner?.analysis;
-  if (!a?.image_plan?.length || submittingPlan) return;
+  if (!a?.image_plan?.length || submittingPlan || watchingPlan?.unknown) return;
   if (owner.plan_run && !['done','failed'].includes(owner.plan_run.status)) return;
   if (owner.plan_run?.status === 'done') { location.hash = 'design'; return; }
   const needsText = !a.design_brief?.trim() || a.image_plan.some(row => row.page_ids.some(id => !owner.pages.find(p => p.id === id)?.document?.trim()));
   const feedback = document.body.dataset.workspaceStage === 'inventory' ? $('inventoryHandoffHelp') : $('designBatchHelp');
   if (!(config?.ai_configured || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
   if (needsText && !(config?.ai_configured || relayReady('text'))) { feedback.textContent = tr('准备设计说明需要文本模型，出图建议已保留。', 'Preparing briefs requires a text model. Your plan is saved.'); return; }
-  submittingPlan = true;
-  renderInventoryNext();
+  stopPlanWatch();
+  submittingPlan = a.plan_id;
+  let submissionError;
+  renderAvailability();
   try {
     const options = json('POST', {plan_id: a.plan_id, language, retry: owner.plan_run?.status === 'failed'});
     if (relayReady('text')) Object.assign(options.headers, relayHeaders('text'));
-    await api(`/projects/${enc(owner.id)}/image-plan/run`, options, 'image');
-    if (project?.id !== owner.id) return;
+    const state = await api(`/projects/${enc(owner.id)}/image-plan/run`, options, 'image');
+    if (project?.id !== owner.id || project.analysis?.plan_id !== a.plan_id) return;
+    project.plan_run = state;
+    designJob = undefined;
     location.hash = 'design';
-    await loadProject(owner.id);
+    watchPlan(owner.id, a.plan_id);
   } catch (e) {
-    submittingPlan = false;
-    renderInventoryNext();
-    if (project === owner) feedback.textContent = e.message;
-    return;
+    if (project?.id !== owner.id || project.analysis?.plan_id !== a.plan_id) return;
+    if (!e.status || e.status >= 500) watchPlan(owner.id, a.plan_id, true);
+    else submissionError = e.message;
+  } finally {
+    submittingPlan = undefined;
+    renderAvailability();
+    if (submissionError) feedback.textContent = submissionError;
   }
-  finally { submittingPlan = false; }
-  renderInventoryNext();
 }
-async function watchPlan(id, version) {
-  if (watchingPlan === version) return;
-  watchingPlan = version;
-  try {
-    while (project?.id === id && project.analysis?.plan_id === version) {
-      const state = await api(`/projects/${enc(id)}/image-plan/status`);
-      if (project?.id !== id || project.analysis?.plan_id !== version) return;
-      project.plan_run = state;
-      $('generationProgress').classList.remove('hidden');
-      $('generationProgressText').textContent = planMessage(state);
-      const meter = $('generationProgress').querySelector('progress');
-      meter.max = state.total || 1; meter.value = Object.keys(state.completed || {}).length;
-      renderInventoryNext();
-      if (['failed','done'].includes(state.status)) {
+function renderPlanProgress() {
+  const run = project?.plan_run, unknown = watchingPlan?.unknown;
+  $('planQueryNow').hidden = !unknown;
+  if (!run && !unknown && !designJob) $('generationProgress').classList.add('hidden');
+  if ((!run && !unknown) || (designJob && !planActive(run) && !unknown)) return;
+  const area = $('generationProgress');
+  area.classList.remove('hidden');
+  area.classList.toggle('complete', !unknown && !planActive(run));
+  implementationText('generationProgressText', [planMessage(run), unknown && tr('连接中断，正在重新查询。', 'Connection interrupted. Reconnecting.')].filter(Boolean).join(' · '));
+  implementationText('generationElapsed', '');
+  const meter = area.querySelector('progress');
+  meter.max = run?.total || 1;
+  meter.value = Object.keys(run?.completed || {}).length;
+}
+function stopPlanWatch() {
+  clearTimeout(watchingPlan?.timer);
+  watchingPlan = undefined;
+}
+function watchPlan(id, version, unknown = false) {
+  const runId = project.plan_run?.run_id;
+  if (watchingPlan?.id === id && watchingPlan.version === version && watchingPlan.runId === runId) return;
+  stopPlanWatch();
+  const watch = watchingPlan = {id, version, runId, unknown};
+  const current = () => watchingPlan === watch && project?.id === id && project.analysis?.plan_id === version && project.plan_run?.run_id === watch.runId;
+  let delay = 1000, querying = false;
+  watch.query = async () => {
+    if (!current() || querying) return;
+    clearTimeout(watch.timer);
+    querying = true;
+    let next = 1200;
+    try {
+      const state = await api(`/projects/${enc(id)}/image-plan/status`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+      if (!current()) return;
+      if (state.plan_id && state.plan_id !== version) {
         const latest = await api(`/projects/${enc(id)}`);
-        if (project?.id === id && latest.analysis?.plan_id === version) openProject({...latest, plan_run: state});
-        break;
+        if (current()) openProject(latest);
+        return;
       }
-      await new Promise(resolve => setTimeout(resolve, 1200));
+      watch.unknown = false;
+      delay = 1000;
+      watch.runId = state.run_id;
+      project.plan_run = state.status ? state : null;
+      renderAvailability();
+      if (!planActive(state)) {
+        try {
+          const latest = await api(`/projects/${enc(id)}`);
+          if (current() && latest.analysis?.plan_id === version && latest.plan_run?.run_id === state.run_id) openProject({...latest, plan_run: state.status ? state : null});
+          else if (current()) openProject(latest);
+        } catch { /* 已确认终态，详情刷新失败仍允许修改和重试。 */ }
+        if (current()) stopPlanWatch();
+        return;
+      }
+    } catch {
+      if (!current()) return;
+      watch.unknown = true;
+      renderAvailability();
+      next = delay;
+      delay = Math.min(delay * 2, 8000);
+    } finally {
+      querying = false;
+      if (current()) watch.timer = setTimeout(watch.query, next);
     }
-  } catch (e) { $('generationProgressText').textContent = e.message; }
-  finally { if (watchingPlan === version) watchingPlan = undefined; }
+  };
+  watch.query();
 }
+$('planQueryNow').onclick = () => watchingPlan?.query();
+window.addEventListener('online', () => watchingPlan?.query());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) watchingPlan?.query(); });
 async function withImplementationProgress(message, action, operation = 'generate') {
   const progress = $('implementationProgress');
   const meter = progress.querySelector('progress');

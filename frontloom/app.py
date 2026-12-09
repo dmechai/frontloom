@@ -1063,6 +1063,87 @@ class PlanRunInput(BriefInput):
     retry: bool = False
 
 
+PLAN_TEXT_SECONDS = 180
+PLAN_IMAGE_SECONDS = 900
+PLAN_ACTIVE = {'preparing', 'generating'}
+plan_step_context = ContextVar('plan_step', default=None)
+
+
+def check_plan_write(project_id):
+    context = plan_step_context.get()
+    if context is None:
+        return
+    owner, run, _ = context
+    project = project_record(project_id)
+    saved = project.get('plan_run') or {}
+    if (owner != project_id or project['analysis'].get('plan_id') != run['plan_id']
+            or saved.get('run_id') != run['run_id'] or saved.get('status') not in PLAN_ACTIVE):
+        raise asyncio.CancelledError
+    if time.time() >= run['deadline']:
+        raise TimeoutError
+
+
+def begin_plan_text_part(part, total=None):
+    context = plan_step_context.get()
+    if context is None:
+        return
+    project_id, run, timer = context
+    check_plan_write(project_id)
+    now = time.time()
+    run.update(part=part, parts=total, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS)
+    timer.reschedule(asyncio.get_running_loop().time() + PLAN_TEXT_SECONDS)
+    store(project_id, {'plan_run': run})
+
+
+def fail_plan(project_id, run, reason):
+    errors = run.setdefault('errors', {})
+    key = str(run['current'] - 1) if run.get('current') else 'prepare'
+    errors.setdefault(key, reason)
+    run.update(status='failed', failure_reason=reason)
+    store(project_id, {'plan_run': run})
+
+
+def reconcile_plan(project_id, run):
+    if run.get('status') not in PLAN_ACTIVE:
+        return run
+    task = plan_jobs.get(project_id)
+    if not task or task.done():
+        reason = '生成中断，请重试剩余设计图。'
+    elif run.get('deadline') and time.time() >= run['deadline']:
+        reason = '当前生成步骤已超时，请重试剩余设计图。'
+    else:
+        return run
+    fail_plan(project_id, run, run.get('failure_reason') or next(iter((run.get('errors') or {}).values()), reason))
+    if task:
+        plan_jobs.pop(project_id)
+        task.cancel()
+    return run
+
+
+def plan_page_version(page):
+    fields = [page.get(key) for key in ('title', 'path', 'document', 'design_notes', 'source_fingerprint')]
+    return sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+
+def plan_completed(project_id, project, plan, previous):
+    completed = {}
+    shared = project['analysis'].get('design_brief', '')
+    pages = {p['id']: p for p in project['pages']}
+    for i, row in enumerate(plan):
+        key = str(i)
+        aid = previous.get('completed', {}).get(key)
+        if not aid:
+            continue
+        records = [a for a in project['artifacts'] if a['id'] == aid]
+        if not records or not (workspace_data() / 'projects' / project_id / records[0]['filename']).is_file():
+            continue
+        if ({r['page_id'] for r in records} != set(row['page_ids']) or any(
+                r.get('brief_revision') != brief_revision(pages[r['page_id']], shared) for r in records)):
+            raise HTTPException(409, f'第 {i + 1} 张的范围或说明已变化，请返回修改目标并重新确认。')
+        completed[key] = aid
+    return completed
+
+
 @app.post('/api/projects/{project_id}/image-plan/run', status_code=202)
 async def start_plan_run(project_id: str, payload: PlanRunInput, request: Request):
     project = project_record(project_id)
@@ -1070,8 +1151,8 @@ async def start_plan_run(project_id: str, payload: PlanRunInput, request: Reques
     plan = analysis.get('image_plan')
     if not plan or payload.plan_id != analysis.get('plan_id'):
         raise HTTPException(409, '出图建议已变化，请重新查看摘要。')
-    run = project.get('plan_run') or {}
-    if project_id in plan_jobs or (run and not payload.retry) or run.get('status') == 'done':
+    run = reconcile_plan(project_id, project.get('plan_run') or {})
+    if run.get('status') in PLAN_ACTIVE or (run and not payload.retry) or run.get('status') == 'done':
         return run
     ids = [pid for row in plan for pid in row['page_ids']]
     pages = project['pages']
@@ -1079,60 +1160,93 @@ async def start_plan_run(project_id: str, payload: PlanRunInput, request: Reques
         raise HTTPException(409, '内容模块已变化，请重新分析。')
     for p in pages:
         p['selected'] = p['id'] in ids
+    fingerprint = source_tree_fingerprint(permitted_path(project['path']))
+    if run and (run.get('source_version', fingerprint) != fingerprint or analysis.get('inventory_confirmed') is False):
+        raise HTTPException(409, '源码或选定范围已变化，请返回修改目标并重新分析。')
+    shared = analysis.get('design_brief', '')
+    shared_version = sha256(shared.encode()).hexdigest()
+    versions = {p['id']: plan_page_version(p) for p in pages if p['id'] in ids}
+    if run.get('shared_version', shared_version) != shared_version:
+        raise HTTPException(409, '共享设计说明已修改，请返回修改目标并重新确认设计图清单。')
+    for p in pages:
+        if p['id'] in versions and run.get('page_versions', versions).get(p['id']) != versions[p['id']]:
+            raise HTTPException(409, f'「{p["title"]}」的设计输入已修改，请返回修改目标并重新确认。')
+    now = time.time()
+    run = dict(plan_id=payload.plan_id, run_id=uuid4().hex, source_version=fingerprint,
+               shared_version=shared_version, page_versions=versions,
+               status='preparing', step='start', page_id=None, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS,
+               failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run))
     analysis.update(inventory_confirmed=True, confirmed_page_ids=ids)
-    run.update(status='preparing', errors={}, total=len(plan), current=0)
-    run.setdefault('completed', {})
     store(project_id, {'analysis': analysis, 'pages': pages, 'plan_run': run})
     plan_jobs[project_id] = asyncio.create_task(execute_image_plan(project_id, plan, run, request, payload))
     return run
 
 
 async def execute_image_plan(project_id, plan, run, request, payload):
-    def progress(status, **fields):
-        run.update(status=status, **fields)
+    def checkpoint(step, current, page_id, seconds):
+        now = time.time()
+        run.update(status='generating' if step == 'image' else 'preparing', step=step, current=current,
+                   page_id=page_id, part=None, parts=None, step_started_at=now, deadline=now + seconds)
         store(project_id, {'plan_run': run})
+
+    async def perform(call, *args):
+        async with asyncio.timeout(max(0, run['deadline'] - time.time())) as timer:
+            token = plan_step_context.set((project_id, run, timer))
+            try:
+                child = asyncio.create_task(call(*args))
+                try:
+                    result = await asyncio.shield(child)
+                finally:
+                    if not child.done():
+                        child.cancel()
+                        child.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+                check_plan_write(project_id)
+                return result
+            finally:
+                plan_step_context.reset(token)
 
     try:
         project = project_record(project_id)
         if not project['analysis'].get('design_brief', '').strip():
-            await draft_design_brief(project_id, request, payload)
-        reference = next(reversed(run['completed'].values()), None)
+            checkpoint('shared_brief', 0, None, PLAN_TEXT_SECONDS)
+            await perform(draft_design_brief, project_id, request, payload)
+        reference = None
         for index, row in enumerate(plan):
             key = str(index)
             if key in run['completed']:
+                reference = run['completed'][key]
                 continue
-            try:
-                progress('preparing', current=index + 1)
-                pages = {p['id']: p for p in project_record(project_id)['pages']}
-                parts = [f"Draw one real page: {row['title']}. Integrate these modules in one coherent layout."]
-                for pid in row['page_ids']:
-                    p = pages[pid]
-                    if not p.get('document', '').strip():
-                        p.update(await make_document(project_id, pid, request, payload))
-                    parts.append(f"{p['title']}\n{p['document']}\n{p.get('design_notes', '')}")
-                prompt = '\n\n'.join(parts)
-                if len(prompt) > 32000:
-                    raise HTTPException(422, '设计说明过长，请缩短文档后重试。')
-                progress('generating')
-                artifact = await generate_design(GenerateInput(project_id=project_id, page_id=row['page_ids'][0], page_ids=row['page_ids'], prompt=prompt, reference_artifact_id=reference), request)
-                reference = run['completed'][key] = artifact['id']
-            except HTTPException as exc:
-                run['errors'][key] = str(exc.detail)
-            progress('preparing')
-        progress('failed' if run['errors'] else 'done')
-    except Exception as exc:
-        run['errors']['prepare'] = str(exc.detail) if isinstance(exc, HTTPException) else '生成中断，请重试。'
-        progress('failed')
+            pages = {p['id']: p for p in project_record(project_id)['pages']}
+            parts = [f"Draw one real page: {row['title']}. Integrate these modules in one coherent layout."]
+            for pid in row['page_ids']:
+                p = pages[pid]
+                if not p.get('document', '').strip() or p.get('document_stale'):
+                    checkpoint('page_document', index + 1, pid, PLAN_TEXT_SECONDS)
+                    p.update(await perform(make_document, project_id, pid, request, payload))
+                parts.append(f"{p['title']}\n{p['document']}\n{p.get('design_notes', '')}")
+            checkpoint('image', index + 1, row['page_ids'][0], PLAN_IMAGE_SECONDS)
+            prompt = '\n\n'.join(parts)
+            if len(prompt) > 32000:
+                raise HTTPException(422, '设计说明过长，请缩短文档后重试。')
+            artifact = await perform(generate_design, GenerateInput(project_id=project_id, page_id=row['page_ids'][0],
+                                     page_ids=row['page_ids'], prompt=prompt, reference_artifact_id=reference), request)
+            reference = run['completed'][key] = artifact['id']
+        run.update(status='done', deadline=None)
+        store(project_id, {'plan_run': run})
+    except (Exception, asyncio.CancelledError) as exc:
+        if plan_jobs.get(project_id) is asyncio.current_task():
+            reason = str(exc.detail) if isinstance(exc, HTTPException) else (
+                '当前生成步骤已超时，请重试剩余设计图。' if isinstance(exc, TimeoutError) else '生成中断，请重试剩余设计图。')
+            fail_plan(project_id, run, reason)
     finally:
-        plan_jobs.pop(project_id, None)
+        if plan_jobs.get(project_id) is asyncio.current_task():
+            plan_jobs.pop(project_id)
 
 
 @app.get('/api/projects/{project_id}/image-plan/status')
 async def plan_run_status(project_id: str):
     run = project_record(project_id).get('plan_run') or {}
-    if run.get('status') in ('generating', 'preparing') and project_id not in plan_jobs:
-        return run | {'status': 'failed', 'errors': {'prepare': '生成中断，请重试剩余设计图。'}}
-    return run
+    return reconcile_plan(project_id, run)
 
 
 @app.post("/api/projects/{project_id}/inventory-scope")
@@ -1221,7 +1335,13 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
         raise HTTPException(409, "The inventory or page briefs changed while the shared design brief was being drafted. Retry using the latest project context.")
     analysis["design_brief"] = content
     analysis["design_brief_fingerprint"] = source_tree_fingerprint(root)
-    store(project_id, {"analysis": analysis})
+    check_plan_write(project_id)
+    updates = {'analysis': analysis}
+    if context := plan_step_context.get():
+        _, run, _ = context
+        run['shared_version'] = sha256(content.encode()).hexdigest()
+        updates['plan_run'] = run
+    store(project_id, updates)
     return {"design_brief": content}
 
 
@@ -1269,8 +1389,14 @@ async def make_document(project_id: str, page_id: str, request: Request, payload
     current_analysis = project_record(project_id).get("analysis", {})
     if current_analysis.get("design_brief", "") != project.get("analysis", {}).get("design_brief", ""):
         raise HTTPException(409, "The shared design brief changed while the model was working. Retry with the latest version.")
-    current["document"] = content
-    store(project_id, {"pages": pages})
+    check_plan_write(project_id)
+    current.update(document=content, document_stale=False)
+    updates = {'pages': pages}
+    if context := plan_step_context.get():
+        _, run, _ = context
+        run['page_versions'][page_id] = plan_page_version(current)
+        updates['plan_run'] = run
+    store(project_id, updates)
     return {"document": content, "brief_revision": brief_revision(current, project_record(project_id).get("analysis", {}).get("design_brief", ""))}
 
 
@@ -1439,6 +1565,7 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
             pixels.save(normalized, format="PNG")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise HTTPException(422 if source == "import" else 502, "Expected a valid PNG, JPEG or WebP image.") from exc
+    check_plan_write(project_id)
     project_dir = workspace_data() / "projects" / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
     artifact_id = uuid4().hex[:10]
@@ -1451,7 +1578,13 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     shared = (project.get('analysis') or {}).get('design_brief', '')
     artifact_records = [{**artifact, 'page_id': pid, 'brief_revision': brief_revision(members[pid], shared)} for pid in linked_page_ids]
     project.setdefault("artifacts", []).extend(artifact_records)
-    store(project_id, {"artifacts": project["artifacts"]})
+    updates = {"artifacts": project['artifacts']}
+    if context := plan_step_context.get():
+        check_plan_write(project_id)
+        _, run, _ = context
+        run['completed'][str(run['current'] - 1)] = artifact_id
+        updates['plan_run'] = run
+    store(project_id, updates)
     return artifact | {"url": f"/api/artifacts/{project_id}/{filename}"}
 
 

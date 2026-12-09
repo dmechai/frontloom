@@ -9,6 +9,14 @@ from fastapi.testclient import TestClient
 from frontloom import app as module
 
 
+def pixel():
+    from io import BytesIO
+    from PIL import Image
+    out = BytesIO()
+    Image.new('RGB', (1, 1)).save(out, 'PNG')
+    return out.getvalue()
+
+
 def test_plan_exact_cover_and_retry():
     names = ['商品列表', '筛选栏', '排序栏', '商品信息', '规格选择', '购物车明细']
     pages = [dict(title=name, path=f'/{i}') for i, name in enumerate(names)]
@@ -21,11 +29,13 @@ def test_plan_exact_cover_and_retry():
         await asyncio.sleep(.01)
         if len(calls) == 2:
             raise module.HTTPException(502, '模拟失败')
-        return {'id': f'image-{len(calls)}'}
+        return module.save_artifact(payload.project_id, payload.page_id, pixel(), '', 'model', {'page_ids': payload.page_ids})
 
     with tempfile.TemporaryDirectory() as tmp, patch.object(module.settings, 'allowed_project_roots', tmp), patch.object(module.settings, 'data_dir', Path(tmp) / 'data'), patch.object(module, 'generate_design', image), patch.object(module, 'chat', AsyncMock(side_effect=[json.dumps({'pages': pages, 'image_plan': [rows[0]]}), json.dumps(rows)] + ['设计说明'] * 7)), TestClient(module.app) as client:
-        (Path(tmp) / 'index.html').write_text('<main>商品</main>')
-        pid = client.post('/api/projects', json={'path': tmp}).json()['id']
+        source = Path(tmp) / 'source'
+        source.mkdir()
+        (source / 'index.html').write_text('<main>商品</main>')
+        pid = client.post('/api/projects', json={'path': str(source)}).json()['id']
         a = client.post('/api/analyze', json={'project_id': pid}).json()
         assert a['module_count'] == 6 and len(a['image_plan']) == 3
         assert not calls
@@ -45,10 +55,12 @@ def test_plan_exact_cover_and_retry():
         assert client.post(url + '/run', json=body).status_code == 202
         assert client.post(url + '/run', json=body).status_code == 202
         first = wait()
-        assert first['status'] == 'failed' and set(first['completed']) == {'0', '2'}
-        assert calls == groups
-        assert client.post(url + '/run', json=body | {'retry': True}).status_code == 202
-        assert wait()['status'] == 'done' and calls == groups + [groups[1]]
+        assert first['status'] == 'failed' and set(first['completed']) == {'0'}
+        assert calls == groups[:2]
+        restarted = client.post(url + '/run', json=body | {'retry': True}).json()
+        assert restarted['run_id'] != first['run_id']
+        assert restarted['completed'] == first['completed']
+        assert wait()['status'] == 'done' and calls == groups[:2] + groups[1:]
 
 
 def test_reject_unknown_missing_duplicate_and_empty_groups():
