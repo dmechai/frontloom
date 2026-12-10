@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from . import run_logs
+
 STRUCTURE_LIMIT = 16 * 1024
 SOURCE_LIMIT = 32 * 1024
 BODY_LIMIT = 8 * 1024
@@ -41,11 +43,12 @@ def parse_json(text):
 
 
 class ModelRun:
-    def __init__(self, project_id, operation, send, before_part=None):
+    def __init__(self, project_id, operation, send, before_part=None, log_directory=None):
         self.project_id = project_id
         self.operation = operation
         self.send = send
         self.before_part = before_part
+        self.log_directory = log_directory
         self.id = uuid4().hex
         self.started = time.monotonic()
         self.count = 0
@@ -56,6 +59,13 @@ class ModelRun:
                       operation=self.operation, batch=self.count)
         record.update(fields)
         logging.getLogger(__name__).info(dump(record))
+        if self.log_directory and (parent := run_logs.active.get()):
+            run_logs.append(self.log_directory, {
+                "run_id": parent["run_id"], "span_id": uuid4().hex,
+                "task_type": parent["task_type"], "project_id": self.project_id,
+                "workspace_id": parent["workspace_id"], "stage": fields.get("stage", self.operation),
+                **record,
+            })
 
     async def call(self, stage, limit, msg, page=""):
         n = size(msg)

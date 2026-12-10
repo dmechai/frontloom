@@ -4,7 +4,7 @@ import json
 import pytest
 from fastapi import HTTPException
 
-from frontloom import page_analysis as analysis
+from frontloom import page_analysis as analysis, run_logs
 from frontloom.source_index import Index
 from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
 
@@ -297,19 +297,25 @@ def test_analyze_page_reads_independent_chunks_concurrently(tmp_path, caplog):
         return json.dumps({'observations': [dict(ref=chunk['ref'], purpose='verified') for chunk in body['chunks']]})
 
     async def exercise():
-        run = ModelRun('p', 'test', send)
+        run = ModelRun('p', 'test', send, log_directory=tmp_path / 'logs')
         attempt = analysis.Attempt(tmp_path / 'cache', 'task')
         await analysis.analyze_page(run, index, root, page, [page], {'language': '中文'}, attempt,
                                     analysis.SourceCache(tmp_path / 'cache'), asyncio.Semaphore(8))
 
-    with caplog.at_level('INFO'):
-        asyncio.run(exercise())
+    with run_logs.span(tmp_path / 'logs', '盘点', 'p', 'workspace', 'inventory') as parent:
+        with caplog.at_level('INFO'):
+            asyncio.run(exercise())
     assert peak > 1
     events = [json.loads(record.getMessage()) for record in caplog.records if 'candidate_' in record.getMessage()]
     assert [event['event'] for event in events] == ['candidate_started', 'candidate_completed']
     assert events[0]['candidate_id'] == events[1]['candidate_id']
     assert events[0]['chunk_ids'] == events[1]['chunk_ids']
     assert events[1]['completed_at'] and events[1]['elapsed_ms'] >= 0
+    saved = [json.loads(line) for path in (tmp_path / 'logs').glob('run-*.jsonl') for line in path.read_text().splitlines()]
+    persisted = [event for event in saved if event.get('event') in {'candidate_started', 'candidate_completed'}]
+    assert [event['event'] for event in persisted] == ['candidate_started', 'candidate_completed']
+    assert all(event['run_id'] == parent['run_id'] for event in persisted)
+    assert persisted[0]['chunk_ids'] == persisted[1]['chunk_ids']
 
 
 def test_read_source_batch_retries_a_timeout_once(monkeypatch):

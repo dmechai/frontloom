@@ -1074,7 +1074,8 @@ async def logged_inventory(payload, request, row):
         raise HTTPException(422, "请描述要分析的页面或面板。")
     active_source_reads.add(owner)
     analysis_progress[owner] = {"status": "running", "stage": "structure", "completed": 0, "total": 0, "active": 0, "failed": 0, "started_at": time.time(), "eta_seconds": None}
-    run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request))
+    run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request),
+                   log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
     try:
         store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
         index = await scan_structure(pid, root)
