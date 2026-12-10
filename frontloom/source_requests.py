@@ -52,8 +52,10 @@ class ModelRun:
         self.first_upper = None
 
     def log(self, **fields):
-        logging.getLogger(__name__).info(dump(dict(event="source_read", project=self.project_id, run=self.id,
-                                                  operation=self.operation, batch=self.count, **fields)))
+        record = dict(event="source_read", project=self.project_id, run=self.id,
+                      operation=self.operation, batch=self.count)
+        record.update(fields)
+        logging.getLogger(__name__).info(dump(record))
 
     async def call(self, stage, limit, msg, page=""):
         n = size(msg)

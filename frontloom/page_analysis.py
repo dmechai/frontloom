@@ -1,8 +1,11 @@
 """结构提名、按页取材、覆盖核账与跨页汇总；不从模型输出打开文件。"""
 from __future__ import annotations
 
+import asyncio
 import bisect
 import re
+import time
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from uuid import uuid4
 
@@ -372,15 +375,30 @@ class SourceCache:
                 lock.release()
 
 
+SOURCE_REQUEST_TIMEOUT_SECONDS = 60
+
+
 async def read_source_batch(run, msg, page, chunks):
-    for attempt in range(3):
-        text = await run.call("page_source", SOURCE_LIMIT, msg, page)
+    timeout_retries = 0
+    json_retries = 0
+    while True:
+        try:
+            async with asyncio.timeout(SOURCE_REQUEST_TIMEOUT_SECONDS):
+                text = await run.call("page_source", SOURCE_LIMIT, msg, page)
+        except TimeoutError as exc:
+            run.log(stage="page_source", page=page, timeout_seconds=SOURCE_REQUEST_TIMEOUT_SECONDS,
+                    timeout_retry=timeout_retries + 1)
+            if timeout_retries >= 1:
+                raise HTTPException(504, f"源码片请求超过 {SOURCE_REQUEST_TIMEOUT_SECONDS} 秒，按中继中断处理。") from exc
+            timeout_retries += 1
+            continue
         try:
             answer = parse_json(text)
         except HTTPException:
-            if attempt == 2:
+            if json_retries >= 2:
                 raise
-            run.log(stage="page_source", page=page, json_retry=attempt + 1)
+            json_retries += 1
+            run.log(stage="page_source", page=page, json_retry=json_retries)
             continue
         return check_observations(answer, chunks)
 
@@ -457,23 +475,38 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
     reasons, gaps = index.selection(page, pages)
     coverage = coverage_for(index, reasons, gaps)
     version = digest([page, coverage, task])
-    if not gaps and (cached := attempt.get(page, version)):
-        return cached
     reports = []
+    started = time.monotonic()
+    candidate = page.get("stable_key", page.get("path", ""))
+    chunk_ids = []
     try:
         if gaps:
+            run.log(event="candidate_started", stage="page_analysis", candidate_id=candidate,
+                    candidate_path=page.get("path", ""), source_files=sorted(reasons), chunk_ids=[],
+                    started_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
             raise HTTPException(422, "必需源码有缺口：" + gap_detail(gaps))
         cache = source_cache or SourceCache(attempt.directory)
-        import asyncio
         limiter = request_limiter or asyncio.Semaphore(1)
         render = lambda chunks: messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
         fits = lambda chunks: size(messages("", chunks)) <= BODY_LIMIT and size(render(chunks)) <= SOURCE_LIMIT
+        chunks = list(chunks_for(index, root, reasons, fits))
+        chunk_ids = [f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}" for chunk in chunks]
+        run.log(event="candidate_started", stage="page_analysis", candidate_id=candidate,
+                candidate_path=page.get("path", ""), source_files=sorted(reasons), chunk_ids=chunk_ids,
+                started_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+        if cached := attempt.get(page, version):
+            run.log(event="candidate_completed", stage="page_analysis", candidate_id=candidate,
+                    candidate_path=page.get("path", ""), chunk_ids=chunk_ids, cached=True,
+                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                    completed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+            return cached
+
         async def analyze_chunks(batch):
             return await asyncio.gather(*(
                 cache.analyze(run, [chunk], task, limiter) for chunk in batch
             ), return_exceptions=True)
 
-        for batch in batches(chunks_for(index, root, reasons, fits), lambda rows: len(rows) <= 8):
+        for batch in batches(chunks, lambda rows: len(rows) <= 8):
             outcomes = await analyze_chunks(batch)
             for chunk, outcome in zip(batch, outcomes):
                 if isinstance(outcome, BaseException):
@@ -499,8 +532,17 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                 "confidence": "source-verified", "priority": "normal"}
         # 完整事实按文件/区间存本地，公共接口保留既有字符串列表与可回查的细粒度引用。
         attempt.save(page, version, coverage | {"observations": reports}, item)
+        run.log(event="candidate_completed", stage="page_analysis", candidate_id=candidate,
+                candidate_path=page.get("path", ""), chunk_ids=chunk_ids, cached=False,
+                elapsed_ms=round((time.monotonic() - started) * 1000),
+                completed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
         return item
-    except BaseException:
+    except BaseException as exc:
+        if candidate:
+            run.log(event="candidate_failed", stage="page_analysis", candidate_id=candidate,
+                    candidate_path=page.get("path", ""), source_files=sorted(reasons), chunk_ids=chunk_ids,
+                    error_type=type(exc).__name__, elapsed_ms=round((time.monotonic() - started) * 1000),
+                    failed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
         for n, rec in coverage["files"].items():
             rec["missing"] = subtract(rec["required"], rec["read"])
         attempt.save(page, version, coverage)
