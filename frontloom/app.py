@@ -1081,6 +1081,7 @@ async def logged_inventory(payload, request, row):
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
+        analysis_progress[(workspace_data(), pid)]["stage"] = "page_discovery"
         pages, repaired_titles = await page_analysis.discover(run, index, task)
         directory = source_directory(pid)
         with run_logs.measure('write_ms'):
@@ -1108,7 +1109,7 @@ async def logged_inventory(payload, request, row):
         progress = analysis_progress[(workspace_data(), pid)]
         source_cache = page_analysis.SourceCache(directory)
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None,
-                        started=0, batches_completed=0, batches_total=None,
+                        started=0,
                         candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
         for page in chosen:
             page["focus"] = bool(target)
@@ -1119,8 +1120,14 @@ async def logged_inventory(payload, request, row):
                 raise asyncio.CancelledError
             started = time.monotonic()
             async with semaphore:
-                result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
-                                                           source_cache, INVENTORY_REQUEST_LIMIT)
+                progress["started"] += 1
+                progress["active"] += 1
+                progress["candidate_status"][page.get("stable_key", str(position))] = "running"
+                try:
+                    result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
+                                                               source_cache, INVENTORY_REQUEST_LIMIT)
+                finally:
+                    progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started
             progress["completed"] += 1
             progress["active"] = max(0, progress["active"] - 1)
@@ -1131,19 +1138,14 @@ async def logged_inventory(payload, request, row):
             progress["recent_durations_seconds"] = samples
             return position, result
         async def tracked(position, page):
-            progress["started"] += 1
-            progress["active"] += 1
-            progress["candidate_status"][page.get("stable_key", str(position))] = "running"
             try:
                 return await analyze_one(position, page)
             except asyncio.CancelledError:
                 progress["candidate_status"][page.get("stable_key", str(position))] = "cancelled"
-                progress["active"] = max(0, progress["active"] - 1)
                 raise
             except Exception:
                 progress["failed"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "failed"
-                progress["active"] = max(0, progress["active"] - 1)
                 raise
         tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
         try:

@@ -1595,7 +1595,14 @@ function renderInventoryStatus() {
   $('briefsAnalysisMeter').removeAttribute('value');
   $('briefsAnalysisMeter').setAttribute('aria-label', tr('源码盘点进度', 'Source inventory progress'));
   const scope = task?.scope === 'single' ? tr(`单页：${task.target}`, `Single page: ${task.target}`) : tr('全站分析', 'Whole site');
-  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}${task?.progress ? ` · 已完成 ${task.progress.completed || 0}/${task.progress.total || 0} 个候选${task.progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(task.progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}` : ''}`, `Analyzing source · ${scope}${task?.progress ? ` · ${task.progress.completed || 0}/${task.progress.total || 0} candidates complete${task.progress.eta_seconds != null ? ` · about ${Math.ceil(task.progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}` : ''}`)
+  const progress = task?.progress;
+  const discovery = progress?.stage === 'structure' || progress?.stage === 'page_discovery';
+  const runningDetail = !progress ? '' : discovery
+    ? tr(' · 正在识别候选', ' · Identifying candidates')
+    : progress.stage === 'page_analysis'
+      ? tr(` · 已完成 ${progress.completed || 0}/${progress.total || 0} 个候选 · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates complete · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
+      : '';
+  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`)
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
