@@ -216,6 +216,19 @@ class DesignRulesUpdate(BaseModel):
     strictness: Literal["loose", "standard", "strict"] = "standard"
 
 
+class DesignConflictDecision(BaseModel):
+    page_id: str
+    element: str = Field(min_length=1, max_length=300)
+    contract: str = Field(default="", max_length=2000)
+    design: str = Field(default="", max_length=2000)
+    decision: Literal["page_exception", "revise_design", "update_contract"]
+
+
+class DesignDirectionInput(BaseModel):
+    page_id: str
+    language: Literal["zh", "en"] = "zh"
+
+
 class PageInput(BaseModel):
     project_id: str
     title: str = Field(min_length=1, max_length=120)
@@ -1322,6 +1335,19 @@ async def plan_run_status(project_id: str):
     return reconcile_plan(project_id, run)
 
 
+@app.post('/api/projects/{project_id}/image-plan/cancel')
+async def cancel_image_plan(project_id: str):
+    project = project_record(project_id)
+    run = project.get('plan_run') or {}
+    task = plan_jobs.get(project_id)
+    if not task or task.done() or run.get('status') not in PLAN_ACTIVE:
+        raise HTTPException(409, 'No active design generation to stop.')
+    fail_plan(project_id, run, '用户已停止当前生成。')
+    plan_jobs.pop(project_id, None)
+    task.cancel()
+    return {'status': 'cancelled'}
+
+
 @app.post("/api/projects/{project_id}/inventory-scope")
 def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput) -> dict[str, Any]:
     project = project_record(project_id)
@@ -1414,7 +1440,7 @@ def save_design_rules(project_id: str, payload: DesignRulesUpdate) -> dict[str, 
     analysis = project.get("analysis", {})
     if not analysis:
         raise HTTPException(422, "Run source inventory before saving design rules.")
-    selected = set(payload.__fields_set__)
+    selected = set(payload.model_fields_set)
     for page in project.get("pages", []):
         if page.get("selected") and "preservation_rules" in selected:
             page["preservation_rules"] = payload.preservation_rules
@@ -1424,6 +1450,29 @@ def save_design_rules(project_id: str, payload: DesignRulesUpdate) -> dict[str, 
         analysis["design_strictness"] = payload.strictness
     store(project_id, {"analysis": analysis, "pages": project.get("pages", [])})
     return {"pages": [{"id": page["id"], "self_check_status": page.get("self_check_status", "pending_review"), "conflicts": page.get("conflicts", [])} for page in project.get("pages", []) if page.get("selected")], "design_strictness": analysis.get("design_strictness", "standard")}
+
+
+@app.post("/api/projects/{project_id}/design-conflicts")
+def decide_design_conflict(project_id: str, payload: DesignConflictDecision) -> dict[str, Any]:
+    project = project_record(project_id)
+    page = next((item for item in project.get("pages", []) if item.get("id") == payload.page_id), None)
+    if page is None:
+        raise HTTPException(404, "Page not found")
+    analysis = project.get("analysis", {})
+    decision = {"element": payload.element, "contract": payload.contract, "design": payload.design}
+    if payload.decision == "page_exception":
+        overrides = page.setdefault("design_overrides", [])
+        if decision not in overrides:
+            overrides.append(decision)
+    elif payload.decision == "update_contract":
+        block = f"\n\n## Confirmed contract update: {payload.element}\n{payload.contract}\nAccepted design: {payload.design}"
+        analysis["design_brief"] = (analysis.get("design_brief", "") + block)[-30000:]
+        for artifact in project.get("artifacts", []):
+            artifact["approved"] = False
+            artifact.pop("reviewed_revision", None)
+    page["self_check_status"] = "pending_review"
+    store(project_id, {"analysis": analysis, "pages": project.get("pages", []), "artifacts": project.get("artifacts", [])})
+    return {"decision": payload.decision, "page_id": page["id"], "self_check_status": page["self_check_status"]}
 
 
 @app.patch("/api/projects/{project_id}/design-brief")
@@ -1515,8 +1564,12 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     return "\n\n".join(filter(None, [
         f"Render a production-quality frontend UI screenshot for '{page['title']}' at desktop resolution (1536×1024 px). Use realistic representative content, not lorem ipsum or placeholders.",
         f"Shared visual contract (source of truth for all shared controls and tokens):\n{analysis.get('design_brief', '')}",
+        "Follow the shared visual contract exactly for all shared elements.",
         scope_instruction,
         f"Functional brief (implement every requirement):\n{page['document']}",
+        f"Preservation rules (hard requirements for this page):\n{json.dumps(page.get('preservation_rules', []), ensure_ascii=False)}",
+        f"Approved page-specific exceptions to the shared contract: {json.dumps(page.get('design_overrides', []), ensure_ascii=False)}",
+        f"Creative freedom (areas open to redesign):\n{analysis.get('creative_freedom', '')}",
         _token_constraints(design_system) if isinstance(design_system, dict) else "",
         "HARD CONSTRAINT: the shared contract governs all cross-page shared navigation, button, color-token and typography systems. SOFT CONSTRAINT: page-specific composition follows the page brief. Detect and report any contradiction; never silently override either source. Strictness adjusts reporting only, not the shared-contract precedence.",
         f"Shared product context:\n{json.dumps({'product_brief': analysis.get('product_brief', ''), 'design_system': design_system}, ensure_ascii=False)}" if analysis.get("product_brief") or design_system else "",
@@ -1554,6 +1607,38 @@ def design_request(payload: GenerateInput) -> tuple[str, dict[str, Any], Path | 
         return prompt, metadata | {"base_artifact_id": reference["id"], "revision_notes": notes}, image_path
     prompt += "\n\nUse the supplied image strictly as a shared component style reference. Keep navigation, buttons, cards, and form controls consistent in visual style and specific shape; do not copy its page-specific content or layout."
     return prompt, metadata | {"reference_artifact_id": reference["id"]}, image_path
+
+
+@app.post("/api/projects/{project_id}/design-directions")
+async def generate_design_directions(project_id: str, request: Request, payload: DesignDirectionInput) -> dict[str, Any]:
+    project = project_record(project_id)
+    page = next((item for item in project.get("pages", []) if item.get("id") == payload.page_id and item.get("selected")), None)
+    if page is None or not page.get("document", "").strip():
+        raise HTTPException(422, "Select a page and save its brief before generating design directions.")
+    text_channel = channel(request, "text")
+    language = "Simplified Chinese" if payload.language == "zh" else "English"
+    user_data = {"page": page.get("title"), "brief": page.get("document"), "contract": project.get("analysis", {}).get("design_brief", ""), "preservation_rules": page.get("preservation_rules", [])}
+    messages = [
+        {"role": "system", "content": f"Create exactly three genuinely distinct UI design directions in {language}. Each direction must have a short name, visual style, layout concept, suitable scenarios, and style characteristics. Shared contract elements are hard constraints; page-specific composition is flexible. Return only a JSON object with a directions array containing exactly three objects; each object must have name, style, layout, suitable_for, and prompt string fields."},
+        {"role": "user", "content": json.dumps(user_data, ensure_ascii=False)},
+    ]
+    with run_span("设计方向", project_id, "directions", model=text_channel[2], prompt=messages) as row:
+        raw = await chat_with_channel(messages, text_channel)
+        if row is not None:
+            row["response"] = raw
+    try:
+        result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I))
+        directions = result["directions"]
+        if not isinstance(directions, list) or len(directions) != 3:
+            raise ValueError("expected exactly three directions")
+        clean = []
+        for item in directions:
+            if not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("name", "style", "layout", "suitable_for", "prompt")):
+                raise ValueError("direction fields are incomplete")
+            clean.append({key: item[key][:1200] for key in ("name", "style", "layout", "suitable_for", "prompt")})
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(502, "The model returned invalid design directions. Retry generation.") from exc
+    return {"directions": clean}
 
 
 @app.post("/api/designs/prompt")
@@ -2118,6 +2203,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
             "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
             "Map its path, evidence and functional brief to the actual component or section in the supplied source; these pages may be anchors within one SPA, not separate routes. "
+            "PRESERVATION RULES are hard requirements for the target page; page-specific approved exceptions apply only to that page. Creative freedom applies only to explicitly open areas. "
+            "Strictness level: " + analysis.get("design_strictness", "standard") + ". In strict mode, report all deviations; in standard mode, report material deviations; in loose mode, report only shared-contract conflicts. "
             "PRECEDENCE RULE: the shared visual contract governs cross-page shared controls and tokens; the approved design and functional brief govern page-specific composition. If they conflict, report the exact contract rule and image evidence instead of silently overriding either. "
             "Restructure markup, replace legacy classes, and rewrite page sections as needed to match the approved design; preserve functionality, data flow, API calls, and accessibility — not obsolete layout or styling. "
             "When the functional brief names HTML id/class anchors, target those anchors precisely; when an anchor no longer exists in current source, locate the equivalent section by purpose and note the remapping in coverage.summary. "
@@ -2160,7 +2247,11 @@ async def logged_implementation_plan(project_id, text_channel, row):
             {"role": "user", "content": json.dumps({
                 "target_page": {"id": page["id"], "title": page["title"], "path": page.get("path", ""),
                                 "source_evidence": sorted(page_evidence_paths(page)),
-                                "functional_brief": page.get("document", "")},
+                                "functional_brief": page.get("document", ""),
+                                "preservation_rules": page.get("preservation_rules", []),
+                                "approved_page_exceptions": page.get("design_overrides", []),
+                                "creative_freedom": analysis.get("creative_freedom", ""),
+                                "design_strictness": analysis.get("design_strictness", "standard")},
                 "prior_pages_applied": [
                     {"page_id": entry["page_id"], "title": entry["title"], "component": entry["component"],
                      "summary": entry["summary"], "files": entry["files"]}
@@ -2339,6 +2430,19 @@ async def run_implementation_job(project_id: str, text_channel: ChannelConfig) -
         implementation_task_context.reset(token)
 
 
+@app.post("/api/implementation/{project_id}/jobs/cancel")
+async def cancel_implementation_job(project_id: str) -> dict[str, str]:
+    project_record(project_id)
+    key = implementation_plan_file(project_id)
+    task = implementation_jobs.get(key)
+    if not task or task.done():
+        raise HTTPException(409, "No active code generation to stop.")
+    task.cancel()
+    implementation_progress[key] = {"status": "cancelled", "stage": "cancelled", "completed": 0, "total": 0}
+    implementation_log("generation_job_cancelled", stage="cancelled")
+    return {"status": "cancelled"}
+
+
 @app.get("/api/implementation/{project_id}/jobs")
 async def implementation_job_status(project_id: str) -> dict[str, Any]:
     project_record(project_id)
@@ -2348,6 +2452,8 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
     task = implementation_jobs.get(implementation_plan_file(project_id))
     if task is None:
         return {"status": "idle"}
+    if task.cancelled():
+        return progress or {"status": "cancelled"}
     return task.result() if task.done() else progress or {"status": "running"}
 
 

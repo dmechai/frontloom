@@ -10,6 +10,12 @@ let designQueuePageIds = new Set();
 let designQueueKnownPageIds = new Set();
 let referenceId;
 let designMode = 'create';
+let designScenario = 'auto';
+let designStartedAt = 0;
+let implementationStartedAt = 0;
+let longWaitKind = '';
+let generationAbort;
+let longWaitTimer;
 let reviewedDesignId;
 let singleDesign = true;
 let compareDesignId;
@@ -182,6 +188,77 @@ async function api(path, options = {}, relayKind) {
   }
   return result;
 }
+
+let interactionResolve;
+let interactionHideTimer;
+async function interactionDialog({title, message, confirmText, cancelText, confirmOnly = false}) {
+  const dialog = $('interactionDialog');
+  if (dialog.open) { closeInteraction(false); await new Promise(resolve => setTimeout(resolve, 85)); }
+  clearTimeout(interactionHideTimer);
+  $('interactionTitle').textContent = title || tr('请确认', 'Please confirm');
+  const body = $('interactionMessage');
+  body.replaceChildren(...String(message || '').split('\n\n').filter(Boolean).map(text => node('p', text)));
+  $('interactionAccept').textContent = confirmText || tr('确认', 'Confirm');
+  $('interactionCancel').textContent = cancelText || tr('取消', 'Cancel');
+  $('interactionCancel').hidden = confirmOnly;
+  return new Promise(resolve => {
+    interactionResolve = resolve;
+    dialog.classList.remove('closing');
+    dialog.showModal();
+    $('interactionAccept').focus();
+  });
+}
+function closeInteraction(result) {
+  const dialog = $('interactionDialog');
+  if (!dialog.open) return;
+  const resolve = interactionResolve;
+  interactionResolve = undefined;
+  dialog.classList.add('closing');
+  interactionHideTimer = setTimeout(() => {
+    if (dialog.open) dialog.close();
+    dialog.classList.remove('closing');
+    resolve?.(result);
+  }, 80);
+}
+$('interactionAccept').onclick = () => closeInteraction(true);
+$('interactionCancel').onclick = () => closeInteraction(false);
+$('interactionDialog').addEventListener('cancel', event => { event.preventDefault(); closeInteraction(false); });
+$('interactionDialog').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+  event.preventDefault();
+  closeInteraction(document.activeElement.id === 'interactionCancel' ? false : true);
+});
+$('interactionDialog').addEventListener('close', () => {
+  if (interactionResolve) { const resolve = interactionResolve; interactionResolve = undefined; resolve(false); }
+});
+const frontloomConfirm = message => interactionDialog({title: tr('确认操作', 'Confirm action'), message});
+const frontloomNotice = message => interactionDialog({title: tr('提示', 'Notice'), message, confirmOnly: true});
+function startLongWait(kind, startedAt) {
+  clearInterval(longWaitTimer);
+  longWaitKind = kind;
+  const banner = $('longWaitBanner');
+  banner.hidden = false;
+  const update = () => {
+    const minutes = Math.floor((Date.now() - startedAt) / 60000);
+    $('longWaitText').textContent = tr(`生成时间较长，已等待 ${minutes} 分钟。任务仍在继续。`, `Generation is taking longer than usual; waited ${minutes} minutes. The task is still running.`);
+  };
+  update();
+  longWaitTimer = setInterval(update, 10000);
+}
+function stopLongWait() {
+  clearInterval(longWaitTimer);
+  longWaitKind = '';
+  $('longWaitBanner').hidden = true;
+}
+$('continueLongWait').onclick = stopLongWait;
+$('stopLongWait').onclick = async () => {
+  const kind = longWaitKind;
+  if (kind === 'design-request') generationAbort?.abort();
+  if (kind === 'plan' && project) await api(`/projects/${enc(project.id)}/image-plan/cancel`, json('POST', {})).catch(() => {});
+  if (kind === 'implementation' && project) await api(`/implementation/${enc(project.id)}/jobs/cancel`, json('POST', {})).catch(() => {});
+  stopLongWait();
+  if (kind === 'implementation') notice($('implementationFeedback'), tr('已请求停止生成任务。', 'Stop requested for the generation task.'));
+};
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -916,7 +993,8 @@ function renderAvailability() {
   $('generateBtn').setAttribute('aria-busy', String(generating));
   $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
   const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
-  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || (designMode === 'refine' && !referenceId) || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  const directionMissing = designScenario === 'new' && !$('designDirectionChoices').querySelector('input[name=designDirection]:checked');
+  $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || directionMissing || (designMode === 'refine' && !referenceId) || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
   const importing = Boolean(designImportJob);
   $('importDesign').disabled = $('pickDesignFile').disabled = $('designInspectorImport').disabled = !hasTarget || importing;
   $('pickDesignFile').setAttribute('aria-busy', String(importing));
@@ -945,8 +1023,13 @@ function renderAvailability() {
   $('designRefineAvailability').textContent = hasReference ? tr('可选择已有设计稿作为底稿', 'An existing design can be used as a reference') : tr('当前目标暂无设计稿，可先生成或导入。', 'No design exists for the current target. Generate or import one first.');
   $('designModeRefine').closest('.design-mode-card').classList.toggle('is-disabled', !hasReference);
   $('designModeRefine').closest('.design-mode-card').title = hasReference ? '' : tr('当前目标暂无设计稿，可先生成或导入。', 'No design exists for the current target. Generate or import one first.');
-  $('designModeHelp').textContent = designMode === 'create'
-    ? tr('从零生成：不会发送底稿标识。', 'Create from scratch: no reference ID will be sent.')
+  const detectedExisting = Boolean(project?.source?.indexed_files > 0 && project?.pages?.length);
+  if (designScenario === 'auto') { designScenario = detectedExisting ? 'iterate' : 'new'; $('designScenarioIterate').checked = detectedExisting; $('designScenarioNew').checked = !detectedExisting; $('designDirectionChoices').hidden = detectedExisting; $('generateDesignDirections').hidden = detectedExisting; }
+  $('designScenarioRecommendation').textContent = detectedExisting ? tr('已检测到现有源码，推荐迭代；可切换到全新设计。', 'Existing source detected; iteration recommended. You can switch to new design.') : tr('未发现现有页面，推荐全新设计。', 'No existing pages found; new design recommended.');
+  $('designModeHelp').textContent = designScenario === 'iterate' && designMode === 'create'
+    ? tr('迭代改版：没有已保存设计稿可作底图，将依据现有页面简报和保留规则设计新版。', 'Iteration mode: no saved design image is available as a base, so the new draft follows the existing page brief and preservation rules.')
+    : designMode === 'create'
+      ? tr('全新设计：不会引用已有设计稿。', 'New design: no existing design image will be used.')
     : referenceId ? tr('细修模式已选择底稿。', 'Refinement mode has a reference selected.')
     : tr('当前目标暂无可用设计稿，可先生成或导入。', 'No usable design exists for the current target. Generate or import one first.');
   $('designGenerateHelp').textContent = !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
@@ -1400,6 +1483,12 @@ function openProject(data) {
     $('implementationFeedback').classList.add('hidden');
     $('implementationProgress').classList.add('hidden');
     referenceId = undefined;
+    designScenario = 'auto';
+    designMode = 'create';
+    $('designModeCreate').checked = true;
+    $('designModeRefine').checked = false;
+    $('designDirectionChoices').replaceChildren(node('legend', tr('选择一个设计方向', 'Choose a design direction')));
+    $('designDirectionsStatus').textContent = '';
     reviewedDesignId = undefined;
     reviewComparison = undefined;
     singleDesign = true;
@@ -1638,7 +1727,7 @@ async function draftSpecBatch(failedOnly, control) {
   const {missing, eligible} = specBatchPages();
   const previous = pageBriefBatchReports.get(owner.id);
   const targets = failedOnly ? eligible.filter(page => previous?.get(page.id)?.state === 'failed') : eligible;
-  if (!targets.length || !confirm(tr(`将向已配置的文本模型发送 ${targets.length} 个页面的相关输入，并保存生成的简报。继续？`, `Send relevant inputs for ${targets.length} pages to the configured text model and save the generated briefs?`))) return;
+  if (!targets.length || !await frontloomConfirm(tr(`将向已配置的文本模型发送 ${targets.length} 个页面的相关输入，并保存生成的简报。继续？`, `Send relevant inputs for ${targets.length} pages to the configured text model and save the generated briefs?`))) return;
   const report = failedOnly ? new Map(previous) : new Map();
   if (!failedOnly) for (const page of missing) {
     if (!eligible.includes(page)) report.set(page.id, {title: page.title, state: 'skipped', reason: tr('有未保存草稿', 'Unsaved draft')});
@@ -2039,7 +2128,7 @@ function briefEditor(page) {
       error.textContent = tr('请先保存共享设计方向，再自动起草内容单元文档。', 'Save the shared direction before drafting a content-unit brief with AI.');
       return;
     }
-    if (asDraft && !confirm(text.value.trim()
+    if (asDraft && !await frontloomConfirm(text.value.trim()
       ? tr('向配置的文本模型发送此内容单元的相关输入，替换当前内容并保存 AI 草稿？', 'Send relevant content-unit inputs to the configured text model, replace the current content, and save the AI draft?')
       : tr('向配置的文本模型发送此内容单元的相关输入，并保存 AI 草稿？', 'Send relevant content-unit inputs to the configured text model and save the AI draft?'))) return;
     const submitted = text.value;
@@ -2225,7 +2314,7 @@ $('draftSharedDesignBrief').onclick = async () => {
   const dirty = sharedBriefDrafts.has(project.id);
   const send = tr('将把最新盘点结果、现有总纲及你的修改想法发送给文本模型，生成并保存新版总纲。', 'Send the latest inventory, existing brief, and your refinement ideas to the text model.');
   const replacement = existing || dirty ? tr('AI 将结合最新盘点结果与现有总纲进行重写；成功后替换当前总纲，不覆盖内容单元文档。', 'AI will use the latest inventory and existing brief; success replaces the shared brief, not content-unit briefs.') : '';
-  if (!confirm([send, replacement].filter(Boolean).join('\n\n'))) return;
+  if (!await frontloomConfirm([send, replacement].filter(Boolean).join('\n\n'))) return;
   const id = project.id;
   const notes = $('sharedStyleNotes').value.trim();
   sharedBriefBusy = 'draft';
@@ -2293,7 +2382,7 @@ $('analyzeBtn').onclick = async () => {
     showError(tr('请等待内容单元选择保存。', 'Wait for the content-unit selection to finish saving.'));
     return;
   }
-  if (!confirm(tr('将筛选出的源码路径、代码片段与本次分析要求发送给已配置的文本模型？', 'Send selected source paths, code excerpts, and your instructions to the configured text provider?'))) return;
+  if (!await frontloomConfirm(tr('将筛选出的源码路径、代码片段与本次分析要求发送给已配置的文本模型？', 'Send selected source paths, code excerpts, and your instructions to the configured text provider?'))) return;
   const id = project.id;
   const previousPages = project.pages.filter(page => page.id && pageDesigns(page.id).length)
     .map(page => ({id: page.id, title: page.title}));
@@ -2463,6 +2552,12 @@ function selectDesignTarget(id, preserveOverview = false) {
   if ($('designNotes').dataset.pageId !== id) {
     $('designNotes').value = project.pages.find(page => page.id === id)?.design_notes || '';
     referenceId = undefined;
+    designScenario = 'auto';
+    designMode = 'create';
+    $('designModeCreate').checked = true;
+    $('designModeRefine').checked = false;
+    $('designDirectionChoices').replaceChildren(node('legend', tr('选择一个设计方向', 'Choose a design direction')));
+    $('designDirectionsStatus').textContent = '';
     reviewedDesignId = undefined;
   }
   $('designFeedback').classList.add('hidden');
@@ -2509,9 +2604,46 @@ function setDesignMode(mode) {
 }
 $('designModeCreate').onchange = () => setDesignMode('create');
 $('designModeRefine').onchange = () => { if ($('designModeRefine').disabled) return; setDesignMode('refine'); };
+$('designScenarioNew').onchange = () => { designScenario = 'new'; $('designDirectionChoices').hidden = false; $('generateDesignDirections').hidden = false; setDesignMode('create'); };
+$('generateDesignDirections').onclick = () => run($('generateDesignDirections'), async () => {
+  const pageId = $('designTarget').value;
+  if (!pageId || !project?.pages.find(page => page.id === pageId)?.document?.trim()) throw new Error(tr('请先选择目标页面并保存页面简报。', 'Select a target page and save its brief first.'));
+  implementationText('designDirectionsStatus', tr('正在生成 2–3 个设计方向…', 'Generating 2–3 design directions…'));
+  generationAbort = new AbortController();
+  const directionsStarted = Date.now();
+  setTimeout(() => { if (generationAbort && Date.now() - directionsStarted >= 300000) startLongWait('design-request', directionsStarted); }, 300000);
+  const result = await api(`/projects/${enc(project.id)}/design-directions`, {...json('POST', {page_id: pageId, language}), signal: generationAbort.signal});
+  generationAbort = undefined;
+  if (longWaitKind === 'design-request') stopLongWait();
+  const choices = $('designDirectionChoices');
+  choices.replaceChildren(node('legend', tr('选择一个 AI 设计方向', 'Choose an AI design direction')));
+  result.directions.forEach((direction, index) => {
+    const label = node('label', '', 'design-direction-option');
+    const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'designDirection'; radio.value = direction.prompt; radio.checked = index === 0;
+    label.append(radio, node('span', `${direction.name} · ${direction.style}\n${direction.layout}\n${tr('适合：', 'Suitable for: ')}${direction.suitable_for}`));
+    choices.append(label);
+  });
+  choices.hidden = false;
+  choices.onchange = renderAvailability;
+  renderAvailability();
+  implementationText('designDirectionsStatus', tr('方向已生成。选定后再生成完整设计稿。', 'Directions are ready. Select one before generating the full design.'));
+});
+$('designScenarioIterate').onchange = () => { designScenario = 'iterate'; $('designDirectionChoices').hidden = true; $('generateDesignDirections').hidden = true; if ($('designModeRefine').disabled) setDesignMode('create'); else setDesignMode('refine'); };
+$('designStrictness').onchange = () => persistDesignRules().catch(error => notice($('designInspectorFeedback'), error.message));
+$('preservationRules').onchange = $('creativeFreedom').onchange = () => persistDesignRules().catch(error => notice($('designInspectorFeedback'), error.message));
+async function persistDesignRules() {
+  if (!project?.id || !project.analysis) return;
+  const preservation_rules = $('preservationRules').value.split(/\n/).map(value => value.trim()).filter(Boolean);
+  await api(`/projects/${enc(project.id)}/design-rules`, json('PATCH', {preservation_rules, creative_freedom: $('creativeFreedom').value.trim(), strictness: $('designStrictness').value}));
+}
 
 function designPayload() {
-  return {project_id: project.id, page_id: $('designTarget').value, prompt: $('designNotes').value, ...(designMode === 'refine' && referenceId ? {base_artifact_id: referenceId} : {})};
+  const direction = designScenario === 'new' ? document.querySelector('input[name=designDirection]:checked')?.value || '' : '';
+  const scenario = designScenario === 'iterate' ? 'Iteration mode: redesign the selected existing page while preserving its specified existing elements and interactions; modify only the selected page or region.' : 'New design mode: create a coherent page from the selected direction.';
+  const preservation = $('preservationRules').value.trim();
+  const freedom = $('creativeFreedom').value.trim();
+  const prompt = [scenario, direction && `Design direction: ${direction}`, preservation && `Preservation rules: ${preservation}`, freedom && `Creative freedom: ${freedom}`, $('designNotes').value.trim()].filter(Boolean).join('\n\n');
+  return {project_id: project.id, page_id: $('designTarget').value, prompt, ...(designMode === 'refine' && referenceId ? {base_artifact_id: referenceId} : {})};
 }
 function findArtifact(id) {
   return project.artifacts.find(item => item.id === id);
@@ -2608,7 +2740,7 @@ async function confirmDesign(artifact) {
   const decision = tr(`批准「${page.title}」的${version}作为实现参考？写回源码需要另行确认。`, `Approve ${version} of “${page.title}” as the implementation reference? Writing source requires separate confirmation.`);
   const reviewNotice = reviewRevision !== comparedRevision || page.document_stale
     ? tr('请先核对当前已保存的页面简报与共享设计方向。', 'Check the currently saved page brief and shared direction before approving.') : '';
-  if (!confirm([decision, reviewNotice].filter(Boolean).join('\n\n'))) return false;
+  if (!await frontloomConfirm([decision, reviewNotice].filter(Boolean).join('\n\n'))) return false;
   const result = await submitDesignApproval(id, artifact.id, reviewRevision);
   if (project?.id !== id) return false;
   for (const item of pageDesigns(artifact.page_id)) item.approved = item.id === artifact.id;
@@ -2912,6 +3044,11 @@ function renderArtifacts() {
   const reference = versions.find(item => item.id === referenceId);
   if (pages.length < 2) overview = false;
   $('designNotes').dataset.pageId = page?.id || '';
+  if (!['preservationRules', 'creativeFreedom', 'designStrictness'].includes(document.activeElement?.id)) {
+    $('preservationRules').value = (page?.preservation_rules || []).join('\n');
+    $('creativeFreedom').value = project?.analysis?.creative_freedom || '';
+    $('designStrictness').value = project?.analysis?.design_strictness || 'standard';
+  }
   $('canvasInspectorTitle').textContent = page ? tr(`当前内容单元设置：${page.title}`, `Content-unit settings: ${page.title}`) : tr('当前内容单元设置', 'Current content-unit settings');
   const alternatives = [...versions].reverse().filter(item => item !== selected);
   const compared = alternatives.find(item => item.id === compareDesignId) || alternatives[0];
@@ -2964,10 +3101,16 @@ function renderArtifacts() {
         : tr(`${page.title} · 暂无设计稿`, `${page.title} · No design drafts`))
       : tr('请先选择已保存功能文档的内容单元。', 'Choose a content unit with a saved brief first.');
   if ($('designHint').textContent !== hint) $('designHint').textContent = hint;
+  const checkStatus = page?.self_check_status || (selected ? 'pending_review' : '');
+  const statusLabel = checkStatus === 'passed' ? tr('自检通过', 'Self-check passed') : checkStatus === 'conflict' ? tr('有冲突待裁决', 'Conflict needs a decision') : selected ? tr('待验收', 'Awaiting review') : '';
+  $('designSelection').dataset.acceptance = checkStatus;
   const selection = selected && designNeedsReview(selected)
     ? tr(`${designVersionName(selected, versions)} · 基于旧文档，需复核后再确认。`, `${designVersionName(selected, versions)} · Based on older briefs; review before approving.`)
     : designApprovalHelp(selected);
   if ($('designSelection').textContent !== selection) $('designSelection').textContent = selection;
+  if (statusLabel) $('designSelection').prepend(node('strong', `${statusLabel} · `, 'acceptance-status'));
+  const reviewStatus = selected ? selected.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : selected.self_check_status === 'conflict' ? tr('有冲突待裁决', 'Conflict needs a decision') : tr('待验收', 'Awaiting review') : '';
+  if (page) page.acceptance_status = reviewStatus;
   renderDesignSidebar(pages, page, versions, selected);
   renderOrphanDesignArchive();
   $('revisionBase').classList.toggle('hidden', !reference);
@@ -3382,7 +3525,7 @@ async function approveVersionFromReview() {
     const replace = approved && approved !== candidate ? reviewVersionName(approved, versions) : '';
     const action = tr(`批准「${page.title}」的 ${version} 作为实现依据？`, `Approve ${version} of “${page.title}” for implementation?`);
     const change = replace ? tr(`当前依据 ${replace} 将被替换。`, `This replaces the current reference, ${replace}.`) : '';
-    if (!confirm([action, change, $('reviewBasisNote').textContent].filter(Boolean).join('\n\n'))) return;
+    if (!await frontloomConfirm([action, change, $('reviewBasisNote').textContent].filter(Boolean).join('\n\n'))) return;
     decision = {pageId: page.id, itemId: candidate.id, version, revision: page.brief_revision};
   }
   decision.state = 'busy';
@@ -3905,9 +4048,50 @@ function implementationList(id, entries, paths = false) {
     return item;
   }));
 }
+async function resolveDesignConflict(page, conflict, decision) {
+  const body = {page_id: page.page_id, element: conflict.element || '页面元素', contract: conflict.contract || '', design: conflict.design || '', decision};
+  const titles = {page_exception: tr('记录本页例外', 'Record page exception'), revise_design: tr('返回修改设计稿', 'Return to revise the design'), update_contract: tr('更新共享契约', 'Update shared contract')};
+  if (!await frontloomConfirm(`${titles[decision]}：${body.element}？`)) return;
+  await api(`/projects/${enc(project.id)}/design-conflicts`, json('POST', body));
+  if (decision === 'page_exception') {
+    const target = project.pages.find(item => item.id === page.page_id);
+    target.self_check_status = 'pending_review';
+    page.conflicts = (page.conflicts || []).filter(item => item !== conflict);
+    const currentCoverage = implementation?.coverage?.find(item => item.page_id === page.page_id);
+    if (currentCoverage) { currentCoverage.conflicts = page.conflicts; currentCoverage.self_check_status = 'needs_review'; }
+    renderImplementationReview(implementation);
+    target.design_overrides = [...(target.design_overrides || []), {element: body.element, contract: body.contract, design: body.design}];
+    notice($('implementationFeedback'), tr('已记录本页例外；不会影响其他页面。', 'Page exception recorded; other pages are unchanged.'));
+  } else if (decision === 'revise_design') {
+    location.hash = 'design';
+    selectDesignTarget(page.page_id);
+    designScenario = 'iterate';
+    $('designScenarioIterate').checked = true;
+    $('designDirectionChoices').hidden = true;
+    setDesignMode('refine');
+    setDesignInspector(true);
+  } else {
+    implementation.invalid = 'unverified';
+    for (const item of project.artifacts) item.approved = false;
+    if (project.analysis) project.analysis.design_brief += `\n\n## Confirmed contract update: ${body.element}\n${body.contract}\nAccepted design: ${body.design}`;
+    notice($('implementationFeedback'), tr('共享契约已更新；受影响的设计稿需重新审阅，并重新生成代码方案。', 'Shared contract updated; affected designs need review and the code proposal must be regenerated.'));
+  }
+  renderArtifacts();
+  renderHandoff();
+}
+
 function renderImplementationReview(proposal) {
   const {checked = [], skipped = []} = proposal?.validation ?? {};
   const coverage = proposal?.coverage ?? [];
+  for (const record of coverage) {
+    const targetPage = project?.pages.find(page => page.id === record.page_id);
+    if (targetPage) {
+      const exceptions = targetPage.design_overrides || [];
+      record.conflicts = (record.conflicts || []).filter(conflict => !exceptions.some(item => item.element === conflict.element));
+      targetPage.self_check_status = record.conflicts.length ? 'conflict' : record.self_check_status || 'pending_review';
+      targetPage.conflicts = record.conflicts;
+    }
+  }
   const diff = proposal?.diff || '';
   const files = diff ? splitImplementationDiff(diff) : [];
   const noChanges = Boolean(proposal && !diff.trim());
@@ -3942,7 +4126,35 @@ function renderImplementationReview(proposal) {
       : tr('服务端未提供检查覆盖范围。', 'The server did not report check coverage.'));
   implementationList('implementationCheckedFiles', checked, true);
   implementationList('implementationSkippedFiles', skipped, true);
-  implementationList('implementationCoverageList', coverage.map(page => `${page.title} (${page.component}): ${page.summary} · ${tr('模型的一致性说明（需人工核对）', 'Model consistency note (verify manually)')}: ${page.consistency} · ${page.files}`));
+  const coverageList = $('implementationCoverageList');
+  coverageList.replaceChildren(...coverage.map(page => {
+    const item = node('li', '');
+    item.append(node('strong', `${page.title} (${page.component}) · ${page.conflicts?.length ? tr('有冲突待裁决', 'Conflict needs a decision') : page.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : tr('待验收', 'Awaiting review')}`), node('p', `${page.summary} · ${page.consistency} · ${page.files}`));
+    const checks = node('ul', '', 'self-check-results');
+    const labels = {shared_contract: tr('共享契约', 'Shared contract'), page_layout: tr('页面布局', 'Page layout'), file_scope: tr('文件范围', 'File scope'), component_reuse: tr('组件复用', 'Component reuse')};
+    for (const [key, label] of Object.entries(labels)) {
+      const check = page.self_check?.[key] || {};
+      const outcome = check.status === 'passed' ? tr('通过', 'Passed') : check.status === 'failed' ? tr('未通过', 'Failed') : tr('需复核', 'Review needed');
+      checks.append(node('li', `${label} · ${outcome}${check.detail ? `：${check.detail}` : ''}`));
+    }
+    item.append(checks);
+    for (const conflict of page.conflicts || []) {
+      const detail = node('div', '', 'implementation-conflict');
+      detail.append(node('strong', tr(`冲突元素：${conflict.element || '未命名'}`, `Conflict: ${conflict.element || 'Unnamed'}`)), node('p', `${tr('契约定义：', 'Contract: ')}${conflict.contract || tr('未提供', 'Not provided')}
+${tr('设计稿表达：', 'Design: ')}${conflict.design || tr('未提供', 'Not provided')}`));
+      const actions = node('div', '', 'button-row');
+      for (const [decision, label] of [['page_exception', tr('本页例外', 'Page exception')], ['revise_design', tr('修改设计稿', 'Revise design')], ['update_contract', tr('更新共享契约', 'Update contract')]]) {
+        const control = button(label, () => resolveDesignConflict(page, conflict, decision), 'quiet');
+        actions.append(control);
+      }
+      detail.append(actions);
+      item.append(detail);
+    }
+    return item;
+  }));
+  const conflictCount = coverage.reduce((sum, page) => sum + (page.conflicts?.length || 0), 0);
+  $('implementationConflictDecisions').hidden = !conflictCount;
+  $('implementationConflictDecisions').replaceChildren(...(conflictCount ? [node('h4', tr('发现设计冲突，请在对应页面下选择处理方式。', 'Resolve each conflict under its page below.'))] : []));
   $('implementationCoverage').classList.toggle('hidden', !coverage.length);
   const list = $('implementationFileList');
   const activeFileControl = list.contains(document.activeElement) ? document.activeElement : null;
@@ -4148,7 +4360,7 @@ function clearPrompt() {
   // Prompt preview UI was removed; keep legacy design event handlers safe.
 }
 function showPrompt(text) {
-  if (typeof text === 'string' && text.trim()) window.alert(text);
+  if (typeof text === 'string' && text.trim()) frontloomNotice(text);
 }
 function saveRelay() {
   for (const [id, key] of Object.entries(relayFields)) relay[key] = $(id).value.trim();
@@ -4424,6 +4636,9 @@ function startDesignJob(id, pages) {
   if (pages.length > 1) meter.value = 0;
   else meter.removeAttribute('value');
   const started = Date.now();
+  designStartedAt = started;
+  clearTimeout(longWaitTimer);
+  setTimeout(() => { if (generating && designStartedAt === started) startLongWait('design-request', started); }, 300000);
   const tick = () => {
     if (project?.id !== id) return;
     const seconds = Math.floor((Date.now() - started) / 1000);
@@ -4435,6 +4650,8 @@ function startDesignJob(id, pages) {
 }
 function finishDesignJob(id, timer, message, failed) {
   clearInterval(timer);
+  generationAbort = undefined;
+  if (longWaitKind === 'design-request') stopLongWait();
   generating = false;
   if (project?.id === id) {
     $('generationProgress').classList.add('complete');
@@ -4471,9 +4688,11 @@ function finishDesignJob(id, timer, message, failed) {
   const timer = startDesignJob(id, [selectedPage]);
   let failed = false;
   try {
+    await persistDesignRules();
     if (selectedPage.design_notes !== payload.prompt) await savePage(selectedPage, {design_notes: payload.prompt});
     if (project?.id !== id) return;
-    const artifact = await api('/designs/generate', json('POST', payload), 'image');
+    generationAbort = new AbortController();
+    const artifact = await api('/designs/generate', {...json('POST', payload), signal: generationAbort.signal}, 'image');
     if (project?.id === id) designFailures.delete(payload.page_id);
     addDesignVersion(payload, artifact);
   } catch (error) {
@@ -4587,13 +4806,17 @@ function renderPlanProgress() {
 }
 function stopPlanWatch() {
   clearTimeout(watchingPlan?.timer);
+  if (longWaitKind === 'plan') stopLongWait();
   watchingPlan = undefined;
 }
 function watchPlan(id, version, unknown = false) {
   const runId = project.plan_run?.run_id;
   if (watchingPlan?.id === id && watchingPlan.version === version && watchingPlan.runId === runId) return;
   stopPlanWatch();
-  const watch = watchingPlan = {id, version, runId, unknown};
+  const watch = watchingPlan = {id, version, runId, unknown, started: Date.now()};
+  const watchStarted = watch.started;
+  clearTimeout(longWaitTimer);
+  setTimeout(() => { if (watchingPlan === watch && planActive(project?.plan_run)) startLongWait('plan', watchStarted); }, 300000);
   const current = () => watchingPlan === watch && project?.id === id && project.analysis?.plan_id === version && project.plan_run?.run_id === watch.runId;
   let delay = 1000, querying = false;
   watch.query = async () => {
@@ -4645,7 +4868,10 @@ async function withImplementationProgress(message, action, operation = 'generate
   const meter = progress.querySelector('progress');
   const id = project.id;
   const started = Date.now();
+  implementationStartedAt = started;
   let finished = false;
+  clearTimeout(longWaitTimer);
+  if (operation === 'generate') setTimeout(() => { if (implementationBusy && implementationStartedAt === started) startLongWait('implementation', started); }, 300000);
   const update = state => {
     if (finished || project?.id !== id) return;
     progress.classList.remove('hidden');
@@ -4698,6 +4924,7 @@ async function withImplementationProgress(message, action, operation = 'generate
     throw error;
   } finally {
     finished = true;
+    if (longWaitKind === 'implementation') stopLongWait();
     clearInterval(timer);
     if (pollTimer) clearInterval(pollTimer);
     if (project?.id === id && operation === 'write') {
@@ -4748,6 +4975,7 @@ async function waitForImplementation(owner, onProgress) {
     if (project !== owner) return;
     if (state?.status === 'ready') return verifyImplementationResult(state.proposal);
     if (state?.status === 'failed') throw new Error(typeof state.detail === 'string' ? state.detail : '');
+    if (state?.status === 'cancelled') throw new DOMException('Generation stopped by user.', 'AbortError');
     if (state?.status === 'idle') throw implementationJobError('service');
     if (state?.status === 'running') {
       unavailable = 0;
@@ -4804,7 +5032,7 @@ $('planGenerate').onclick = async () => {
   if (document.body.dataset.workspaceStage !== 'write' || onImplementationReview() || $('planGenerate').getAttribute('aria-disabled') === 'true') return;
   const send = tr('将所选内容单元的确认稿、功能文档和相关源码片段发送给当前文本模型以生成差异？不会发送整个仓库或写入项目。服务商可能收费。', 'Send the selected content units’ approved designs, briefs, and relevant source excerpts to the current text model to generate a diff? This does not send the whole repository or write to the project. Provider charges may apply.');
   const replace = implementation?.projectId === project.id ? tr('生成成功后，新方案将替换当前审阅方案。', 'If generation succeeds, the new proposal will replace the one under review.') : '';
-  if (!confirm([send, replace].filter(Boolean).join('\n\n'))) return;
+  if (!await frontloomConfirm([send, replace].filter(Boolean).join('\n\n'))) return;
   const owner = project;
   const id = owner.id;
   const inputs = implementationInputs();
@@ -4891,7 +5119,7 @@ $('implementationConfirmApply').onclick = async () => {
   }
 };
 $('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
-  if (deploymentJob || !confirm(tr(`重新部署当前项目「${project.name}」？`, `Redeploy the current project “${project.name}”?`))) return;
+  if (deploymentJob || !await frontloomConfirm(tr(`重新部署当前项目「${project.name}」？`, `Redeploy the current project “${project.name}”?`))) return;
   const id = project.id;
   const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: implementationReceipt.deployment_token}));
   deploymentJob = job;

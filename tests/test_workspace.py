@@ -366,6 +366,40 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual([p['title'] for p in full.json()['pages']], ['Account'])
                 self.assertFalse(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
 
+    def test_design_rules_conflict_decisions_and_ai_directions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), TestClient(module.app) as client:
+                project_id = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                module.store(project_id, {
+                    "analysis": {"design_brief": "Shared nav: navy", "scope": "full"},
+                    "pages": [{"id": "home", "title": "Home", "path": "/", "selected": True, "document": "Home page requirements"}],
+                    "artifacts": [{"id": "draft", "page_id": "home", "filename": "draft.png", "approved": True, "reviewed_revision": "rev"}],
+                })
+                saved = client.patch(f"/api/projects/{project_id}/design-rules", json={"preservation_rules": ["Keep top nav"], "creative_freedom": "Hero area", "strictness": "strict"})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                stored = client.get(f"/api/projects/{project_id}").json()
+                self.assertEqual(stored["pages"][0]["preservation_rules"], ["Keep top nav"])
+                self.assertEqual(stored["analysis"]["creative_freedom"], "Hero area")
+                prompt = module.design_prompt(stored, "home", "")
+                self.assertIn("Keep top nav", prompt)
+                self.assertIn("Hero area", prompt)
+                exception = client.post(f"/api/projects/{project_id}/design-conflicts", json={"page_id": "home", "element": "navigation", "contract": "nav is navy", "design": "nav is green", "decision": "page_exception"})
+                self.assertEqual(exception.status_code, 200, exception.text)
+                updated = client.get(f"/api/projects/{project_id}").json()
+                self.assertEqual(updated["pages"][0]["design_overrides"][0]["element"], "navigation")
+                contract = client.post(f"/api/projects/{project_id}/design-conflicts", json={"page_id": "home", "element": "navigation", "contract": "nav is navy", "design": "nav is green", "decision": "update_contract"})
+                self.assertEqual(contract.status_code, 200, contract.text)
+                updated = client.get(f"/api/projects/{project_id}").json()
+                self.assertFalse(updated["artifacts"][0]["approved"])
+                self.assertIn("Confirmed contract update", updated["analysis"]["design_brief"])
+                directions = {"directions": [{"name": f"Direction {i}", "style": "Editorial", "layout": "Top navigation", "suitable_for": "Content", "prompt": f"Prompt {i}"} for i in range(3)]}
+                with patch.object(module, "channel", return_value=("https://relay.test", "key", "model", "openai")), patch.object(module, "chat_with_channel", new_callable=AsyncMock, return_value=json.dumps(directions)):
+                    response = client.post(f"/api/projects/{project_id}/design-directions", json={"page_id": "home", "language": "en"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(len(response.json()["directions"]), 3)
+
     def test_brief_canvas_import_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

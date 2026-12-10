@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=46">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=49">
 <style>
   html { scroll-padding-top: 76px; }
   body { background: #f3f6f5; }
@@ -159,6 +159,7 @@
   <div id="versionNotice" class="version-notice" role="status" hidden><span tabindex="0" role="link" data-en="A new version is available. Click to refresh.">有新版本，点击刷新即可使用</span><button type="button" aria-label="关闭更新提示" data-en="Dismiss update notice" data-en-aria-label="Dismiss update notice">×</button></div>
   <div class="workspace-project-bar"><div id="headerProjectState" class="workspace-project-identity" role="status" aria-atomic="true"><span class="briefs-sr" data-en="Current project:">当前项目：</span><strong id="headerProjectName">未连接项目</strong><span id="headerProjectConnection" class="briefs-sr">未连接</span></div><div class="workspace-spec-context"><span id="specHeaderRead"></span><span id="specHeaderWrite"></span></div><div class="workspace-write-context"><span id="writeHeaderAccess" role="status"></span><span id="writeHeaderTask" role="status"></span></div></div>
 </header>
+<div id="longWaitBanner" class="long-wait-banner" role="status" aria-live="polite" hidden><span id="longWaitText"></span><button type="button" id="continueLongWait" class="quiet">继续等待</button><button type="button" id="stopLongWait" class="quiet">停止</button></div>
 <main id="workspace">
 <section id="disconnectedStage" aria-labelledby="disconnectedStageTitle">
   <h2 id="disconnectedStageTitle" tabindex="-1"></h2>
@@ -655,7 +656,10 @@
           <span class="design-target-label" data-en="content unit to generate or refine">生图或细修的内容单元</span>
           <div class="design-target-card"><strong id="designTargetName">尚未选择内容单元</strong><small id="designTargetRecommendation">AI 会依据当前设计范围推荐目标</small><button id="changeDesignTarget" class="quiet" type="button" aria-haspopup="dialog" aria-controls="designTargetDialog">更换目标</button></div>
           <select id="designTarget" hidden aria-hidden="true" tabindex="-1"></select>
-          <fieldset class="design-mode"><legend data-en="Generation mode">生成方式</legend><label class="design-mode-card"><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span aria-hidden="true">✦</span><span><strong data-en="Create from scratch">从零生成</strong><small>AI 推荐：没有底稿时从零生成</small></span></label><label class="design-mode-card" id="designModeRefineCard"><input type="radio" name="designMode" id="designModeRefine" value="refine"><span aria-hidden="true">↗</span><span><strong data-en="Refine a reference">参考图细修</strong><small>基于选定的已有设计稿进行迭代</small><small id="designRefineAvailability">需先选择已有设计稿</small></span></label></fieldset>
+          <fieldset class="design-scenario"><legend>设计场景</legend><label><input type="radio" name="designScenario" id="designScenarioNew" value="new"><span><strong>全新设计</strong><small>无现有前端或准备推翻重做</small></span></label><label><input type="radio" name="designScenario" id="designScenarioIterate" value="iterate"><span><strong>迭代改版</strong><small id="designScenarioRecommendation">自动判断项目状态</small></span></label></fieldset>
+          <button id="generateDesignDirections" type="button" class="quiet" hidden>生成 2–3 个 AI 设计方向</button><p id="designDirectionsStatus" role="status"></p><fieldset id="designDirectionChoices" class="design-direction-choices" hidden><legend>选择一个设计方向</legend></fieldset>
+          <fieldset class="design-mode"><legend data-en="Design reference">设计稿依据</legend><label class="design-mode-card"><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span aria-hidden="true">✦</span><span><strong data-en="Generate without a reference">不引用已有设计稿</strong><small>AI 推荐：没有底稿时从零生成</small></span></label><label class="design-mode-card" id="designModeRefineCard"><input type="radio" name="designMode" id="designModeRefine" value="refine"><span aria-hidden="true">↗</span><span><strong data-en="Refine an existing design">基于已有设计稿细修</strong><small>基于选定的已有设计稿进行迭代</small><small id="designRefineAvailability">需先选择已有设计稿</small></span></label></fieldset>
+          <details class="design-additions"><summary>保留规则与自由发挥（可选）</summary><label for="preservationRules">明确要保留的元素（每行一项）</label><textarea id="preservationRules" rows="2" placeholder="例如：保留品牌配色、顶部导航和提交交互"></textarea><label for="creativeFreedom">自由发挥区</label><textarea id="creativeFreedom" rows="2" placeholder="描述允许 AI 自主设计的区域"></textarea><label for="designStrictness">规则严格度</label><select id="designStrictness"><option value="loose">宽松：仅约束共享元素</option><option value="standard" selected>标准：共享元素 + 推荐遵守页面设计</option><option value="strict">严格：报告所有偏差</option></select></details>
           <details class="design-additions"><summary>设计补充（可选）</summary><label for="designNotes" id="designNotesLabel" data-en="Content-unit-specific style additions or exceptions (optional)">当前内容单元风格补充/例外（可选）</label><textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this content unit’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea></details>
           <p id="designModeHelp" class="design-help" role="status"></p>
           <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
@@ -776,7 +780,7 @@
         <div id="implementationDiff" tabindex="0" role="region" aria-labelledby="implementationDiffTitle"><div id="implementationComparison" class="hidden"></div><pre id="implementationRawDiff"><code id="implementationDiffCode"></code></pre></div>
       </section>
     </div>
-    <div id="implementationChecksPanel" class="hidden"><p id="implementationValidation"></p><ul id="implementationCheckedFiles" class="impl-paths"></ul><details id="implementationCoverage" class="hidden"><summary data-en="content unit-by-content unit coverage">逐内容单元改动说明</summary><ul id="implementationCoverageList"></ul></details></div>
+    <div id="implementationChecksPanel" class="hidden"><p id="implementationValidation"></p><div id="implementationConflictDecisions"></div><ul id="implementationCheckedFiles" class="impl-paths"></ul><details id="implementationCoverage" class="hidden"><summary data-en="content unit-by-content unit coverage">逐内容单元改动说明</summary><ul id="implementationCoverageList"></ul></details></div>
     <div id="implementationSkippedPanel" class="hidden"><p id="implementationSkippedSummary"></p><ul id="implementationSkippedFiles" class="impl-paths"></ul></div>
   </section>
   <section class="impl-card write-apply" aria-labelledby="implementationActionsTitle">
@@ -919,5 +923,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <script src="/static/vendor/design-canvas.js?v=4" defer></script>
-<script src="/static/app.js?v=73" defer></script>
+<dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
+<script src="/static/app.js?v=78" defer></script>
 </body></html>
