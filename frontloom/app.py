@@ -1150,7 +1150,7 @@ async def logged_inventory(payload, request, row):
         tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
         try:
             ordered = await asyncio.gather(*tasks)
-            analyzed = [item for item in ordered if item is not None]
+            analyzed = [item[1] if isinstance(item, tuple) else item for item in ordered if item is not None]
         except asyncio.CancelledError:
             for child in tasks:
                 child.cancel()

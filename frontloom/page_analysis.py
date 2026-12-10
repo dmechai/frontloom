@@ -231,11 +231,23 @@ async def discover(run, index, task):
                 yield {"source": row["source"], "fields": part}
 
     proposed = []
+    discovery_failures = []
     for batch in batches(records(), fits):
-        result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
-        if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
-            raise HTTPException(502, "结构盘点没有返回 pages 列表。")
-        proposed.extend(result["pages"])
+        try:
+            result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
+            if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
+                raise HTTPException(502, "结构盘点没有返回 pages 列表。")
+            proposed.extend(result["pages"])
+        except HTTPException as exc:
+            # Only a final streaming interruption is recoverable here. Connection
+            # failures and malformed responses remain fatal; other batches can
+            # still contribute usable candidates.
+            if "模型生成中断" not in str(exc.detail):
+                raise
+            discovery_failures.append(exc.detail)
+            run.log(stage="page_discovery", batch_failed=True, error=exc.detail)
+    if not proposed and discovery_failures:
+        raise HTTPException(502, "候选识别请求均中断，未能生成可用候选；请重试。")
     repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
     return reconcile(index, proposed, local, log=run.log), repaired
 

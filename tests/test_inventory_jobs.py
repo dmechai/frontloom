@@ -21,7 +21,7 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
         async def discover(*args):
             return candidates, 2
 
-        async def analyze(run, index, root, page, pages, task, attempt):
+        async def analyze(run, index, root, page, pages, task, attempt, *args):
             nonlocal active, peak
             active += 1
             peak = max(peak, active)

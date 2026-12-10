@@ -1600,7 +1600,7 @@ function renderInventoryStatus() {
   const runningDetail = !progress ? '' : discovery
     ? tr(' · 正在识别候选', ' · Identifying candidates')
     : progress.stage === 'page_analysis'
-      ? tr(` · 已完成 ${progress.completed || 0}/${progress.total || 0} 个候选 · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates complete · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
+      ? tr(` · 已完成 ${progress.completed || 0}/${progress.total || 0} 个候选（失败 ${progress.failed || 0}） · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates complete (${progress.failed || 0} failed) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
       : '';
   const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`)
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
