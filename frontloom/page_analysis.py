@@ -322,7 +322,7 @@ SOURCE_SYSTEM = (
 class SourceCache:
     """按源码片段和任务复用事实分析；不同候选共享同一份源码请求。"""
     MAX_TIMEOUT_SPLIT_DEPTH = 3
-    MIN_TIMEOUT_SPLIT_CHARS = 512
+    MIN_TIMEOUT_SPLIT_CHARS = 256
 
     def __init__(self, directory):
         self.directory = directory / "sources"
@@ -390,8 +390,11 @@ class SourceCache:
         try:
             for key in keys:
                 if key in self.failures:
-                    status, detail = self.failures[key]
-                    raise HTTPException(status, detail)
+                    status, detail, *metadata = self.failures[key]
+                    error = HTTPException(status, detail)
+                    if metadata and metadata[0]:
+                        error.failed_dependency = metadata[0]
+                    raise error
             results = {key: self._load(key) for key in keys}
             missing = [chunk for chunk, key in zip(chunks, keys) if results[key] is None]
             if missing:
@@ -417,14 +420,17 @@ class SourceCache:
                             failure = next((result for result in child_results if isinstance(result, BaseException)), None)
                             if failure is not None:
                                 if isinstance(failure, HTTPException):
-                                    self.failures[key] = (failure.status_code, failure.detail)
+                                    self.failures[key] = (failure.status_code, failure.detail,
+                                                          getattr(failure, "failed_dependency", None))
                                 raise failure
                             facts = self._merge_facts([result[child["ref"]]
                                                        for result, child in zip(child_results, children)])
                             self._save(key, facts)
                             results[key] = facts
                             continue
-                        self.failures[key] = (exc.status_code, exc.detail)
+                        dependency = {"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}
+                        exc.failed_dependency = dependency
+                        self.failures[key] = (exc.status_code, exc.detail, dependency)
                         raise
                     facts = observed[chunk["ref"]]
                     self._save(key, facts)
@@ -568,7 +574,9 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             for chunk, outcome in zip(batch, outcomes):
                 if isinstance(outcome, BaseException):
                     if isinstance(outcome, HTTPException):
-                        failed_dependency = {"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}
+                        failed_dependency = getattr(outcome, "failed_dependency", None) or {
+                            "path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]
+                        }
                         ranges = f"{chunk['path']}:{chunk['range']}"
                         raise HTTPException(outcome.status_code, f"{outcome.detail} 未核实区间：{ranges}") from outcome
                     raise outcome
