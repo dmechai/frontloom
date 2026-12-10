@@ -1075,6 +1075,7 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
 
 async def logged_inventory(payload, request, row):
     pid = payload.project_id
+    inventory_deadline = asyncio.get_running_loop().time() + 300
     owner = (workspace_data(), pid)
     if pid in plan_jobs or owner in active_source_reads:
         raise HTTPException(409, "当前项目正在分析或生成设计图，请稍后重试。")
@@ -1143,8 +1144,13 @@ async def logged_inventory(payload, request, row):
                 progress["active"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "running"
                 try:
+                    candidate_deadline = min(
+                        inventory_deadline,
+                        asyncio.get_running_loop().time() + page_analysis.SOURCE_CANDIDATE_TIMEOUT_SECONDS,
+                    )
                     result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
-                                                               source_cache, INVENTORY_REQUEST_LIMIT)
+                                                               source_cache, INVENTORY_REQUEST_LIMIT,
+                                                               deadline=candidate_deadline)
                 finally:
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started

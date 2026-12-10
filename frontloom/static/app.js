@@ -1577,9 +1577,7 @@ function inventoryEmptyMessage() {
   if (!project) return tr('请先接入项目，盘点后可在这里核对代表模板及源码证据。', 'Connect a project first. Its representative templates and source evidence will appear here after analysis.');
   if (inventoryBusy()) return tr('正在从源码归纳代表模板，结果将在这里显示。', 'Identifying representative templates from source. Results will appear here.');
   const outcome = analysisOutcome?.owner === project ? analysisOutcome.state : '';
-  if (outcome === 'incomplete') return project?.inventory_incomplete_candidates?.length
-    ? tr('本次返回了不完整候选；已核查事实与缺失区间列在上方，重试可继续补齐。', 'This run returned incomplete candidates. Verified facts and missing ranges are listed above; retry to fill the gaps.')
-    : tr('有候选未能完成分析；可重试，已有结果与编辑仍保留。', 'Some candidates could not be analyzed. Retry; existing results and edits are preserved.');
+  if (outcome === 'incomplete') return tr('不完整候选未加入可选范围；请重试分析补齐。', 'Incomplete candidates are not selectable; retry analysis to fill the gaps.');
   if (outcome === 'error') return tr('本次分析未完成，请查看上方错误提示。', 'Analysis did not complete. See the error above.');
   if (outcome === 'ready' || project.inventory_job?.status === 'ready') return tr('分析未返回可用候选。可重新分析，或返回「接入」检查服务器目录和读取权限。', 'Analysis returned no usable candidates. Run it again, or return to Setup to check the server directory and read access.');
   return tr('尚无盘点结果。点击「开始分析」，从源码归纳代表模板。', 'No results yet. Start analysis to identify representative templates from source.');
@@ -1680,7 +1678,11 @@ function renderInventoryStatus() {
   $('inventorySummaryPanel').dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
   const mark = $('inventorySummaryMark');
   mark.dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
-  implementationText(mark.id, state === 'incomplete' ? tr('部分完成', 'Partially complete') : state === 'ready' ? (ready ? tr('分析完成', 'Analysis complete') : pages.length ? tr('结果需核对', 'Results need verification') : tr('无可用候选', 'No usable candidates')) : message);
+  implementationText(mark.id, state === 'incomplete' ? tr('部分完成', 'Partially complete')
+    : state === 'ready' ? (ready ? tr('分析完成', 'Analysis complete') : pages.length ? tr('结果需核对', 'Results need verification') : tr('无可用候选', 'No usable candidates'))
+      : state === 'running' ? tr('分析中', 'Analyzing')
+        : state === 'cancelled' ? tr('已中断', 'Interrupted')
+          : state === 'error' ? tr('未完成', 'Not complete') : tr('待分析', 'Not analyzed'));
   if (state === 'ready' && !ready) implementationText('analysisProgressText', mark.textContent);
   $('inventorySummaryPanel').hidden = !project;
   const analyzedScope = analysis?.scope === 'single' && analysis.target_page

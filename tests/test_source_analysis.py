@@ -91,7 +91,7 @@ def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path,
     monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
 
     class PartialCache:
-        async def analyze(self, run, requested, task, limiter):
+        async def analyze(self, run, requested, task, limiter, **kwargs):
             chunk = requested[0]
             if chunk['ref'] == '0:0:5':
                 error = HTTPException(504, 'source timed out')
@@ -400,6 +400,46 @@ def test_analyze_page_reads_independent_chunks_concurrently(tmp_path, caplog):
     assert [event['event'] for event in persisted] == ['candidate_started', 'candidate_completed']
     assert all(event['run_id'] == parent['run_id'] for event in persisted)
     assert persisted[0]['chunk_ids'] == persisted[1]['chunk_ids']
+
+
+def test_candidate_deadline_returns_partial_facts_as_incomplete(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'index.html').write_text('0123456789')
+    index = Index.scan(root)
+    page = {'stable_key': 'deadline-candidate', 'path': '/', 'route': '/', 'panelId': '',
+            'title': 'Home', 'sources': ['index.html']}
+    chunks = [
+        {'ref': '0:0:5', 'path': 'index.html', 'range': [0, 5], 'lines': [1, 1], 'content': '01234'},
+        {'ref': '0:5:10', 'path': 'index.html', 'range': [5, 10], 'lines': [1, 1], 'content': '56789'},
+    ]
+    monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
+    cancelled = asyncio.Event()
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        chunk = body['chunks'][0]
+        if chunk['ref'] == '0:5:10':
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'verified first half',
+                                             'features': ['retained']}]})
+
+    async def exercise():
+        attempt = analysis.Attempt(tmp_path / 'cache', 'deadline-task')
+        deadline = asyncio.get_running_loop().time() + 0.05
+        result = await analysis.analyze_page(
+            ModelRun('p', 'test', send), index, root, page, [page], {'language': '中文'}, attempt,
+            analysis.SourceCache(tmp_path / 'cache'), asyncio.Semaphore(1), deadline=deadline)
+        assert result['analysis_status'] == 'incomplete'
+        assert result['features'] == ['retained']
+        assert result['source_coverage']['files']['index.html']['read'] == [[0, 5]]
+        assert result['source_coverage']['files']['index.html']['missing'] == [[5, 10]]
+        assert cancelled.is_set()
+
+    asyncio.run(exercise())
 
 
 def test_read_source_batch_cancels_request_at_timeout(monkeypatch):

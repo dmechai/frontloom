@@ -488,6 +488,7 @@ class SourceCache:
 
 SOURCE_REQUEST_TIMEOUT_SECONDS = 60
 SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 120
+SOURCE_CANDIDATE_TIMEOUT_SECONDS = 120
 
 
 async def read_source_batch(run, msg, page, chunks, *, deadline=None):
@@ -583,7 +584,8 @@ def chunks_for(index, root, reasons, fits):
             yield part(a, b)
 
 
-async def analyze_page(run, index, root, page, pages, task, attempt, source_cache=None, request_limiter=None):
+async def analyze_page(run, index, root, page, pages, task, attempt, source_cache=None, request_limiter=None,
+                       deadline=None):
     reasons, gaps = index.selection(page, pages)
     coverage = coverage_for(index, reasons, gaps)
     version = digest([page, coverage, task])
@@ -617,7 +619,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
 
         async def analyze_chunks(batch):
             return await asyncio.gather(*(
-                cache.analyze(run, [chunk], task, limiter) for chunk in batch
+                cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
             ), return_exceptions=True)
 
         for batch in batches(chunks, lambda rows: len(rows) <= 8):

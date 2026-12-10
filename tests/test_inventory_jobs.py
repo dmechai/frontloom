@@ -17,12 +17,14 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
     async def exercise():
         entered, release = asyncio.Event(), asyncio.Event()
         active = peak = 0
+        deadlines = []
 
         async def discover(*args):
             return candidates, 2
 
-        async def analyze(run, index, root, page, pages, task, attempt, *args):
+        async def analyze(run, index, root, page, pages, task, attempt, *args, **kwargs):
             nonlocal active, peak
+            deadlines.append(kwargs['deadline'])
             active += 1
             peak = max(peak, active)
             if active == service.INVENTORY_CONCURRENCY:
@@ -57,6 +59,8 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             release.set()
             assert (await job)['status'] == 'ready'
             assert peak == service.INVENTORY_CONCURRENCY
+            assert len(deadlines) == 11
+            assert all(0 < deadline - asyncio.get_running_loop().time() <= 120 for deadline in deadlines)
             reopened = service.get_project(pid)
             assert reopened['analysis']['repaired_title_count'] == 2
             assert len(reopened['pages']) == 11
@@ -80,7 +84,7 @@ def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tm
     async def discover(*args, **kwargs):
         return [candidate], 0
 
-    async def analyze(*args):
+    async def analyze(*args, **kwargs):
         return candidate | {
             'analysis_status': 'incomplete', 'confidence': 'incomplete',
             'evidence': ['index.html'], 'evidence_refs': [{'path': 'index.html', 'range': [0, 8]}],
