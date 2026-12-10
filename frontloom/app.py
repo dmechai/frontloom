@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
-    model_name: str = "gpt-4o-mini"
+    model_name: str = "gpt-6.2-astra"
     image_model: str = "gpt-image-1"
     isolate_browser_workspaces: bool = False
     allow_browser_channel: bool = False
