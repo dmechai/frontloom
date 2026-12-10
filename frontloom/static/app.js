@@ -288,7 +288,7 @@ function renderInventoryOverview() {
     inventoryFileCount: $('connectedProjectCount').textContent,
     inventoryTypeCount: project ? String(pages.length) : '—',
     inventorySelectedCount: project ? String(picked) : '—',
-    inventoryProgressTypes: project?.analysis ? String(pages.length) : '—',
+    inventoryProgressTypes: pages.length || project?.inventory_job?.status === 'ready' ? String(pages.length) : '—',
     inventoryProgressSelected: project ? String(picked) : '—',
     inventoryProgressBriefs: picked ? `${selected.filter(page => page.document?.trim()).length}/${picked}` : '—',
     inventoryProgressDrafts: picked ? `${selected.filter(hasCurrentDesign).length}/${picked}` : '—',
@@ -649,6 +649,7 @@ $('briefsContinue').onclick = () => {
   notice($('designFeedback'), tr('已进入设计阶段。尚未启动设计稿生成。', 'Design stage opened. Draft generation has not started.'));
   $('design').focus();
 };
+const selectionLocked = () => inventoryBusy() && !project.pages.every(p => p.confidence === 'discovered');
 const inventoryBusy = () => analysisRun?.id === project?.id && Boolean(analysisRun);
 function updateAnalysisScope() {
   const single = currentAnalysisScope() === 'single';
@@ -708,7 +709,7 @@ function updateBriefsNavigation() {
   const designs = selected.filter(hasCurrentDesign).length;
   const approved = selected.filter(page => project?.artifacts?.some(item => item.page_id === page.id && isCurrentApproval(item))).length;
   const states = {
-    inventoryStageStatus: !project ? tr('未开始', 'Not started') : project.analysis ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
+    inventoryStageStatus: inventoryBusy() ? tr('进行中', 'In progress') : project?.inventory_job?.status === 'ready' ? tr('完成', 'Complete') : project?.inventory_job?.status === 'failed' ? tr('未完成', 'Incomplete') : tr('未开始', 'Not started'),
     specStageStatus: !project || !selected.length ? tr('未开始', 'Not started') : project.analysis?.design_brief?.trim() && readyBriefs === selected.length ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
     designStageStatus: (approved === selected.length && selected.length) ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
     writeStageStatus: implementationStageLabel(),
@@ -1256,6 +1257,14 @@ function openProject(data) {
   if (watchingPlan && (watchingPlan.id !== data.id || watchingPlan.version !== data.analysis?.plan_id || watchingPlan.runId !== data.plan_run?.run_id || !planActive(data.plan_run))) stopPlanWatch();
   if (project?.analysis?.plan_id !== data.analysis?.plan_id) $('generationProgress').classList.add('hidden');
   project = data;
+  if (analysisRun && analysisRun.id !== data.id) analysisRun = undefined;
+  const job = data.inventory_job;
+  if (job?.status === 'failed') analysisOutcome = {owner: data, state: 'error', error: job.detail};
+  if (job?.status === 'running' && !inventoryBusy()) {
+    const task = {id: data.id, state: 'running', scope: job.scope, target: job.target, started: Date.now()};
+    analysisRun = task;
+    watchInventory(task);
+  }
   if (planActive(data.plan_run)) watchPlan(data.id, data.analysis.plan_id);
   renderWorkspace();
   if (!implementationBusy && !implementation) restoreImplementation(data.id);
@@ -1297,7 +1306,7 @@ function inventoryEmptyMessage() {
   if (inventoryBusy()) return tr('正在从源码归纳代表模板，结果将在这里显示。', 'Identifying representative templates from source. Results will appear here.');
   const outcome = analysisOutcome?.owner === project ? analysisOutcome.state : '';
   if (outcome === 'error') return tr('本次分析未完成。请检查上方提示并重试。', 'Analysis did not complete. Check the message above and retry.');
-  if (outcome === 'ready' || project.analysis) return tr('分析未返回可用候选。可重新分析，或返回「接入」检查服务器目录和读取权限。', 'Analysis returned no usable candidates. Run it again, or return to Setup to check the server directory and read access.');
+  if (outcome === 'ready' || project.inventory_job?.status === 'ready') return tr('分析未返回可用候选。可重新分析，或返回「接入」检查服务器目录和读取权限。', 'Analysis returned no usable candidates. Run it again, or return to Setup to check the server directory and read access.');
   return tr('尚无盘点结果。点击「开始分析」，从源码归纳代表模板。', 'No results yet. Start analysis to identify representative templates from source.');
 }
 function renderInventoryStatus() {
@@ -1310,7 +1319,7 @@ function renderInventoryStatus() {
   const context = project ? tr(`当前项目：${project.name} · 源码盘点`, `Project: ${project.name} · source inventory`) : tr('尚未连接项目', 'No project connected');
   if ($('briefsProjectContext').textContent !== context) $('briefsProjectContext').textContent = context;
   const task = inventoryBusy() ? analysisRun : analysisOutcome?.owner === project ? analysisOutcome : null;
-  const state = task?.state || (project?.analysis ? 'ready' : 'idle');
+  const state = task?.state || (project?.inventory_job?.status === 'ready' ? 'ready' : 'idle');
   $('analysisProgress').dataset.state = state;
   const resultState = $('inventoryResultState');
   resultState.hidden = state !== 'ready';
@@ -1322,7 +1331,7 @@ function renderInventoryStatus() {
   $('briefsAnalysisMeter').setAttribute('aria-valuetext', state === 'ready' ? '100%' : tr('盘点进行中', 'Inventory in progress'));
   $('briefsAnalysisMeter').setAttribute('aria-label', tr('源码盘点进度', 'Source inventory progress'));
   const scope = task?.scope === 'single' ? tr(`单内容单元：${task.target}`, `Single content unit: ${task.target}`) : tr('全量重设计', 'Whole frontend');
-  const message = state === 'running' ? tr(`正在盘点 · ${scope}`, `Analyzing · ${scope}`)
+  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在盘点 · ${scope}`, `Analyzing · ${scope}`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
     : project ? tr('尚未盘点。请选择分析范围并启动。', 'Not yet analyzed. Choose a scope and start the inventory.')
@@ -1335,7 +1344,7 @@ function renderInventoryStatus() {
   $('retryDesignBriefFromInventory').classList.toggle('hidden', !briefFailed);
   $('briefsElapsed').textContent = state === 'running' ? tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`) : '';
   $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('开始分析 · 进行中', 'Start analysis · In progress') : state === 'error' ? tr('重试分析', 'Retry analysis') : state === 'ready' ? tr('重新分析', 'Run analysis again') : tr('开始分析', 'Start analysis');
-  const hasResults = Boolean(project?.analysis || state === 'ready');
+  const hasResults = Boolean(project?.pages.length || state === 'ready');
   const pages = project?.pages || [];
   const missing = pages.filter(page => !inventorySourceEvidence(page).length).length;
   const summaryPanel = $('inventorySummaryPanel');
@@ -1343,7 +1352,8 @@ function renderInventoryStatus() {
   summaryPanel.dataset.state = pages.length && !missing && state === 'ready' ? 'ready' : 'review';
   $('inventorySummaryMark').textContent = summaryPanel.dataset.state === 'ready' ? '✓' : 'ⓘ';
   const scanCoverage = Number(project?.analysis?.scanned_snippet_count || 0);
-  const lead = !pages.length ? tr(`没有可用候选。本次扫描覆盖 ${scanCoverage} 个文件片段。可重新分析或检查项目接入。`, `No usable candidates. This scan covered ${scanCoverage} file excerpts. Run analysis again or check project setup.`)
+  const provisional = pages.length && pages.every(p => p.confidence === 'discovered');
+  const lead = provisional ? tr(`已发现 ${pages.length} 个候选，可先勾选。源码核查尚未完成。`, `Found ${pages.length} candidates. You can select them while source verification is pending.`) : !pages.length ? tr(`没有可用候选。本次扫描覆盖 ${scanCoverage} 个文件片段。可重新分析或检查项目接入。`, `No usable candidates. This scan covered ${scanCoverage} file excerpts. Run analysis again or check project setup.`)
     : [state !== 'ready' ? tr('以下为已保存的候选；本次分析尚未更新结果。', 'Showing saved candidates; this analysis has not updated the results.') : '',
       tr(`本次扫描覆盖 ${scanCoverage} 个文件片段，共发现 ${pages.length} 个候选内容单元。`, `This scan covered ${scanCoverage} file excerpts and found ${pages.length} candidate content units.`),
       missing ? tr(`其中 ${missing} 条未提供可核查的源码证据。`, `${missing} ${missing === 1 ? 'candidate has' : 'candidates have'} no verifiable source evidence.`) : '',
@@ -1362,10 +1372,10 @@ function renderPageSelectionActions() {
   button.textContent = pageSelectionBusy ? tr('正在更新选择…', 'Updating selection…')
     : selectAll ? tr(`选择全部可用模板（${selectable.length}）`, `Select all available templates (${selectable.length})`)
       : tr('取消全选', 'Clear all selections');
-  button.disabled = !selectable.length || pageSelectionBusy || inventoryBusy() || analysisAdding || sharedBriefBusy;
+  button.disabled = !selectable.length || pageSelectionBusy || selectionLocked() || analysisAdding || sharedBriefBusy;
 }
 $('selectAllPageTypes').onclick = async () => {
-  if (!project || pageSelectionBusy || inventoryBusy() || sharedBriefBusy) return;
+  if (!project || pageSelectionBusy || selectionLocked() || sharedBriefBusy) return;
   const id = project.id;
   const selectable = project.pages.filter(page => page.id);
   const select = selectable.some(page => !page.selected);
@@ -1584,7 +1594,7 @@ function renderPages() {
     const choice = document.createElement('input');
     choice.type = 'checkbox';
     choice.checked = Boolean(page.selected);
-    choice.disabled = !page.id || inventoryBusy() || pageSelectionBusy;
+    choice.disabled = !page.id || selectionLocked() || pageSelectionBusy;
     if (!page.id) {
       const unavailable = node('small', tr('此候选缺少可保存的内容单元记录，暂不可选择。', 'This candidate cannot be selected because it has no saved content-unit record.'));
       unavailable.id = `${title.id}-unavailable`;
@@ -1669,7 +1679,7 @@ function renderPages() {
       } finally {
         choice.removeAttribute('aria-busy');
         pageSelectionBusy = false;
-        for (const input of area.querySelectorAll('input[type="checkbox"]')) input.disabled = input.dataset.selectable !== 'true' || inventoryBusy();
+        for (const input of area.querySelectorAll('input[type="checkbox"]')) input.disabled = input.dataset.selectable !== 'true' || selectionLocked();
         renderAvailability();
         if (choice.isConnected && !choice.disabled && document.activeElement === document.body) {
           (choice.closest('.inventory-type').hidden ? $('briefsSelectedPages') : choice).focus({preventScroll: true});
@@ -2060,25 +2070,48 @@ $('analyzeBtn').onclick = async () => {
   renderPages();
   renderAvailability();
   renderInventoryStatus();
-  const timer = setInterval(() => {
-    if (inventoryBusy()) $('briefsElapsed').textContent = tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`);
-  }, 1000);
   try {
     await api('/analyze/jobs', json('POST', {project_id: id, scope, target_page: target, instructions: $('analysisNotes').value, language}), 'text');
-    let ready = false;
-    for (let attempt = 0; attempt < 300; attempt++) {
-      const job = await api(`/analyze/jobs/${enc(id)}`, {cache: 'no-store'});
-      if (job.status === 'ready') { ready = true; break; }
-      if (job.status === 'failed') throw new Error(job.detail || tr('服务端未提供失败原因。', 'The server did not give a reason.'));
-      if (job.status === 'idle') throw new Error(tr('分析任务已中断。', 'The analysis task was interrupted.'));
+  } catch (error) {
+    if (analysisRun === task) {
+      analysisRun = undefined;
+      showError(error.message);
+      renderWorkspace();
+    }
+    return;
+  }
+  await watchInventory(task, previousPages);
+};
+
+async function watchInventory(task, previousPages = []) {
+  const {id} = task;
+  const current = () => analysisRun === task && project?.id === id;
+  const timer = setInterval(() => {
+    if (current()) $('briefsElapsed').textContent = tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`);
+  }, 1000);
+  try {
+    while (current()) {
+      let job;
+      try {
+        job = await api(`/analyze/jobs/${enc(id)}`, {cache: 'no-store'});
+        if (!current()) return;
+        if (job.status !== 'running') break;
+        if (job.candidate_count !== project.pages.length || job.candidate_key !== project.inventory_job?.candidate_key) {
+          const data = await api(`/projects/${enc(id)}`);
+          if (current()) openProject(data);
+        }
+        task.reconnecting = false;
+      } catch {
+        if (!current()) return;
+        task.reconnecting = true;
+      }
+      renderInventoryStatus();
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
-    if (!ready) throw new Error(tr('等待超时。任务可能仍在运行，可稍后重新打开项目检查。', 'Timed out. The job may still be running; reopen the project later to check.'));
-    if (project?.id === id) {
+    if (current()) {
       const data = await api(`/projects/${enc(id)}`);
-      if (project?.id === id) {
+      if (current()) {
         editingPlan = undefined;
-        analysisOutcome = {owner: data, state: 'ready'};
         const newPageIds = new Set((data.pages || []).map(page => page.id));
         const removedPages = previousPages.filter(page => page.id && !newPageIds.has(page.id));
         const pageChangeNotice = $('inventoryPageChangeNotice');
@@ -2090,18 +2123,17 @@ $('analyzeBtn').onclick = async () => {
       }
     }
   } catch (error) {
-    if (project?.id === id) analysisOutcome = {owner: project, state: 'error', error: error.message};
+    if (current()) analysisOutcome = {owner: project, state: 'error', error: error.message};
   } finally {
     clearInterval(timer);
-    analysisRun = undefined;
+    if (analysisRun === task) analysisRun = undefined;
     if (project?.id === id) {
-      renderPages();
-      renderInventoryStatus();
+      renderWorkspace();
     }
     renderAvailability();
     if (!$('analyzeBtn').disabled && project?.id === id && document.body.dataset.workspaceStage === 'inventory' && document.activeElement === document.body) $('analyzeBtn').focus({preventScroll: true});
   }
-};
+}
 $('addPageBtn').onclick = () => $('pageDialog').showModal();
 $('pageDialog').addEventListener('close', () => {
   if (!$('addPageBtn').disabled && document.activeElement === document.body) $('addPageBtn').focus();

@@ -627,6 +627,15 @@ def project_record(project_id: str) -> dict[str, Any]:
                 filename = artifact.get("filename", "")
                 if re.fullmatch(r"[a-f0-9]{10}\.png", filename):
                     (directory / filename).unlink(missing_ok=True)
+    # 旧版本只保存发现列表，任务中断后仍可恢复候选供用户选择。
+    if not project.get("pages") and not project.get("analysis") and not project.get("source_read_status"):
+        directory = source_directory(project_id)
+        if load_json(directory / "attempt.json").get("pending"):
+            candidates = load_json(directory / "candidates.json")
+            if isinstance(candidates, list) and 0 < len(candidates) <= 100:
+                project["pages"] = discovered_pages(candidates, [])
+                project["source_read_status"] = {"state": "incomplete", "detail": "上次盘点中断，已保留发现的候选。"}
+                save_projects(projects)
     return project
 
 
@@ -790,7 +799,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path), "writable": payload.writable}
     save_projects(projects)
     project = project_record(project_id)
-    return {"id": project_id, **project, "source": source, "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
+    return {"id": project_id, **project, "inventory_job": inventory_status(project_id, project), "source": source, "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
 
 
 def brief_revision(page: dict[str, Any], design_brief: str = "") -> str:
@@ -821,7 +830,7 @@ def get_project(project_id: str) -> dict[str, Any]:
         project = project_record(project_id)
     path = permitted_path(project["path"])
     return {
-        "id": project_id, **project,
+        "id": project_id, **project, "inventory_job": inventory_status(project_id, project),
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project.get("pages", [])],
         "source": verify_source(path),
         "analysis": project.get("analysis", {}) | {"design_brief_stale": bool(project.get("analysis", {}).get("design_brief") and project.get("analysis", {}).get("design_brief_fingerprint") != source_tree_fingerprint(path))},
@@ -891,15 +900,26 @@ def normalize_image_plan(raw, scoped):
     return None if remaining else plan
 
 
-analysis_jobs: dict[str, asyncio.Task] = {}
+def discovered_pages(candidates, previous):
+    saved = {p.get("stable_key"): p for p in previous}
+    return [p | {"id": saved.get(p["stable_key"], {}).get("id") or uuid4().hex[:10],
+                 "selected": bool(saved.get(p["stable_key"], {}).get("selected")),
+                 "confidence": "discovered"} for p in candidates]
+
+
+analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 plan_jobs: dict[str, asyncio.Task] = {}
 
 
 @app.post("/api/analyze/jobs", status_code=202)
 async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, str]:
     project_record(payload.project_id)
+    owner = (workspace_data(), payload.project_id)
+    previous = analysis_jobs.get(owner)
+    if previous and not previous.done():
+        return {"status": "running"}
     task = asyncio.create_task(run_analysis_job(payload, request))
-    analysis_jobs[payload.project_id] = task
+    analysis_jobs[owner] = task
     return {"status": "running"}
 
 
@@ -915,11 +935,28 @@ async def run_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str,
 
 @app.get("/api/analyze/jobs/{project_id}")
 async def analysis_job_status(project_id: str) -> dict[str, Any]:
-    project_record(project_id)
-    task = analysis_jobs.get(project_id)
-    if task is None:
-        return {"status": "idle"}
-    return task.result() if task.done() else {"status": "running"}
+    project = project_record(project_id)
+    status = inventory_status(project_id, project)
+    task = analysis_jobs.get((workspace_data(), project_id))
+    if task and task.done() and not task.cancelled():
+        return task.result()
+    return status
+
+
+def inventory_status(project_id, project):
+    owner = (workspace_data(), project_id)
+    task = analysis_jobs.get(owner)
+    saved = project.get("source_read_status", {})
+    if owner in active_source_reads or (task and not task.done()):
+        return {"status": "running", "candidate_count": len(project.get("pages", [])),
+                "candidate_key": digest([p["id"] for p in project.get("pages", [])]),
+                "scope": saved.get("scope"), "target": saved.get("target")}
+    if task and task.done() and not task.cancelled() and task.result()["status"] == "failed":
+        return task.result()
+    if saved.get("state") in ("running", "incomplete"):
+        return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
+    return {"status": "ready" if saved.get("state") in ("ready", "empty") or
+            project.get("analysis", {}).get("scope") else "idle"}
 
 
 @app.post("/api/analyze")
@@ -943,6 +980,7 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
     active_source_reads.add(owner)
     run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request))
     try:
+        store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
         index = await scan_structure(pid, root)
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
@@ -953,6 +991,14 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
         chosen = page_analysis.focused(pages, target) if target else pages
         if len(chosen) > 100:
             raise HTTPException(422, f"发现 {len(chosen)} 个候选，超过 100 页上限。结构索引已保留，请缩小范围。")
+        preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
+                      for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
+        if preview:
+            current = project_record(pid)
+            if current.get("pages") != project.get("pages"):
+                raise HTTPException(409, "发现候选期间项目已被修改，请重试。")
+            project["pages"] = discovered_pages(chosen, project.get("pages", []))
+            store(pid, {"pages": project["pages"]})
         # 续跑不跨任务或文本渠道。此处只给缓存分区；发送仍由原 chat(request) 选择渠道。
         headers = request.headers if request is not None and settings.allow_browser_channel else {}
         identity = digest([INDEX_VERSION, task, settings.model_name, settings.model_base_url,
@@ -986,6 +1032,14 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
         names = {n for p in analyzed for n in p["evidence"]}
         await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
         current = project_record(pid)
+        if preview:
+            # 盘点期间允许勾选候选。除选择外，仍按原规则检测编辑冲突。
+            selected = {p["id"]: p.get("selected", False) for p in current.get("pages", [])}
+            for p in project["pages"]:
+                if p["id"] in selected:
+                    p["selected"] = selected[p["id"]]
+                    if p["id"] in existing:
+                        existing[p["id"]]["selected"] = p["selected"]
         if pid in plan_jobs or any(current.get(k) != project.get(k) for k in ("pages", "analysis")):
             raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
         prior = project.get("analysis") or {}
@@ -1256,7 +1310,7 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
         raise HTTPException(409, "Confirm the selected page scope before saving page documents.")
     if "design_notes" in payload and not isinstance(payload["design_notes"], str):
         raise HTTPException(422, "Page design notes must be text.")
-    if "selected" in payload and isinstance(payload["selected"], bool) and payload["selected"] != bool(page.get("selected")):
+    if project.get("analysis", {}).get("scope") and "selected" in payload and isinstance(payload["selected"], bool) and payload["selected"] != bool(page.get("selected")):
         analysis = project.get("analysis") or {}
         analysis["inventory_confirmed"] = False
         analysis.pop("confirmed_page_ids", None)
