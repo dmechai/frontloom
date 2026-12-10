@@ -1273,7 +1273,8 @@ function renderProjectForm() {
 
   const target = [projectRequest?.saved?.name, projectRequest?.path].filter(Boolean).join(' · ');
   const feedback = $('projectFeedback');
-  feedback.dataset.state = ['outside', 'source-error', 'error'].includes(state) ? 'error' : state || '';
+  const failed = ['outside', 'source-error', 'server-error', 'error'].includes(state);
+  feedback.dataset.state = failed ? 'error' : state || '';
   let message = '';
   if (state === 'busy') message = projectRequest.saved ? tr(`正在打开… ${target}`, `Opening… ${target}`) : tr(`正在连接… ${target}`, `Connecting… ${target}`);
   if (state === 'success') message = tr(`已核对当前项目 ${currentName}。`, `Checked the current project ${currentName}.`);
@@ -1283,7 +1284,8 @@ function renderProjectForm() {
     message = tr(`无法${projectRequest.saved ? '打开' : '连接'}项目（${target}）。${projectRequest.error} ${action}`, `Could not ${projectRequest.saved ? 'open' : 'connect'} ${target}. ${projectRequest.error} ${action}`);
   }
   if (state === 'outside') message = tr(`目录不在服务器允许范围内（${target}）。请浏览并选择允许的目录。`, `The directory is outside allowed server paths (${target}). Browse and choose an allowed directory.`);
-  if (['outside', 'source-error', 'error'].includes(state) && project) message += tr(` 当前项目：${currentName}。`, ` Current project: ${currentName}.`);
+  if (state === 'server-error') message = tr('服务暂时无法处理请求，请稍后重试。', 'The service cannot process this request right now. Please try again later.');
+  if (failed && project) message += tr(` 当前项目：${currentName}。`, ` Current project: ${currentName}.`);
   implementationText(feedback.id, message);
   implementationText('inventoryProjectLink', project ? tr('切换项目', 'Change project') : tr('连接或打开项目', 'Connect or open project'));
   renderInventoryOverview();
@@ -1438,6 +1440,10 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
       if (!saved) $('projectWritable').checked = false;
     }
   } catch (error) {
+    if (error.status >= 500 && !saved) {
+      projectRequest.state = 'server-error';
+      return;
+    }
     const detail = error.detail || '';
     const outside = error.status === 403 && !/WRITABLE_PROJECT_ROOTS|read.only/i.test(detail)
       && /outside|allowed (?:path|director|root)|PROJECT_ROOTS/i.test(detail);
