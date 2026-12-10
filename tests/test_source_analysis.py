@@ -157,6 +157,44 @@ def test_nested_static_dependency_and_saved_evidence(tmp_path):
     assert any(g['path'] == 'missing.js' for g in index.selection(page, [page])[1])
 
 
+@pytest.mark.parametrize('row,field,reason', [
+    ({'title': '标题'}, 'route', '缺少'),
+    ({'route': '', 'title': '标题'}, 'route', '空白'),
+    ({'path': 12, 'title': '标题'}, 'route', '回退取 path 时，类型不对'),
+    ({'route': ' ' + 'a' * 300, 'title': '标题'}, 'route', '超长'),
+    ({'route': '/'}, 'title', '缺少'),
+    ({'route': '/', 'title': '\t'}, 'title', '空白'),
+    ({'route': '/', 'title': ['私密样例']}, 'title', '类型不对'),
+    ({'route': '/', 'title': '私密样例', 'panelId': None}, 'panelId', '类型不对'),
+    ('私密样例', '条目', '类型不对'),
+])
+@pytest.mark.parametrize('source', ['模型汇总', '本地'])
+def test_candidate_location(tmp_path, caplog, row, field, reason, source):
+    (tmp_path / 'index.html').write_text('<main>首页</main>')
+    index = Index.scan(tmp_path)
+    good = index.entries()
+    proposed, local = (good + [row], good) if source == '模型汇总' else (good, good + [row])
+    run = ModelRun('p', 'test', None)
+    with caplog.at_level('INFO'), pytest.raises(HTTPException) as exc:
+        analysis.reconcile(index, proposed, local, log=run.log)
+    assert exc.value.status_code == 502
+    assert exc.value.detail.startswith(f'{source}候选第 2 条，字段 {field}：')
+    assert reason in exc.value.detail
+    event = json.loads(caplog.records[-1].message)
+    assert (event['candidate_source'], event['candidate_index'], event['field']) == (source, 2, field)
+    assert reason in event['reason']
+    assert '私密样例' not in caplog.text + exc.value.detail
+
+
+def test_candidate_route_boundary_and_fragment(tmp_path):
+    (tmp_path / 'index.html').write_text('<main><section id="cartPanel"></section></main>')
+    index = Index.scan(tmp_path)
+    rows = [{'route': '', 'path': '/' + 'a' * 299, 'title': '长' * 301, 'sources': ['index.html']},
+            {'path': '/#cartPanel', 'title': '购物车', 'panelId': None}]
+    pages = analysis.reconcile(index, rows, index.entries())
+    assert [(p['path'], p['panelId']) for p in pages] == [(rows[0]['path'], ''), ('/#cartPanel', 'cartPanel')]
+
+
 def test_document_part_number_includes_merge():
     events = []
 

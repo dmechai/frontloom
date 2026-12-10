@@ -72,33 +72,70 @@ def normalized_route(index, raw):
     return base + sep + fragment
 
 
-def reconcile(index, proposed, local):
+def reconcile(index, proposed, local, *, log=None):
     merged = {}
 
-    def add(row, observed):
-        raw = row.get("route") or row.get("path")
-        title, panel = row.get("title"), row.get("panelId", "")
-        if not isinstance(raw, str) or not raw.strip() or len(raw) > 300 or not isinstance(title, str) or not title.strip() or not isinstance(panel, str):
-            raise HTTPException(502, "模型返回了无效的路由、面板或标题，未覆盖已有盘点。")
-        path = normalized_route(index, raw)
+    def invalid(source, number, field, reason, status=502):
+        # 任务状态和日志只带定位信息，不带候选值、响应原文或请求参数。
+        if field == "path":
+            field, reason = "route", "回退取 path 时，" + reason
+        if log is not None:
+            log(stage="candidate_validation", candidate_source=source, candidate_index=number, field=field, reason=reason)
+        return HTTPException(status, f"{source}候选第 {number} 条，字段 {field}：{reason}。未覆盖已有盘点。")
+
+    def checked(row, source, number, entries=()):
+        if not isinstance(row, dict):
+            raise invalid(source, number, "条目", "类型不对，应为对象")
+
+        def required_text(key):
+            if key not in row:
+                raise invalid(source, number, key, "缺少必填字段")
+            value = row[key]
+            if not isinstance(value, str):
+                raise invalid(source, number, key, "类型不对，应为字符串")
+            if not value.strip():
+                raise invalid(source, number, key, "内容为空白")
+            return value
+
+        route_key = "path" if not row.get("route") and "path" in row else "route"
+        raw = required_text(route_key)
+        if len(raw) > 300:
+            raise invalid(source, number, route_key, f"超长（{len(raw)} 个字符，上限 300）")
+        title = required_text("title")
+        panel = row.get("panelId", "")
+        # 仅为模型候选补入本地索引已确认的路由片段，再按原规则校验 panelId。
+        if entries and not panel and "#" in raw:
+            doc, frag = normalized_route(index, raw).rsplit("#", 1)
+            if any(e["route"] == route(doc) and e["panelId"] == frag for e in entries):
+                panel = frag
+        if not isinstance(panel, str):
+            raise invalid(source, number, "panelId", "类型不对，应为字符串")
+
+        key = "evidence" if "sources" not in row and "evidence" in row else "sources"
+        seeds = row.get(key, [])
+        if not isinstance(seeds, list):
+            raise invalid(source, number, key, "类型不对，应为源路径列表")
+        if any(not isinstance(p, str) for p in seeds):
+            raise invalid(source, number, key, "源路径列表含非字符串元素")
+        explicit = {p.removeprefix("./") for p in seeds}
+        if explicit - index.files.keys():
+            raise invalid(source, number, key, "引用的源文件不在索引中", 422)
+        return row | {"route": raw, "title": title, "panelId": panel, "sources": explicit}
+
+    def add(row, source, number):
+        path = normalized_route(index, row["route"])
+        title, panel = row["title"], row["panelId"]
         if panel and path.endswith("#" + panel):
             path = route(path[:-(len(panel)+1)])
-        seeds = row.get("sources", row.get("evidence", []))
-        if not isinstance(seeds, list) or any(not isinstance(p, str) for p in seeds):
-            raise HTTPException(502, "结构候选的源路径列表无效。")
-        explicit = {p.removeprefix("./") for p in seeds}
-        missing = explicit - index.files.keys()
-        if missing:
-            raise HTTPException(422, "结构候选引用的源文件不可用：" + "、".join(sorted(missing)))
         # 只接受在 HTML/组件中出现过的真实标识；不要修正大小写或把翻译当成 id。
-        seeds = set(explicit)
+        seeds = set(row["sources"])
         for e in local:
             if e["route"] == path and (not panel or panel == e["panelId"]):
                 seeds.update(e["sources"])
         if panel and not any(panel in index.files[p].get("ids", []) or panel in index.files[p].get("panels", {}) for p in seeds):
-            raise HTTPException(422, f"面板 {panel} 在候选源码中无法核对，请确认路由 {path}。")
-        if not seeds and observed:
-            raise HTTPException(422, f"路由 {path} 缺少可核对的源路径；未读取无关文件。")
+            raise invalid(source, number, "panelId", "在候选源码中无法核对该面板", 422)
+        if not seeds and source == "模型汇总":
+            raise invalid(source, number, "sources", "路由缺少可核对的源路径", 422)
         key = (path, panel)
         target = merged.setdefault(key, {
             "stable_key": digest(key)[:24], "route": path, "path": address(path, panel),
@@ -112,18 +149,12 @@ def reconcile(index, proposed, local):
         if isinstance(uncertainty, list):
             target["uncertainties"] = distinct(target["uncertainties"] + [s for s in uncertainty if isinstance(s, str)])
 
-    for row in proposed:
-        if not isinstance(row, dict):
-            raise HTTPException(502, "模型返回了无效的页面结构。")
-        # 未单列 panelId，但路由片段就是结构索引确认的面板。
-        raw = row.get("route") or row.get("path")
-        if isinstance(raw, str) and not row.get("panelId") and "#" in raw:
-            doc, frag = normalized_route(index, raw).rsplit("#", 1)
-            if any(e["route"] == route(doc) and e["panelId"] == frag for e in local):
-                row = row | {"panelId": frag}
-        add(row, True)
-    for row in local:
-        add(row, False)
+    # 本地条目也用于核对模型候选，先校验再引用，合并时仍保持模型在前。
+    local = [checked(row, "本地", n) for n, row in enumerate(local, 1)]
+    for n, row in enumerate(proposed, 1):
+        add(checked(row, "模型汇总", n, local), "模型汇总", n)
+    for n, row in enumerate(local, 1):
+        add(row, "本地", n)
     return list(merged.values())
 
 
@@ -153,7 +184,7 @@ async def discover(run, index, task):
         if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
             raise HTTPException(502, "结构盘点没有返回 pages 列表。")
         proposed.extend(result["pages"])
-    return reconcile(index, proposed, local)
+    return reconcile(index, proposed, local, log=run.log)
 
 
 def focused(pages, target):
