@@ -158,6 +158,50 @@ def reconcile(index, proposed, local, *, log=None):
     return list(merged.values())
 
 
+async def repair_blank_titles(run, index, proposed, local, language):
+    # entries 已从面板名、HTML title、首个 heading 或文件名推导出本地标题。
+    by_address = {}
+    for entry in local:
+        key = address(entry['route'], entry['panelId'])
+        by_address.setdefault(key, set()).add(entry['title'].strip())
+
+    for row in proposed:
+        if not isinstance(row, dict) or not isinstance(row.get('title'), str) or row['title'].strip():
+            continue
+        raw = row.get('route') or row.get('path')
+        panel = row.get('panelId') or ''
+        if not isinstance(raw, str) or not raw.strip() or len(raw) > 300 or not isinstance(panel, str):
+            continue  # 路由或面板格式交由原校验报错。
+        path = normalized_route(index, raw)
+        titles = by_address.get(address(path, panel), set()) - {''}
+        sources = row.get('sources', row.get('evidence', []))
+        if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+            continue
+        names = {s.removeprefix('./') for s in sources}
+        if names - index.files.keys():
+            continue
+        if len(titles) == 1:
+            row['title'] = next(iter(titles))
+            continue
+        if not titles and not panel and '#' not in path and len(names) == 1:
+            name = next(iter(names))
+            info = index.files[name]
+            row['title'] = (info.get('title') or next(iter(info.get('headings', [])), '') or PurePosixPath(name).stem).strip()
+            if row['title']:
+                continue
+
+        msg = messages(f'仅为给定候选用 {language} 补全简短的页面标题。只返回 JSON {{"title":"..."}}。',
+                       {'route': path, 'panelId': panel, 'sources': sorted(names)})
+        text = await run.call('candidate_title', STRUCTURE_LIMIT, msg)
+        try:
+            answer = parse_json(text)
+        except HTTPException:
+            break  # 保留空值，让整批校验给出原来的候选序号与字段。
+        if not isinstance(answer, dict) or not isinstance(answer.get('title'), str) or not answer['title'].strip():
+            break
+        row['title'] = answer['title'].strip()
+
+
 async def discover(run, index, task):
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
@@ -184,6 +228,7 @@ async def discover(run, index, task):
         if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
             raise HTTPException(502, "结构盘点没有返回 pages 列表。")
         proposed.extend(result["pages"])
+    await repair_blank_titles(run, index, proposed, local, task['language'])
     return reconcile(index, proposed, local, log=run.log)
 
 

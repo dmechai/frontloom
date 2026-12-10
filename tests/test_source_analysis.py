@@ -195,6 +195,47 @@ def test_candidate_route_boundary_and_fragment(tmp_path):
     assert [(p['path'], p['panelId']) for p in pages] == [(rows[0]['path'], ''), ('/#cartPanel', 'cartPanel')]
 
 
+@pytest.mark.parametrize('markup,title', [
+    ('<title>订单</title><h1>详情</h1>', '订单'), ('<main><h1>详情</h1></main>', '详情'), ('<main></main>', 'orders'),
+])
+def test_discover_repairs_blank_title_locally(tmp_path, markup, title):
+    (tmp_path / 'orders.html').write_text(markup)
+
+    async def send(msg):
+        assert 'structure' in json.loads(msg[1]['content'])
+        return json.dumps({'pages': [{'path': '/orders.html', 'title': ' \t', 'recommended': True}]})
+
+    pages = asyncio.run(analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
+    assert len(pages) == 1 and pages[0]['title'] == title and pages[0]['recommended']
+
+
+@pytest.mark.parametrize('reply', ['{"title":"组合页"}', 'not json', '{"title":" "}'])
+def test_discover_repairs_only_blank_candidate_once(tmp_path, reply):
+    for name in ('a.js', 'b.js'):
+        (tmp_path / name).touch()
+    sources = ['a.js', 'b.js']
+    rows = [dict(route=f'/{n}', title=str(n), sources=sources) for n in range(15)]
+    rows[-1]['title'] = '\t'
+    calls = []
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        calls.append(body)
+        if 'structure' in body:
+            return json.dumps({'pages': rows})
+        assert body == {'route': '/14', 'panelId': '', 'sources': sources}
+        return reply
+
+    operation = analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'})
+    if '组合页' in reply:
+        pages = asyncio.run(operation)
+        assert [p['title'] for p in pages] == [str(n) for n in range(14)] + ['组合页']
+    else:
+        with pytest.raises(HTTPException, match='模型汇总候选第 15 条，字段 title：内容为空白。未覆盖已有盘点'):
+            asyncio.run(operation)
+    assert len(calls) == 2
+
+
 def test_document_part_number_includes_merge():
     events = []
 
