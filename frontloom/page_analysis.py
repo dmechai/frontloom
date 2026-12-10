@@ -444,6 +444,13 @@ class SourceCache:
             self._set_partial_error(error, partial_chunks, failed_dependencies)
             self.failures[self._key(chunk, task)] = (error.status_code, detail, dependency,
                                                       partial_chunks, failed_dependencies)
+            run.log(event="source_chunk_partial", stage="page_source", path=chunk["path"],
+                    chunk_id=f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}",
+                    partial_chunk_ids=[f"{part['path']}:{part['range'][0]}:{part['range'][1]}"
+                                       for part in partial_chunks],
+                    failed_ranges=[{"path": part["path"], "ref": part["ref"], "range": part["range"]}
+                                  for part in failed_dependencies],
+                    status=error.status_code, reason="candidate_deadline")
             raise error from exc
 
     async def _analyze(self, run, chunks, task, limiter, split_depth, deadline):
@@ -747,6 +754,8 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                         partial_chunk_ids=[f"{report['path']}:{report['range'][0]}:{report['range'][1]}"
                                            for report in reports],
                         missing_ranges=missing_ranges,
+                        failed_ranges=[{"path": item["path"], "ref": item["ref"], "range": item["range"]}
+                                       for item in failed_chunks],
                         elapsed_ms=round((time.monotonic() - started) * 1000),
                         completed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
                 return item
