@@ -180,7 +180,9 @@ async function api(path, options = {}, relayKind) {
     const detail = typeof result.detail === 'string' ? result.detail : Array.isArray(result.detail) ? result.detail.map(item => item.msg).join(' ') : '';
     const errors = {
       403: detail === 'Project is outside WRITABLE_PROJECT_ROOTS or read-only.' ? tr('该项目目录未开放写入。可取消勾选后以只读方式连接。', 'This project directory is not writable. Uncheck write access to connect read-only.') : detail,
-      413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
+      413: path === '/projects/inspect-upload'
+        ? tr('脚本文件为空或超过 2 MB，请选择有效文件。', 'The script is empty or exceeds 2 MB. Choose a valid file.')
+        : tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
       409: detail.includes('源码证据版本不一致') || detail.includes('源码版本不一致')
         ? tr('源码已更新，建议重新盘点后再生成设计文档。', 'Source files changed. Run inventory again before generating the design brief.')
         : detail,

@@ -2895,17 +2895,17 @@ def restore_partial_write(project_id: str) -> dict[str, Any]:
             if backup.parent != target.parent.resolve() or not backup.is_file():
                 raise HTTPException(409, f"恢复文件不可用：{name}")
             try:
-                current_hash = sha256(target.read_bytes()).hexdigest()
+                current_hash = implementation_file_hash(target)
                 backup_hash = implementation_file_hash(backup)
             except OSError as exc:
                 raise HTTPException(409, f"无法核对恢复前的文件状态：{name}") from exc
             if current_hash not in {failed_hashes.get(name), backup_hash}:
                 raise HTTPException(409, f"{name} 在写回失败后已被修改；为保护新内容，未执行恢复。")
-            validated.append((name, target, backup, current_hash == backup_hash))
+            validated.append((name, target, backup, backup_hash, current_hash == backup_hash))
         restored = []
         temporary = []
         try:
-            for name, target, backup, already_restored in validated:
+            for name, target, backup, backup_hash, already_restored in validated:
                 if already_restored:
                     restored.append(name)
                     continue
@@ -2914,9 +2914,15 @@ def restore_partial_write(project_id: str) -> dict[str, Any]:
                 temporary.append(temp_path)
                 shutil.copyfile(backup, temp_path)
                 temp_path.chmod(target.stat().st_mode & 0o777)
+                try:
+                    latest_hash = implementation_file_hash(target)
+                except OSError as exc:
+                    raise HTTPException(409, f"无法核对恢复前的文件状态：{name}") from exc
+                if latest_hash not in {failed_hashes.get(name), backup_hash}:
+                    raise HTTPException(409, f"{name} 在恢复期间已被修改；为保护新内容，未执行覆盖。")
                 temp_path.replace(target)
                 restored.append(name)
-            for _, _, backup, _ in validated:
+            for _, _, backup, _, _ in validated:
                 backup.unlink(missing_ok=True)
         except OSError as exc:
             raise HTTPException(500, "恢复未能全部完成；可在未编辑相关文件的情况下重试。") from exc
@@ -3029,10 +3035,7 @@ def logged_apply(project_id, payload, row):
                     name = path.relative_to(root).as_posix()
                     rollback_failed.append(name)
                     rollback_backups[name] = str(backup)
-                    try:
-                        recovery_hashes[name] = implementation_file_hash(path)
-                    except OSError:
-                        recovery_hashes[name] = None
+                    recovery_hashes[name] = sha256(plan["files"][name]["after"].encode("utf-8")).hexdigest()
                     rollback_preserve.add(backup)
             partial = bool(rollback_failed)
             implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups, "recovery_hashes": recovery_hashes}

@@ -1135,6 +1135,94 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotEqual(one, two)
         self.assertEqual(one[:2], two[:2])
 
+    def test_real_partial_write_failure_can_be_restored_from_the_known_write_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = root / "first.html", root / "second.html"
+            first.write_text("old first")
+            second.write_text("old second")
+            plan_path = root / "implementation.json"
+            plan_path.write_text(json.dumps({
+                "token": "apply-token", "designs": [], "coverage": [],
+                "files": {
+                    "first.html": {"before": module.sha256(b"old first").hexdigest(), "after": "written first"},
+                    "second.html": {"before": module.sha256(b"old second").hexdigest(), "after": "written second"},
+                },
+            }))
+            project = {"pages": [], "artifacts": [], "writable": True}
+            replace = Path.replace
+            first_replacements = 0
+
+            def fail_write_and_rollback(source, target):
+                nonlocal first_replacements
+                target = Path(target)
+                if target == second:
+                    raise OSError("simulated second file write failure")
+                if target == first:
+                    first_replacements += 1
+                    if first_replacements == 2:
+                        raise OSError("simulated rollback failure")
+                return replace(source, target)
+
+            session_token = module.browser_session.set("real-restore-test")
+            module.implementation_progress.pop(plan_path, None)
+            try:
+                with patch.object(module, "implementation_project", return_value=(project, root, [])), \
+                     patch.object(module, "implementation_plan_file", return_value=plan_path), \
+                     patch.object(module, "quiet_ux_polish", side_effect=lambda files: files), \
+                     patch.object(Path, "replace", fail_write_and_rollback):
+                    with self.assertRaises(module.HTTPException) as failed:
+                        module.logged_apply("real-restore-project", module.ApplyImplementationInput(token="apply-token"), None)
+                self.assertEqual(failed.exception.status_code, 500)
+                progress = module.implementation_progress[plan_path]
+                self.assertEqual(progress["status"], "partial_failure")
+                self.assertEqual(progress["recovery_hashes"]["first.html"], module.sha256(b"written first").hexdigest())
+                with patch.object(module, "implementation_project", return_value=(project, root, [])), \
+                     patch.object(module, "implementation_plan_file", return_value=plan_path):
+                    restored = module.restore_partial_write("real-restore-project")
+                self.assertEqual(restored["status"], "restored")
+                self.assertEqual(first.read_text(), "old first")
+                self.assertEqual(second.read_text(), "old second")
+            finally:
+                module.implementation_progress.pop(plan_path, None)
+                module.browser_session.reset(session_token)
+
+    def test_partial_write_restore_rechecks_for_edits_before_replacing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "index.html"
+            target.write_text("written")
+            backup = root / ".write-backup"
+            backup.write_text("original")
+            session_token = module.browser_session.set("restore-race-test")
+            key = module.implementation_plan_file("restore-race-project")
+            module.implementation_progress[key] = {"status": "partial_failure", "recovery_backups": {"index.html": str(backup)},
+                                                    "recovery_hashes": {"index.html": module.sha256(b"written").hexdigest()}}
+            copy = module.shutil.copyfile
+            def edit_during_restore(source, destination):
+                result = copy(source, destination)
+                target.write_text("saved during recovery")
+                return result
+            try:
+                with patch.object(module, "implementation_project", return_value=({}, root, [])), \
+                     patch.object(module, "implementation_plan_file", return_value=key), \
+                     patch.object(module.shutil, "copyfile", side_effect=edit_during_restore):
+                    with self.assertRaises(module.HTTPException) as raised:
+                        module.restore_partial_write("restore-race-project")
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertEqual(target.read_text(), "saved during recovery")
+                self.assertTrue(backup.exists())
+            finally:
+                module.implementation_progress.pop(key, None)
+                module.browser_session.reset(session_token)
+
+    def test_413_script_upload_copy_is_not_the_image_limit(self):
+        app_source = Path(module.__file__).parent / "static" / "app.js"
+        text = app_source.read_text(encoding="utf-8")
+        self.assertIn("path === '/projects/inspect-upload'", text)
+        self.assertIn("脚本文件为空或超过 2 MB", text)
+        self.assertIn("请选择不超过 10 MiB、2000 万像素的图片。", text)
+
     def test_partial_write_restore_uses_only_recorded_sibling_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
