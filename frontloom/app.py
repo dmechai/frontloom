@@ -1095,7 +1095,13 @@ async def logged_inventory(payload, request, row):
         task = {"scope": payload.scope, "target": target, "language": language,
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
         analysis_progress[(workspace_data(), pid)]["stage"] = "page_discovery"
-        pages, repaired_titles = await page_analysis.discover(run, index, task)
+        def save_discovery_batch(proposed):
+            directory = source_directory(pid)
+            save_json(directory / "candidates.json", proposed)
+            if row is not None:
+                row.update(paths=[str((directory / "candidates.json").relative_to(workspace_data()))],
+                           response={"proposed_candidate_count": len(proposed)})
+        pages, repaired_titles = await page_analysis.discover(run, index, task, on_batch=save_discovery_batch)
         directory = source_directory(pid)
         with run_logs.measure('write_ms'):
             save_json(directory / 'candidates.json', pages)

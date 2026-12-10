@@ -9,6 +9,34 @@ from frontloom.source_index import Index
 from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
 
 
+def test_discovery_falls_back_to_local_entries_when_model_returns_empty_or_stream_breaks(tmp_path):
+    (tmp_path / 'index.html').write_text('<html><head><title>Home</title></head><body><main><h1>Welcome</h1></main></body></html>')
+    (tmp_path / 'app.js').write_text('function boot() {}')
+    (tmp_path / 'about.html').write_text('<html><head><title>About</title></head><body><main>About</main></body></html>')
+    index = Index.scan(tmp_path)
+    calls = 0
+    events = []
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return '{"pages": []}'
+        raise HTTPException(502, '模型生成中断，已重试 1 次。读取上游数据流时连接中断。')
+
+    run = ModelRun('p', 'inventory_full', send)
+    run.log = lambda **fields: events.append(fields)
+    checkpoints = []
+    pages, repaired = asyncio.run(analysis.discover(
+        run, index, {'language': '中文', 'scope': 'full', 'target': ''},
+        on_batch=lambda candidates: checkpoints.append(list(candidates))))
+
+    assert repaired == 0
+    assert any(page['title'] == 'Home' and page['path'] == '/' for page in pages)
+    assert checkpoints and any(event.get('fallback') == 'local_index_entries' for event in events)
+    assert any(event.get('batch_completed') and event.get('batch_candidate_count') == 0 for event in events)
+
+
 def test_late_source_complete_and_gap(tmp_path):
     root = tmp_path / 'repo'
     root.mkdir()

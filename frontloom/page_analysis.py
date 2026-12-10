@@ -216,7 +216,10 @@ async def repair_blank_titles(run, index, proposed, local, language):
     return repaired
 
 
-async def discover(run, index, task):
+DISCOVERY_BATCH_TIMEOUT_SECONDS = 60
+
+
+async def discover(run, index, task, on_batch=None):
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
               "利用路由、导航挂载、标题与主区域，不把普通弹框作为页面。同一路由下独立面板分别返回，逐字照抄 panelId；"
@@ -239,24 +242,42 @@ async def discover(run, index, task):
 
     proposed = []
     discovery_failures = []
+    successful_batches = 0
     for batch in batches(records(), fits, max_items=2):
         try:
-            result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
+            async with asyncio.timeout(DISCOVERY_BATCH_TIMEOUT_SECONDS):
+                result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
             if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
                 raise HTTPException(502, "结构盘点没有返回 pages 列表。")
-            proposed.extend(result["pages"])
+            successful_batches += 1
+            batch_pages = result["pages"]
+            proposed.extend(batch_pages)
+            run.log(stage="page_discovery", batch_completed=True, batch_candidate_count=len(batch_pages),
+                    candidate_count=len(proposed))
+            if on_batch:
+                on_batch(proposed)
+        except TimeoutError:
+            discovery_failures.append(f"候选识别批次超过 {DISCOVERY_BATCH_TIMEOUT_SECONDS} 秒。")
+            run.log(stage="page_discovery", batch_failed=True, error="discovery batch timeout",
+                    timeout_seconds=DISCOVERY_BATCH_TIMEOUT_SECONDS)
         except HTTPException as exc:
-            # Only a final streaming interruption is recoverable here. Connection
-            # failures and malformed responses remain fatal; other batches can
-            # still contribute usable candidates.
+            # A failed stream is isolated; other protocol/validation errors stay fatal.
             if "模型生成中断" not in str(exc.detail):
                 raise
             discovery_failures.append(exc.detail)
             run.log(stage="page_discovery", batch_failed=True, error=exc.detail)
     if not proposed and discovery_failures:
-        raise HTTPException(502, "候选识别请求均中断，未能生成可用候选；请重试。")
+        if successful_batches == 0:
+            raise HTTPException(502, "候选识别请求均中断，未能生成可用候选；请重试。")
+        # Structure batches can contain only implementation files and return no routes.
+        # Keep locally verified route/panel entries if the UI-bearing batch was interrupted.
+        run.log(stage="page_discovery", fallback="local_index_entries",
+                local_candidate_count=len(local), failed_batches=len(discovery_failures))
     repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
-    return reconcile(index, proposed, local, log=run.log), repaired
+    candidates = reconcile(index, proposed, local, log=run.log)
+    if on_batch:
+        on_batch(candidates)
+    return candidates, repaired
 
 
 def focused(pages, target):

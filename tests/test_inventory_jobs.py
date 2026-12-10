@@ -77,7 +77,7 @@ def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tm
     service.save_projects({pid: {'path': str(root), 'pages': []}})
     candidate = {'title': 'Home', 'path': '/', 'route': '/', 'panelId': '', 'stable_key': 'home', 'sources': ['index.html']}
 
-    async def discover(*args):
+    async def discover(*args, **kwargs):
         return [candidate], 0
 
     async def analyze(*args):
