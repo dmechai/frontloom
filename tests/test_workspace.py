@@ -1042,6 +1042,88 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(module.HTTPException):
             module.relay_base("https://relay.invalid/v1")
 
+    def test_unowned_large_sources_are_reduced_to_variables_and_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "globals.css").write_text(":root {\n  --brand: #123456;\n}\n" + ".noise { color: red; }\n" * 1000)
+            (root / "routes.js").write_text("export const routes = [];\n" + "x" * 12000 + "\nrouter.get('/home', handler);\n")
+            (root / "owned.js").write_text("x" * 12000)
+            (root / "owned-ref.js").write_text("y" * 12000)
+            pages = [{"id": "home", "path": "/", "evidence": ["owned.js：页面入口"],
+                      "evidence_refs": [{"path": "owned-ref.js", "sha256": "test"}]}]
+            source = module.implementation_sources(root, ["globals.css", "routes.js", "owned.js", "owned-ref.js"], pages)
+            self.assertIn(":root {", source["globals.css"])
+            self.assertIn("--brand: #123456", source["globals.css"])
+            self.assertNotIn(".noise", source["globals.css"])
+            self.assertIn("router.get('/home', handler)", source["routes.js"])
+            self.assertIn("x" * 12000, source["owned.js"])
+            self.assertIn("y" * 12000, source["owned-ref.js"])
+
+    def test_uploaded_source_is_processed_in_memory_only(self):
+        with TestClient(module.app) as client:
+            before = set(Path(module.settings.data_dir).rglob("*")) if Path(module.settings.data_dir).exists() else set()
+            response = client.post("/api/projects/inspect-upload", content=b"<title>Account</title><h1>Profile</h1>router.get('/account', handler);", headers={"X-Frontloom-Filename": "account.js", "Content-Type": "application/octet-stream"})
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            self.assertEqual(data["title"], "Account")
+            self.assertIn("Profile", data["suggestion"])
+            self.assertEqual(data["route_count"], 1)
+            after = set(Path(module.settings.data_dir).rglob("*")) if Path(module.settings.data_dir).exists() else set()
+            self.assertEqual(before, after)
+
+    def test_scratch_project_can_generate_brief_without_readable_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(module.settings, "allowed_project_roots", tmp), \
+                 patch.object(module.settings, "data_dir", root / "data"), \
+                 patch.object(module, "markdown", new_callable=AsyncMock, return_value="# Confirmed requirements"), \
+                 TestClient(module.app) as client:
+                created = client.post("/api/projects/scratch", json={"title": "预约页面", "purpose": "客户选择服务和时间并提交预约"})
+                self.assertEqual(created.status_code, 200, created.text)
+                project_id = created.json()["id"]
+                self.assertEqual(client.get(f"/api/projects/{project_id}").json()["source"]["indexed_files"], 0)
+                page_id = created.json()["pages"][0]["id"]
+                drafted = client.post(f"/api/pages/{project_id}/{page_id}/document")
+                self.assertEqual(drafted.status_code, 200, drafted.text)
+                self.assertEqual(drafted.json()["document"], "# Confirmed requirements")
+                context = module.markdown.await_args.args[3]
+                self.assertEqual(context["user_confirmed_requirements"], "客户选择服务和时间并提交预约")
+
+    def test_implementation_jobs_are_scoped_to_browser_session(self):
+        first = module.browser_session.set("session-one")
+        try:
+            one = module.implementation_job_key("same-project")
+        finally:
+            module.browser_session.reset(first)
+        second = module.browser_session.set("session-two")
+        try:
+            two = module.implementation_job_key("same-project")
+        finally:
+            module.browser_session.reset(second)
+        self.assertNotEqual(one, two)
+        self.assertEqual(one[:2], two[:2])
+
+    def test_partial_write_restore_uses_only_recorded_sibling_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "index.html"
+            target.write_text("new")
+            backup = root / ".write-backup"
+            backup.write_text("old")
+            session_token = module.browser_session.set("restore-test")
+            key = module.implementation_plan_file("restore-project")
+            module.implementation_progress[key] = {"status": "partial_failure", "recovery_backups": {"index.html": str(backup)}}
+            try:
+                with patch.object(module, "implementation_project", return_value=({}, root, [])), \
+                     patch.object(module, "implementation_plan_file", return_value=key):
+                    result = module.restore_partial_write("restore-project")
+                self.assertEqual(result["status"], "restored")
+                self.assertEqual(target.read_text(), "old")
+                self.assertFalse(backup.exists())
+            finally:
+                module.implementation_progress.pop(key, None)
+                module.browser_session.reset(session_token)
+
     def test_inventory_does_not_truncate_large_project_file_lists(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

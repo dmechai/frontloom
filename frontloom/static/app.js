@@ -181,7 +181,9 @@ async function api(path, options = {}, relayKind) {
     const errors = {
       403: detail === 'Project is outside WRITABLE_PROJECT_ROOTS or read-only.' ? tr('该项目目录未开放写入。可取消勾选后以只读方式连接。', 'This project directory is not writable. Uncheck write access to connect read-only.') : detail,
       413: tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
-      409: detail,
+      409: detail.includes('源码证据版本不一致') || detail.includes('源码版本不一致')
+        ? tr('源码已更新，建议重新盘点后再生成设计文档。', 'Source files changed. Run inventory again before generating the design brief.')
+        : detail,
       422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
       503: detail || tr('请在工作区顶部的「模型设置」填写对应渠道。', 'Configure the corresponding channel in Model settings at the top of the workspace.'),
     };
@@ -347,6 +349,39 @@ let specStartup = 'loading';
 const inventoryEvidenceOpen = new Set();
 const inventoryBriefErrors = new Map();
 const lastInventoryProjectKey = 'frontloom-last-project';
+$('scratchStart').onclick = () => {
+  $('scratchDesignForm').hidden = !$('scratchDesignForm').hidden;
+  if (!$('scratchDesignForm').hidden) $('scratchTitle').focus();
+};
+$('scratchInspectUpload').onclick = async () => {
+  const file = $('scratchFile').files?.[0];
+  if (!file) { $('scratchUploadFeedback').textContent = tr('请先选择一个脚本文件。', 'Choose a script file first.'); return; }
+  const button = $('scratchInspectUpload');
+  button.disabled = true;
+  $('scratchUploadFeedback').textContent = tr('正在临时分析文件…文件不会保存在服务器。', 'Analyzing temporarily… the file will not be stored on the server.');
+  try {
+    const result = await api('/projects/inspect-upload', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Frontloom-Filename': file.name}, body: file});
+    if (!$('scratchTitle').value.trim()) $('scratchTitle').value = result.title;
+    if (result.suggestion) $('scratchPurpose').value = result.suggestion;
+    $('scratchUploadFeedback').textContent = tr(`已提取页面线索；原文件已丢弃。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);
+  } catch (error) {
+    $('scratchUploadFeedback').textContent = error.message || tr('文件分析失败。', 'File analysis failed.');
+  } finally { button.disabled = false; }
+};
+$('scratchDesignForm').onsubmit = async event => {
+  event.preventDefault();
+  const button = $('scratchCreate');
+  button.disabled = true;
+  $('scratchFeedback').textContent = tr('正在准备设计空间…', 'Preparing your design workspace…');
+  try {
+    const data = await api('/projects/scratch', json('POST', {title: $('scratchTitle').value.trim(), purpose: $('scratchPurpose').value.trim()}));
+    openProject(data);
+    location.hash = 'inventory';
+    updateBriefsNavigation();
+  } catch (error) {
+    $('scratchFeedback').textContent = error.message || tr('暂时无法开始，请检查设置后重试。', 'Could not start. Check settings and try again.');
+  } finally { button.disabled = false; }
+};
 $('projectNext').onclick = () => {
   if (projectConnecting || projectSourceState(project) !== 'readable') return;
   location.hash = 'inventory';
@@ -5154,6 +5189,7 @@ async function withImplementationProgress(message, action, operation = 'generate
       implementationText('implementationProgressText', outcome === 'complete' ? tr('✓ 写回完成', '✓ Write complete')
         : outcome === 'partial_failure' ? tr('部分写回失败，请检查受影响的文件。', 'Partial write failure: check the affected files.')
           : tr('写回未完成', 'Write did not complete'));
+      $('restoreWriteBack').classList.toggle('hidden', outcome !== 'partial_failure');
     } else if (operation === 'generate' && outcome === 'cancelled') {
       progress.classList.remove('hidden');
       meter.hidden = true;
@@ -5168,6 +5204,19 @@ async function withImplementationProgress(message, action, operation = 'generate
     if (project && project.id !== id && !implementation) restoreImplementation(project.id);
   }
 }
+
+$('restoreWriteBack').onclick = async () => {
+  if (!project || !await frontloomConfirm(tr('将恢复写回前保存的文件版本。确认继续？', 'Restore the saved pre-write versions of the affected files?'))) return;
+  const button = $('restoreWriteBack');
+  button.disabled = true;
+  try {
+    await api(`/implementation/${enc(project.id)}/restore`, {method: 'POST'});
+    button.classList.add('hidden');
+    notice($('implementationFeedback'), tr('已恢复到写回前。', 'Files restored to their pre-write versions.'));
+  } catch (error) {
+    notice($('implementationFeedback'), error.message || tr('恢复失败，请联系管理员。', 'Restore failed. Contact the administrator.'));
+  } finally { button.disabled = false; }
+};
 
 function implementationJobStatus(id) {
   return api(`/implementation/${enc(id)}/jobs`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});

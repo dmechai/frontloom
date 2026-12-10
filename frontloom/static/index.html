@@ -211,6 +211,21 @@
           <button id="projectNext" class="primary workspace-control" type="button" disabled aria-describedby="projectNextHelp"><span aria-hidden="true">→</span> <span data-en="Open Inventory">进入盘点</span></button>
           <div><p class="setup-help" id="projectNextHelp" role="status">请连接项目并确认源码可读。</p><p class="setup-help" data-en="Inventory identifies representative templates. It does not enumerate every route.">盘点用于查找代表性模板，不是完整路由清单。</p></div>
         </div>
+        <div class="scratch-entry">
+          <button id="scratchStart" class="quiet workspace-control" type="button" data-en="Start from scratch">没有现成源码？从零设计</button>
+          <form id="scratchDesignForm" hidden>
+            <label for="scratchTitle" data-en="Page name">页面名称</label>
+            <input id="scratchTitle" class="workspace-control" maxlength="120" required placeholder="例如：客户预约页面">
+            <label for="scratchPurpose" data-en="Who uses it and what do they do?">谁用它做什么</label>
+            <textarea id="scratchPurpose" class="workspace-control" maxlength="4000" required rows="3" placeholder="例如：客户选择服务和时间，提交预约并查看确认信息"></textarea>
+            <label for="scratchFile" data-en="Or upload a script for a temporary analysis">也可以上传脚本，临时提取页面线索</label>
+            <input id="scratchFile" class="workspace-control" type="file" accept=".html,.css,.js,.jsx,.ts,.tsx,.vue,.svelte,.py,text/html,text/css,text/javascript">
+            <button id="scratchInspectUpload" class="quiet workspace-control" type="button" data-en="Analyze selected script">分析所选脚本</button>
+            <p id="scratchUploadFeedback" class="setup-help" role="status"></p>
+            <button id="scratchCreate" class="primary workspace-control" type="submit" data-en="Continue to design">开始设计</button>
+            <p id="scratchFeedback" role="status" class="setup-help"></p>
+          </form>
+        </div>
       </section>
     </section>
     <aside id="projectHistory" class="panel setup-panel setup-history" aria-labelledby="projectHistoryTitle">
@@ -766,6 +781,7 @@
     </div>
     <div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed"></span><button id="stopImplementationPlan" class="quiet" type="button" hidden aria-label="停止生成代码方案">停止生成代码方案</button></div>
     <p id="implementationFeedback" role="status" class="impl-feedback hidden"></p>
+    <button id="restoreWriteBack" class="quiet hidden" type="button" data-en="Restore files to before write-back">恢复到写回前</button>
     <button id="implementationInputToggle" class="quiet impl-action write-disclosure" type="button" aria-expanded="false" aria-controls="implementationInputs" data-en="Proposal input details">查看方案依据</button>
     <div id="implementationInputs" hidden><p id="implementationScope"></p><p id="implementationTargets"></p><p id="handoffIntro"></p><p id="implementationModel"></p><p id="implementationFreshness"></p><div id="handoffGrid"></div></div>
   </section>

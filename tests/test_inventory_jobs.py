@@ -118,7 +118,44 @@ def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tm
         assert saved['inventory_incomplete_candidates'][0]['analysis_status'] == 'incomplete'
         assert saved['inventory_incomplete_candidates'][0]['source_coverage']['missing_ranges'] == [
             {'path': 'index.html', 'range': [8, 16]}]
-        assert saved['pages'] == []
+        assert len(saved['pages']) == 1
+        assert saved['pages'][0]['id'] and saved['pages'][0]['selected'] is False
+        assert saved['pages'][0]['analysis_status'] == 'incomplete'
+        service.analysis_jobs.pop((service.workspace_data(), pid))
+
+    asyncio.run(exercise())
+
+
+def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_path, monkeypatch):
+    pid = 'failed-analysis-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>candidate</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    candidate = {'title': 'Home', 'path': '/', 'route': '/', 'panelId': '', 'stable_key': 'home', 'sources': ['index.html']}
+
+    async def discover(*args, **kwargs):
+        return [candidate], 0
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError('model unavailable')
+
+    monkeypatch.setattr(service.page_analysis, 'discover', discover)
+    monkeypatch.setattr(service.page_analysis, 'analyze_page', fail)
+
+    async def exercise():
+        payload = service.AnalyzeInput(project_id=pid, scope='full')
+        await service.start_analysis_job(payload, SimpleNamespace(headers={}))
+        job = service.analysis_jobs[service.workspace_data(), pid]
+        result = await job
+        saved = service.get_project(pid)
+        assert result['status'] == 'incomplete'
+        assert len(saved['pages']) == 1
+        assert saved['pages'][0]['title'] == 'Home'
+        assert saved['pages'][0]['analysis_status'] == 'incomplete'
+        assert saved['inventory_job']['status'] == 'incomplete'
         service.analysis_jobs.pop((service.workspace_data(), pid))
 
     asyncio.run(exercise())
