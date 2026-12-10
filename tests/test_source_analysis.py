@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from frontloom import page_analysis as analysis
 from frontloom.source_index import Index
-from frontloom.source_requests import DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
+from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
 
 
 def test_late_source_complete_and_gap(tmp_path):
@@ -25,6 +25,7 @@ def test_late_source_complete_and_gap(tmp_path):
             assert size(msg) <= STRUCTURE_LIMIT and 'lateInteraction' not in msg[1]['content']
             return '{"pages":[]}'
         assert size(msg) <= SOURCE_LIMIT
+        assert len(msg[1]['content'].encode()) <= BODY_LIMIT
         chunks.extend(body['chunks'])
         return json.dumps({'observations': [dict(ref=c['ref'], purpose='verified') for c in body['chunks']]})
 
@@ -276,6 +277,32 @@ def test_discover_reports_only_when_all_structure_batches_are_interrupted(tmp_pa
         asyncio.run(analysis.discover(
             ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
 
+
+
+def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
+    cache = analysis.SourceCache(tmp_path)
+    calls = 0
+    task = {'language': '中文'}
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise HTTPException(502, '模型生成中断。')
+
+    async def exercise():
+        run = ModelRun('p', 'test', send)
+        limiter = asyncio.Semaphore(8)
+        results = await asyncio.gather(
+            cache.analyze(run, [chunk], task, limiter),
+            cache.analyze(run, [chunk], task, limiter),
+            return_exceptions=True,
+        )
+        assert all(isinstance(result, HTTPException) for result in results)
+        assert calls == 1
+
+    asyncio.run(exercise())
 
 
 def test_document_part_number_includes_merge():

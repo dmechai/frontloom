@@ -321,6 +321,7 @@ class SourceCache:
     def __init__(self, directory):
         self.directory = directory / "sources"
         self.locks = {}
+        self.failures = {}
 
     def _key(self, chunk, task):
         return digest([chunk["path"], chunk["range"], chunk["content"], task])
@@ -345,17 +346,26 @@ class SourceCache:
         for lock in locks:
             await lock.acquire()
         try:
+            for key in keys:
+                if key in self.failures:
+                    status, detail = self.failures[key]
+                    raise HTTPException(status, detail)
             results = {key: self._load(key) for key in keys}
             missing = [chunk for chunk, key in zip(chunks, keys) if results[key] is None]
             if missing:
                 render = messages(SOURCE_SYSTEM, {"task": task, "chunks": missing})
                 for chunk in missing:
                     single = messages(SOURCE_SYSTEM, {"task": task, "chunks": [chunk]})
-                    async with limiter:
-                        observed = await read_source_batch(run, single, chunk["path"], [chunk])
+                    key = self._key(chunk, task)
+                    try:
+                        async with limiter:
+                            observed = await read_source_batch(run, single, chunk["path"], [chunk])
+                    except HTTPException as exc:
+                        self.failures[key] = (exc.status_code, exc.detail)
+                        raise
                     facts = observed[chunk["ref"]]
-                    self._save(self._key(chunk, task), facts)
-                    results[self._key(chunk, task)] = facts
+                    self._save(key, facts)
+                    results[key] = facts
             return {chunk["ref"]: results[key] for chunk, key in zip(chunks, keys)}
         finally:
             for lock in reversed(locks):
