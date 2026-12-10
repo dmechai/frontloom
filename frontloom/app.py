@@ -34,7 +34,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import brief_material, page_analysis
+from . import brief_material, page_analysis, run_logs
 from .source_index import IGNORE_DIRS, VERSION as INDEX_VERSION, Index, load_json, save_json, source_paths
 from .source_requests import ModelRun, digest, markdown
 
@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     image_model: str = "gpt-image-1"
     isolate_browser_workspaces: bool = False
     allow_browser_channel: bool = False
+    enable_run_logs: bool = True
     allow_private_relay: bool = False
 
     @property
@@ -151,6 +152,14 @@ class VersionedStaticFiles(StaticFiles):
         return response
 
 app.mount("/static", VersionedStaticFiles(directory=Path(__file__).parent / "static"), name="static")
+
+def run_span(task, project_id, stage, **fields):
+    workspace = browser_workspace.get()
+    # 工作区 Cookie 同时是访问凭据，使用稳定指纹关联同一工作区。
+    workspace_id = sha256(workspace.encode()).hexdigest() if workspace else 'shared'
+    return run_logs.span(settings.data_dir / 'logs' if settings.enable_run_logs else None,
+                         task, project_id, workspace_id, stage, **fields)
+
 
 def projects_file() -> Path:
     return workspace_data() / "projects.json"
@@ -317,6 +326,26 @@ def gemini_url(base: str, model: str) -> str:
 
 
 async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, check_status: bool = True, raw_transport_errors: bool = False, **kwargs: Any) -> httpx.Response:
+    parent = run_logs.active.get()
+    if parent is not None and method == 'POST':
+        prompt = kwargs.get('json', kwargs.get('data'))
+        with run_span(parent['task_type'], parent['project_id'], 'relay', model=parent['model'],
+                      page_id=parent.get('page_id'), prompt=prompt) as row:
+            with run_logs.measure('model_ms'):
+                response = await send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs)
+            row.update(response=response.text, http_status=response.status_code)
+            if not response.is_success:
+                row['error'] = f'HTTP {response.status_code}'
+            if check_status:
+                check_relay_response(response)
+            return response
+    response = await send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs)
+    if check_status:
+        check_relay_response(response)
+    return response
+
+
+async def send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs):
     if validate_destination or settings.isolate_browser_workspaces:
         addresses = relay_addresses(url)
         origin = httpx.URL(url)
@@ -335,8 +364,6 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
         if raw_transport_errors:
             raise
         raise HTTPException(504, "模型中继连接失败，请检查网络和服务状态。") from exc
-    if check_status:
-        check_relay_response(response)
     return response
 
 
@@ -508,6 +535,8 @@ async def chat(messages: list[dict[str, str]], request: Request | None = None, *
 
 async def chat_with_channel(messages: list[dict[str, str]], text_channel: ChannelConfig, *, images: tuple[str, ...] = ()) -> str:
     started = time.monotonic()
+    if (row := run_logs.active.get()) is not None:
+        row['model'] = text_channel[2]
     input_bytes = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + sum(len(image) * 3 // 4 for image in images)
     base, api_key, model, protocol = text_channel
     if not api_key:
@@ -868,7 +897,13 @@ async def brief_sources(project_id, project, targets):
 
 
 def brief_run(project_id, stage, request):
-    return ModelRun(project_id, stage, lambda msg: chat(msg, request), begin_plan_text_part)
+    async def ask(messages):
+        with run_span('设计文档', project_id, stage, prompt=messages) as row:
+            answer = await chat(messages, request)
+            if row is not None:
+                row['response'] = answer
+            return answer
+    return ModelRun(project_id, stage, ask, begin_plan_text_part)
 
 
 PLAN_GUIDE = ("Return an ordered image_plan array of {title,paths,reason}. Use familiar page names. "
@@ -968,6 +1003,11 @@ active_source_reads: set[tuple[Path, str]] = set()
 
 
 async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
+    with run_span('盘点', payload.project_id, 'inventory', prompt=payload.model_dump()) as row:
+        return await logged_inventory(payload, request, row)
+
+
+async def logged_inventory(payload, request, row):
     pid = payload.project_id
     owner = (workspace_data(), pid)
     if pid in plan_jobs or owner in active_source_reads:
@@ -987,7 +1027,10 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
         pages = await page_analysis.discover(run, index, task)
         directory = source_directory(pid)
-        save_json(directory / "candidates.json", pages)
+        with run_logs.measure('write_ms'):
+            save_json(directory / 'candidates.json', pages)
+        if row is not None:
+            row.update(paths=[str((directory / 'candidates.json').relative_to(workspace_data()))], response=pages)
         chosen = page_analysis.focused(pages, target) if target else pages
         if len(chosen) > 100:
             raise HTTPException(422, f"发现 {len(chosen)} 个候选，超过 100 页上限。结构索引已保留，请缩小范围。")
@@ -1497,11 +1540,18 @@ def preview_design_prompt(payload: GenerateInput) -> dict[str, str]:
 
 @app.post("/api/designs/generate")
 async def generate_design(payload: GenerateInput, request: Request) -> dict[str, Any]:
+    with run_span('图片生成', payload.project_id, 'image', page_id=payload.page_id, prompt=payload.prompt) as row:
+        return await logged_design(payload, request, row)
+
+
+async def logged_design(payload, request, row):
     project = project_record(payload.project_id)
     if (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
         raise HTTPException(409, "Confirm the selected page scope before creating designs.")
     prompt, metadata, reference = design_request(payload)
     base, api_key, image_model, protocol = channel(request, "image")
+    if row is not None:
+        row.update(model=image_model, prompt=prompt, reference_path=reference.name if reference else None)
     if not api_key:
         raise HTTPException(503, "Configure the image relay endpoint and API key in Model settings.")
     if protocol == "gemini":
@@ -1545,7 +1595,11 @@ async def generate_design(payload: GenerateInput, request: Request) -> dict[str,
     valid_page_ids = {page.get("id") for page in project.get("pages", [])}
     if any(page_id not in valid_page_ids for page_id in all_page_ids):
         raise HTTPException(422, "All design pages must belong to this project.")
-    return save_artifact(payload.project_id, payload.page_id, content, prompt, "model", metadata | {"page_ids": all_page_ids})
+    with run_logs.measure('write_ms'):
+        artifact = save_artifact(payload.project_id, payload.page_id, content, prompt, "model", metadata | {"page_ids": all_page_ids})
+    if row is not None:
+        row['paths'] = [str(Path('projects') / payload.project_id / artifact['filename'])]
+    return artifact
 
 
 @app.post("/api/designs/import/{project_id}/{page_id}")
@@ -1984,6 +2038,11 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
 
 
 async def generate_implementation_plan(project_id: str, text_channel: ChannelConfig) -> dict[str, Any]:
+    with run_span('代码生成', project_id, 'plan', model=text_channel[2]) as row:
+        return await logged_implementation_plan(project_id, text_channel, row)
+
+
+async def logged_implementation_plan(project_id, text_channel, row):
     project, root, designs = implementation_project(project_id)
     names, _ = inventory(root)
     pages = [page for page in project["pages"] if page.get("selected")]
@@ -2095,19 +2154,27 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
         page_changes = None
         page_coverage = None
         for attempt in range(4):
-            result = await chat_with_channel(messages, text_channel, images=(page_images[page["id"]],))
-            try:
-                page_changes, page_coverage = apply_page_model_edits(result, page_source, page["id"], page_evidence_paths(page))
-                validation = validate_implementation({name: {"after": text} for name, text in page_changes.items()})
-                break
-            except HTTPException as exc:
-                if "upstream relay returned http" in str(exc.detail).lower():
-                    raise HTTPException(422, f"The upstream relay rejected the complete source context: {exc.detail}") from exc
-                if exc.status_code not in {409, 422, 502}:
-                    raise
-                last_error = str(exc.detail)
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-                last_error = str(exc)
+            with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
+                          page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
+                result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                if unit is not None:
+                    unit['response'] = result
+                try:
+                    page_changes, page_coverage = apply_page_model_edits(result, page_source, page["id"], page_evidence_paths(page))
+                    validation = validate_implementation({name: {"after": text} for name, text in page_changes.items()})
+                    if unit is not None:
+                        unit['proposed_paths'] = list(page_changes)
+                    break
+                except HTTPException as exc:
+                    if "upstream relay returned http" in str(exc.detail).lower():
+                        raise HTTPException(422, f"The upstream relay rejected the complete source context: {exc.detail}") from exc
+                    if exc.status_code not in {409, 422, 502}:
+                        raise
+                    last_error = str(exc.detail)
+                except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                    last_error = str(exc)
+                if unit is not None:
+                    unit['error'] = last_error
             implementation_log("page_attempt", attempt=attempt + 1, parse_result="accepted" if page_changes is not None else "rejected", elapsed_ms=round((time.monotonic() - page_started) * 1000))
             if attempt == 3:
                 raise HTTPException(502, f"页面「{page['title']}」经过 4 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
@@ -2139,10 +2206,13 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
     token = uuid4().hex
     with implementation_lock:
         plan_path = implementation_plan_file(project_id)
-        plan_path.write_text(json.dumps({
-            "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
-            "coverage": coverage_report,
-        }), encoding="utf-8")
+        with run_logs.measure('write_ms'):
+            plan_path.write_text(json.dumps({
+                "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
+                "coverage": coverage_report,
+            }), encoding="utf-8")
+        if row is not None:
+            row.update(paths=[str(plan_path.relative_to(workspace_data()))], proposed_paths=list(files), task_id=task_id)
         for name, change in files.items():
             page_ids = [entry["page_id"] for entry in coverage_report if name in [item.strip() for item in entry["files"].split(",") if item.strip()]]
             implementation_log("proposal_file", file=name, page_ids=page_ids, stage="review_ready", input_bytes=len(source[name].encode("utf-8")), output_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(change["after"].encode("utf-8")).hexdigest())
@@ -2255,6 +2325,11 @@ class ApplyImplementationInput(BaseModel):
 
 @app.post("/api/implementation/{project_id}/apply")
 def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> dict[str, Any]:
+    with run_span('代码生成', project_id, 'apply') as row:
+        return logged_apply(project_id, payload, row)
+
+
+def logged_apply(project_id, payload, row):
     with implementation_lock:
         _, root, designs = implementation_project(project_id)
         plan_path = implementation_plan_file(project_id)
@@ -2297,19 +2372,22 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
                 pair = []
                 staged.append((path, pair))
                 for content in (current, change["after"].encode("utf-8")):
-                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                    with run_logs.measure('write_ms'), tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
                         temporary = Path(tmp.name)
                         pair.append(temporary)
                         tmp.write(content)
                     temporary.chmod(path.stat().st_mode & 0o777)
             for path, (backup, replacement) in staged:
-                replacement.replace(path)
+                with run_logs.measure('write_ms'):
+                    replacement.replace(path)
                 applied.append((path, backup))
                 name = path.relative_to(root).as_posix()
                 change = plan["files"][name]
                 implementation_log("file_write_completed", file=name, page_ids=page_by_file.get(name, []), stage="written", http_status=200, elapsed_ms=round((time.monotonic() - file_started[name]) * 1000), input_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(path.read_bytes()).hexdigest())
                 implementation_progress[plan_path].update({"stage": "writing", "completed": len(applied), "total": len(plan["files"]), "file": name, "task_id": task_id, "status": "writing"})
             plan_path.unlink()
+            if row is not None:
+                row.update(paths=[str(path) for path, _ in applied], task_id=task_id)
         except HTTPException as exc:
             implementation_progress[plan_path] = {"status": "write_failed", "stage": "review_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
             implementation_log("write_rejected", stage="reviewing", http_status=exc.status_code, applied_file_count=len(applied), error_type="HTTPException", rollback="not_needed")
