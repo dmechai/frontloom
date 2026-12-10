@@ -1576,7 +1576,7 @@ function inventoryEmptyMessage() {
   if (!project) return tr('请先接入项目，盘点后可在这里核对代表模板及源码证据。', 'Connect a project first. Its representative templates and source evidence will appear here after analysis.');
   if (inventoryBusy()) return tr('正在从源码归纳代表模板，结果将在这里显示。', 'Identifying representative templates from source. Results will appear here.');
   const outcome = analysisOutcome?.owner === project ? analysisOutcome.state : '';
-  if (outcome === 'error') return tr('本次分析未完成。请检查上方提示并重试。', 'Analysis did not complete. Check the message above and retry.');
+  if (outcome === 'error') return tr('本次分析未完成，请查看上方错误提示。', 'Analysis did not complete. See the error above.');
   if (outcome === 'ready' || project.inventory_job?.status === 'ready') return tr('分析未返回可用候选。可重新分析，或返回「接入」检查服务器目录和读取权限。', 'Analysis returned no usable candidates. Run it again, or return to Setup to check the server directory and read access.');
   return tr('尚无盘点结果。点击「开始分析」，从源码归纳代表模板。', 'No results yet. Start analysis to identify representative templates from source.');
 }

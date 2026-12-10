@@ -248,6 +248,7 @@ def test_discover_keeps_candidates_when_one_structure_batch_is_interrupted(tmp_p
     async def send(msg):
         body = json.loads(msg[1]['content'])
         calls.append(body['structure'])
+        assert len(body['structure']) <= 2
         sources = [row['source'] for row in body['structure']]
         if len(calls) == 2:
             raise HTTPException(502, '模型生成中断，已重试 1 次。读取上游数据流时连接中断。')

@@ -233,7 +233,7 @@ async def discover(run, index, task):
 
     proposed = []
     discovery_failures = []
-    for batch in batches(records(), fits):
+    for batch in batches(records(), fits, max_items=2):
         try:
             result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
             if not isinstance(result, dict) or not isinstance(result.get("pages"), list):

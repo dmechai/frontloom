@@ -85,9 +85,12 @@ class ModelRun:
                  operation_first_text_upper_ms=self.first_upper)
 
 
-def batches(items, fits):
+def batches(items, fits, max_items=None):
     batch = []
     for item in items:
+        if max_items is not None and len(batch) >= max_items:
+            yield batch
+            batch = []
         if not fits([*batch, item]):
             if batch:
                 yield batch
