@@ -321,8 +321,8 @@ SOURCE_SYSTEM = (
 
 class SourceCache:
     """按源码片段和任务复用事实分析；不同候选共享同一份源码请求。"""
-    MAX_TIMEOUT_SPLIT_DEPTH = 2
-    MIN_TIMEOUT_SPLIT_CHARS = 1024
+    MAX_TIMEOUT_SPLIT_DEPTH = 3
+    MIN_TIMEOUT_SPLIT_CHARS = 512
 
     def __init__(self, directory):
         self.directory = directory / "sources"
@@ -349,7 +349,7 @@ class SourceCache:
     @staticmethod
     def _split(chunk, depth):
         text = chunk["content"]
-        if len(text) < 2 * SourceCache.MIN_TIMEOUT_SPLIT_CHARS:
+        if not text or len(text) < 2 * SourceCache.MIN_TIMEOUT_SPLIT_CHARS:
             return []
         middle = len(text) // 2
         newline = text.rfind("\n", max(1, middle - 256), min(len(text), middle + 256))
@@ -446,7 +446,7 @@ async def read_source_batch(run, msg, page, chunks):
                 text = await run.call("page_source", SOURCE_LIMIT, msg, page)
         except TimeoutError as exc:
             run.log(stage="page_source", page=page, timeout_seconds=SOURCE_REQUEST_TIMEOUT_SECONDS,
-                    timeout_retry=0)
+                    timeout_retry=0, chunk_ids=[chunk.get("ref") for chunk in chunks])
             raise HTTPException(504, f"源码片请求超过 {SOURCE_REQUEST_TIMEOUT_SECONDS} 秒，按中继中断处理。") from exc
         try:
             answer = parse_json(text)
@@ -535,6 +535,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
     started = time.monotonic()
     candidate = page.get("stable_key", page.get("path", ""))
     chunk_ids = []
+    failed_dependency = None
     try:
         if gaps:
             run.log(event="candidate_started", stage="page_analysis", candidate_id=candidate,
@@ -567,6 +568,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             for chunk, outcome in zip(batch, outcomes):
                 if isinstance(outcome, BaseException):
                     if isinstance(outcome, HTTPException):
+                        failed_dependency = {"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}
                         ranges = f"{chunk['path']}:{chunk['range']}"
                         raise HTTPException(outcome.status_code, f"{outcome.detail} 未核实区间：{ranges}") from outcome
                     raise outcome
@@ -597,7 +599,9 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
         if candidate:
             run.log(event="candidate_failed", stage="page_analysis", candidate_id=candidate,
                     candidate_path=page.get("path", ""), source_files=sorted(reasons), chunk_ids=chunk_ids,
-                    error_type=type(exc).__name__, elapsed_ms=round((time.monotonic() - started) * 1000),
+                    error_type=type(exc).__name__, error_status=getattr(exc, "status_code", None),
+                    error_detail=getattr(exc, "detail", str(exc)), failed_dependency=failed_dependency,
+                    elapsed_ms=round((time.monotonic() - started) * 1000),
                     failed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
         for n, rec in coverage["files"].items():
             rec["missing"] = subtract(rec["required"], rec["read"])

@@ -367,6 +367,31 @@ def test_source_cache_splits_timed_out_chunk_and_merges_facts(tmp_path, monkeypa
     asyncio.run(exercise())
 
 
+def test_source_cache_splits_depth_two_leaf_on_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
+    cache = analysis.SourceCache(tmp_path)
+    chunk = {'ref': '0:28870:32574', 'path': 'frontloom/static/app.js',
+             'range': [30972, 32574], 'lines': [1, 1], 'content': 'x' * 1602}
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        body = json.loads(msg[1]['content'])
+        part = body['chunks'][0]
+        if len(part['content']) > 810:
+            await asyncio.sleep(0.02)
+        return json.dumps({'observations': [{'ref': part['ref'], 'purpose': 'verified'}]})
+
+    async def exercise():
+        run = ModelRun('p', 'test', send)
+        result = await cache.analyze(run, [chunk], {'language': '中文'}, asyncio.Semaphore(8), split_depth=2)
+        assert result[chunk['ref']]['purpose'] == 'verified'
+        assert calls == 3
+
+    asyncio.run(exercise())
+
+
 def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
     cache = analysis.SourceCache(tmp_path)
     calls = 0
