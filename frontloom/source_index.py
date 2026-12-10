@@ -17,7 +17,7 @@ IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next"
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 2
+VERSION = 3
 
 
 def source_paths(root, *, exclude=None, probe=False):
@@ -250,7 +250,8 @@ def aliases_for(name, text):
 
 
 class Index:
-    def __init__(self, files, aliases=()):
+    def __init__(self, files, aliases=(), *, root_mount=""):
+        self.root_mount = root_mount
         self.files = files
         self.aliases = list(aliases)
         self.web = distinct(posixpath.dirname(n) for n in files if PurePosixPath(n).name == "index.html")
@@ -275,7 +276,7 @@ class Index:
                 continue
             aliases.extend(aliases_for(name, text))
             files[name] = structure(name, text) | {"sha256": sha256(raw).hexdigest()}
-        idx = cls(files, aliases)
+        idx = cls(files, aliases, root_mount=root.name)
         for name, info in files.items():
             deps, gaps, routes = [], [], {}
             for ref in info.pop("raw_refs", []):
@@ -292,7 +293,7 @@ class Index:
                 info["gaps"] = gaps
             if routes:
                 info["routes"] = routes
-        return cls(files, aliases)
+        return cls(files, aliases, root_mount=root.name)
 
     def resolve(self, name, raw):
         ref = unquote(raw.split("?")[0].split("#")[0])
@@ -312,9 +313,10 @@ class Index:
         if ref.startswith(("@/", "~/")):
             bases.extend(["src/" + ref[2:], ref[2:]])
         elif ref.startswith("/"):
+            mount, _, tail = ref[1:].partition("/")
+            if tail and mount == self.root_mount:
+                bases.append(tail)
             bases.extend([ref[1:], "public/" + ref[1:], *(p + "/" + ref[1:] for p in self.web if p)])
-            # 保留挂载点之后的完整子路径，例如 /static/vendor/canvas.js。
-            mount, _, tail = ref.lstrip("/").partition("/")
             bases.extend(posixpath.join(p, tail) for p in self.web
                          if tail and p and PurePosixPath(p).name == mount)
         else:

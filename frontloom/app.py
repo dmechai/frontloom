@@ -844,7 +844,7 @@ async def scan_structure(project_id: str, root: Path) -> Index:
 async def brief_sources(project_id, project, targets):
     root = permitted_path(project["path"])
     cached = await asyncio.to_thread(load_json, source_directory(project_id) / "structure.json")
-    index = (Index(cached["files"], cached.get("aliases", [])) if cached.get("version") == INDEX_VERSION
+    index = (Index(cached["files"], cached.get("aliases", []), root_mount=root.name) if cached.get("version") == INDEX_VERSION
              else await scan_structure(project_id, root))
     try:
         material = await asyncio.to_thread(brief_material.materials, index, root, targets, project["pages"])

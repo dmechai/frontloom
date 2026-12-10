@@ -125,6 +125,22 @@ def test_summary_does_not_retry_relay_errors():
     assert run.count == 1
 
 
+def test_source_root_is_static_mount(tmp_path):
+    root = tmp_path / 'static'
+    (root / 'vendor').mkdir(parents=True)
+    deps = ['style.css', 'app.js', 'vendor/design-canvas.js']
+    for name in deps:
+        (root / name).touch()
+    (root / 'index.html').write_text(
+        '<link rel="stylesheet" href="/static/style.css?v=45">'
+        '<script src="/static/app.js"></script>'
+        '<script src="/static/vendor/design-canvas.js?v=4"></script>'
+        '<script src="/static-old/app.js"></script>')
+    info = Index.scan(root).files['index.html']
+    assert info['deps'] == deps
+    assert [gap['ref'] for gap in info['gaps']] == ['/static-old/app.js']
+
+
 def test_nested_static_dependency_and_saved_evidence(tmp_path):
     static = tmp_path / 'frontend' / 'static'
     vendor = static / 'vendor' / 'canvas.js'
