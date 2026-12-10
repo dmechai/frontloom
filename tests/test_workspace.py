@@ -381,6 +381,10 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(saved.status_code, 200, saved.text)
                 stored = client.get(f"/api/projects/{project_id}").json()
                 self.assertEqual(stored["pages"][0]["preservation_rules"], ["Keep top nav"])
+                self.assertEqual(stored["analysis"]["preservation_rules"], ["Keep top nav"])
+                added = client.post("/api/pages", json={"project_id": project_id, "title": "About", "path": "/about"})
+                self.assertEqual(added.status_code, 200)
+                self.assertEqual(added.json()["preservation_rules"], ["Keep top nav"])
                 self.assertEqual(stored["analysis"]["creative_freedom"], "Hero area")
                 prompt = module.design_prompt(stored, "home", "")
                 self.assertIn("Keep top nav", prompt)
@@ -721,11 +725,22 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
                 self.assertEqual(source.read_text(), "Changed externally")
                 source.write_text(original)
-                deployment_url = f"/api/implementation/{project}/deploy"
-                self.assertEqual(client.post(deployment_url, json={"token": "unverified"}).status_code, 403)
+                conflicted_project = module.project_record(project)
+                conflicted_project["pages"][0]["conflicts"] = [{"element": "navigation", "contract": "nav navy", "design": "nav green"}]
+                module.store(project, {"pages": conflicted_project["pages"]})
+                self.assertEqual(module.project_record(project)["pages"][0]["conflicts"][0]["element"], "navigation")
+                rejected = client.post(apply_url, json={"token": proposal["token"]})
+                self.assertEqual(rejected.status_code, 422, rejected.text)
+                self.assertIn("1", rejected.json()["detail"])
+                self.assertEqual(source.read_text(), original)
+                conflicted_project = module.project_record(project)
+                conflicted_project["pages"][0]["design_overrides"] = [{"element": "navigation", "decision": "page_exception"}]
+                module.store(project, {"pages": conflicted_project["pages"]})
                 receipt = client.post(apply_url, json={"token": proposal["token"]}).json()
                 self.assertEqual(receipt["files"], ["index.html"])
                 self.assertEqual([item["page_id"] for item in receipt["pages"]], [page])
+                deployment_url = f"/api/implementation/{project}/deploy"
+                self.assertEqual(client.post(deployment_url, json={"token": "unverified"}).status_code, 403)
                 deployment = client.post(deployment_url, json={"token": receipt["deployment_token"]})
                 self.assertEqual(deployment.status_code, 202)
                 job = deployment.json()["job"]

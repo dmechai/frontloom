@@ -857,8 +857,17 @@ def brief_revision(page: dict[str, Any], design_brief: str = "") -> str:
     return sha256(source.encode("utf-8")).hexdigest()
 
 
-def page_view(page: dict[str, Any], design_brief: str = "") -> dict[str, Any]:
-    return page | {"brief_revision": brief_revision(page, design_brief)}
+def page_preservation_rules(project: dict[str, Any], page: dict[str, Any]) -> list[str]:
+    analysis = project.get("analysis") or {}
+    rules = analysis.get("preservation_rules") if "preservation_rules" in analysis else page.get("preservation_rules", [])
+    if not isinstance(rules, list):
+        return []
+    return [item.strip() for item in rules if isinstance(item, str) and item.strip()]
+
+
+def page_view(page: dict[str, Any], design_brief: str = "", preservation_rules: list[str] | None = None) -> dict[str, Any]:
+    rules = preservation_rules if preservation_rules is not None else page.get("preservation_rules", [])
+    return page | {"preservation_rules": rules, "brief_revision": brief_revision(page, design_brief)}
 
 
 @app.get("/api/projects/{project_id}")
@@ -879,7 +888,7 @@ def get_project(project_id: str) -> dict[str, Any]:
     path = permitted_path(project["path"])
     return {
         "id": project_id, **project, "inventory_job": inventory_status(project_id, project),
-        "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project.get("pages", [])],
+        "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
         "source": verify_source(path),
         "analysis": project.get("analysis", {}) | {"design_brief_stale": bool(project.get("analysis", {}).get("design_brief") and project.get("analysis", {}).get("design_brief_fingerprint") != source_tree_fingerprint(path))},
     }
@@ -1141,7 +1150,7 @@ def add_page(payload: PageInput) -> dict[str, Any]:
         analysis.pop("confirmed_page_ids", None)
         updates["analysis"] = analysis
     store(payload.project_id, updates)
-    return page_view(page, project.get("analysis", {}).get("design_brief", ""))
+    return page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page))
 
 
 class PlanRunInput(BriefInput):
@@ -1441,15 +1450,14 @@ def save_design_rules(project_id: str, payload: DesignRulesUpdate) -> dict[str, 
     if not analysis:
         raise HTTPException(422, "Run source inventory before saving design rules.")
     selected = set(payload.model_fields_set)
-    for page in project.get("pages", []):
-        if page.get("selected") and "preservation_rules" in selected:
-            page["preservation_rules"] = payload.preservation_rules
+    if "preservation_rules" in selected:
+        analysis["preservation_rules"] = payload.preservation_rules
     if "creative_freedom" in selected:
         analysis["creative_freedom"] = payload.creative_freedom
     if "strictness" in selected:
         analysis["design_strictness"] = payload.strictness
     store(project_id, {"analysis": analysis, "pages": project.get("pages", [])})
-    return {"pages": [{"id": page["id"], "self_check_status": page.get("self_check_status", "pending_review"), "conflicts": page.get("conflicts", [])} for page in project.get("pages", []) if page.get("selected")], "design_strictness": analysis.get("design_strictness", "standard")}
+    return {"pages": [{"id": page["id"], "self_check_status": page.get("self_check_status", "pending_review"), "conflicts": page.get("conflicts", [])} for page in project.get("pages", []) if page.get("selected")], "design_strictness": analysis.get("design_strictness", "standard"), "preservation_rules": analysis.get("preservation_rules", [])}
 
 
 @app.post("/api/projects/{project_id}/design-conflicts")
@@ -1567,7 +1575,7 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
         "Follow the shared visual contract exactly for all shared elements.",
         scope_instruction,
         f"Functional brief (implement every requirement):\n{page['document']}",
-        f"Preservation rules (hard requirements for this page):\n{json.dumps(page.get('preservation_rules', []), ensure_ascii=False)}",
+        f"Preservation rules (hard requirements for this page):\n{json.dumps(page_preservation_rules(project, page), ensure_ascii=False)}",
         f"Approved page-specific exceptions to the shared contract: {json.dumps(page.get('design_overrides', []), ensure_ascii=False)}",
         f"Creative freedom (areas open to redesign):\n{analysis.get('creative_freedom', '')}",
         _token_constraints(design_system) if isinstance(design_system, dict) else "",
@@ -1617,7 +1625,7 @@ async def generate_design_directions(project_id: str, request: Request, payload:
         raise HTTPException(422, "Select a page and save its brief before generating design directions.")
     text_channel = channel(request, "text")
     language = "Simplified Chinese" if payload.language == "zh" else "English"
-    user_data = {"page": page.get("title"), "brief": page.get("document"), "contract": project.get("analysis", {}).get("design_brief", ""), "preservation_rules": page.get("preservation_rules", [])}
+    user_data = {"page": page.get("title"), "brief": page.get("document"), "contract": project.get("analysis", {}).get("design_brief", ""), "preservation_rules": page_preservation_rules(project, page)}
     messages = [
         {"role": "system", "content": f"Create exactly three genuinely distinct UI design directions in {language}. Each direction must have a short name, visual style, layout concept, suitable scenarios, and style characteristics. Shared contract elements are hard constraints; page-specific composition is flexible. Return only a JSON object with a directions array containing exactly three objects; each object must have name, style, layout, suitable_for, and prompt string fields."},
         {"role": "user", "content": json.dumps(user_data, ensure_ascii=False)},
@@ -1820,6 +1828,25 @@ def writable_root(root: Path) -> bool:
     return (any(root.is_relative_to(allowed) for allowed in roots)
             and os.access(root, os.W_OK | os.X_OK)
             and not os.statvfs(root).f_flag & os.ST_RDONLY)
+
+
+def unresolved_implementation_conflicts(project: dict[str, Any], coverage: list[dict[str, Any]]) -> list[dict[str, str]]:
+    pages = {page.get("id"): page for page in project.get("pages", []) if page.get("selected")}
+    pending: dict[tuple[str, str, str, str], dict[str, str]] = {}
+    candidates = [(row.get("page_id"), row.get("conflicts", [])) for row in coverage if isinstance(row, dict)]
+    candidates.extend((page_id, page.get("conflicts", [])) for page_id, page in pages.items())
+    for page_id, conflicts in candidates:
+        page = pages.get(page_id)
+        exceptions = page.get("design_overrides", []) if page else []
+        for conflict in conflicts if isinstance(conflicts, list) else []:
+            if not isinstance(conflict, dict):
+                continue
+            element = str(conflict.get("element") or "")
+            if any(isinstance(item, dict) and item.get("element") == element for item in exceptions):
+                continue
+            key = (str(page_id or ""), element, str(conflict.get("contract") or ""), str(conflict.get("design") or ""))
+            pending[key] = {"page_id": key[0], "element": element}
+    return list(pending.values())
 
 
 def implementation_project(project_id: str) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
@@ -2248,7 +2275,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 "target_page": {"id": page["id"], "title": page["title"], "path": page.get("path", ""),
                                 "source_evidence": sorted(page_evidence_paths(page)),
                                 "functional_brief": page.get("document", ""),
-                                "preservation_rules": page.get("preservation_rules", []),
+                                "preservation_rules": page_preservation_rules(project, page),
                                 "approved_page_exceptions": page.get("design_overrides", []),
                                 "creative_freedom": analysis.get("creative_freedom", ""),
                                 "design_strictness": analysis.get("design_strictness", "standard")},
@@ -2469,13 +2496,16 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
 
 def logged_apply(project_id, payload, row):
     with implementation_lock:
-        _, root, designs = implementation_project(project_id)
+        project, root, designs = implementation_project(project_id)
         plan_path = implementation_plan_file(project_id)
         if not plan_path.is_file():
             raise HTTPException(409, "Generate and review a code proposal first.")
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         if plan["token"] != payload.token or plan["designs"] != [item["id"] for item in designs]:
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
+        unresolved = unresolved_implementation_conflicts(project, plan.get("coverage", []))
+        if unresolved:
+            raise HTTPException(422, f"写回前请先裁决 {len(unresolved)} 项未解决的设计冲突。")
         task_id = plan.get("task_id") or uuid4().hex
         implementation_task_context.set(task_id)
         implementation_page_context.set(None)

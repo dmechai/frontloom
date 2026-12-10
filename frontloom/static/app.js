@@ -15,6 +15,7 @@ let designStartedAt = 0;
 let implementationStartedAt = 0;
 let longWaitKind = '';
 let generationAbort;
+let directionWaitTimeout;
 let longWaitTimer;
 let reviewedDesignId;
 let singleDesign = true;
@@ -253,7 +254,11 @@ function stopLongWait() {
 $('continueLongWait').onclick = stopLongWait;
 $('stopLongWait').onclick = async () => {
   const kind = longWaitKind;
-  if (kind === 'design-request') generationAbort?.abort();
+  if (kind === 'design-request' || kind === 'design-directions') generationAbort?.abort();
+  if (kind === 'design-directions') {
+    clearTimeout(directionWaitTimeout);
+    directionWaitTimeout = undefined;
+  }
   if (kind === 'plan' && project) await api(`/projects/${enc(project.id)}/image-plan/cancel`, json('POST', {})).catch(() => {});
   if (kind === 'implementation' && project) await api(`/implementation/${enc(project.id)}/jobs/cancel`, json('POST', {})).catch(() => {});
   stopLongWait();
@@ -1032,7 +1037,8 @@ function renderAvailability() {
       ? tr('全新设计：不会引用已有设计稿。', 'New design: no existing design image will be used.')
     : referenceId ? tr('细修模式已选择底稿。', 'Refinement mode has a reference selected.')
     : tr('当前目标暂无可用设计稿，可先生成或导入。', 'No usable design exists for the current target. Generate or import one first.');
-  $('designGenerateHelp').textContent = !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
+  $('designGenerateHelp').textContent = directionMissing ? tr('请先选择一个设计方向。', 'Choose a design direction first.')
+    : !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
     : !imageOk ? $('imageModelHint').textContent : !hasSharedBrief ? $('sharedBriefDesignHint').textContent
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : missingNotes ? tr('请输入细修要求。', 'Enter revision instructions.') : '';
@@ -2609,12 +2615,21 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   const pageId = $('designTarget').value;
   if (!pageId || !project?.pages.find(page => page.id === pageId)?.document?.trim()) throw new Error(tr('请先选择目标页面并保存页面简报。', 'Select a target page and save its brief first.'));
   implementationText('designDirectionsStatus', tr('正在生成 2–3 个设计方向…', 'Generating 2–3 design directions…'));
-  generationAbort = new AbortController();
+  const controller = new AbortController();
+  generationAbort = controller;
   const directionsStarted = Date.now();
-  setTimeout(() => { if (generationAbort && Date.now() - directionsStarted >= 300000) startLongWait('design-request', directionsStarted); }, 300000);
-  const result = await api(`/projects/${enc(project.id)}/design-directions`, {...json('POST', {page_id: pageId, language}), signal: generationAbort.signal});
-  generationAbort = undefined;
-  if (longWaitKind === 'design-request') stopLongWait();
+  clearTimeout(directionWaitTimeout);
+  const waitTimeout = setTimeout(() => { if (generationAbort === controller) startLongWait('design-directions', directionsStarted); }, 300000);
+  directionWaitTimeout = waitTimeout;
+  let result;
+  try {
+    result = await api(`/projects/${enc(project.id)}/design-directions`, {...json('POST', {page_id: pageId, language}), signal: controller.signal});
+  } finally {
+    clearTimeout(waitTimeout);
+    if (directionWaitTimeout === waitTimeout) directionWaitTimeout = undefined;
+    if (generationAbort === controller) generationAbort = undefined;
+    if (longWaitKind === 'design-directions') stopLongWait();
+  }
   const choices = $('designDirectionChoices');
   choices.replaceChildren(node('legend', tr('选择一个 AI 设计方向', 'Choose an AI design direction')));
   result.directions.forEach((direction, index) => {
@@ -2634,7 +2649,10 @@ $('preservationRules').onchange = $('creativeFreedom').onchange = () => persistD
 async function persistDesignRules() {
   if (!project?.id || !project.analysis) return;
   const preservation_rules = $('preservationRules').value.split(/\n/).map(value => value.trim()).filter(Boolean);
-  await api(`/projects/${enc(project.id)}/design-rules`, json('PATCH', {preservation_rules, creative_freedom: $('creativeFreedom').value.trim(), strictness: $('designStrictness').value}));
+  const creative_freedom = $('creativeFreedom').value.trim();
+  const design_strictness = $('designStrictness').value;
+  await api(`/projects/${enc(project.id)}/design-rules`, json('PATCH', {preservation_rules, creative_freedom, strictness: design_strictness}));
+  project.analysis = {...project.analysis, preservation_rules, creative_freedom, design_strictness};
 }
 
 function designPayload() {
@@ -3045,7 +3063,7 @@ function renderArtifacts() {
   if (pages.length < 2) overview = false;
   $('designNotes').dataset.pageId = page?.id || '';
   if (!['preservationRules', 'creativeFreedom', 'designStrictness'].includes(document.activeElement?.id)) {
-    $('preservationRules').value = (page?.preservation_rules || []).join('\n');
+    $('preservationRules').value = (project?.analysis?.preservation_rules ?? page?.preservation_rules ?? []).join('\n');
     $('creativeFreedom').value = project?.analysis?.creative_freedom || '';
     $('designStrictness').value = project?.analysis?.design_strictness || 'standard';
   }
@@ -3841,10 +3859,29 @@ $('planBriefLink').onclick = event => {
   location.hash = 'spec';
 };
 
+function unresolvedImplementationConflicts(proposal) {
+  const pending = new Map();
+  const pages = new Map((project?.pages || []).filter(page => page.selected).map(page => [page.id, page]));
+  const candidates = [...(proposal?.coverage || []).map(row => [row.page_id, row.conflicts || []])];
+  for (const [pageId, page] of pages) candidates.push([pageId, page.conflicts || []]);
+  for (const [pageId, conflicts] of candidates) {
+    const page = pages.get(pageId);
+    for (const conflict of Array.isArray(conflicts) ? conflicts : []) {
+      if (!conflict || typeof conflict !== 'object') continue;
+      const element = String(conflict.element || '');
+      if ((page?.design_overrides || []).some(item => item.element === element)) continue;
+      const key = JSON.stringify([pageId, element, conflict.contract || '', conflict.design || '']);
+      pending.set(key, {page_id: pageId, element});
+    }
+  }
+  return [...pending.values()];
+}
+
 function updateImplementationControls() {
   const selected = handoffPages();
   const remaining = selected.filter(page => !handoffApproval(page));
   const proposal = project && implementation?.projectId === project.id ? implementation : undefined;
+  const unresolvedConflictCount = unresolvedImplementationConflicts(proposal).length;
   const inputs = implementationInputs();
   if (proposal?.inputs && !proposal.invalid) {
     if (proposal.inputs.scope !== inputs.scope) proposal.invalid = 'scope';
@@ -3908,7 +3945,7 @@ function updateImplementationControls() {
   implementationText('planImplementation', generatingProposal ? tr('正在生成或查询方案…', 'Generating or checking proposal…') : generationIssue ? tr('重试生成代码方案', 'Retry code proposal') : proposal ? tr('重新生成代码方案', 'Regenerate code proposal') : tr('生成代码方案', 'Generate code proposal'));
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
   implementationText('implementationJobHelp', planFacts.next);
-  $('applyImplementation').disabled = !onImplementationReview() || projectConnecting || implementationBusy || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
+  $('applyImplementation').disabled = !onImplementationReview() || projectConnecting || implementationBusy || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length || unresolvedConflictCount > 0;
   implementationText('applyImplementation', implementationBusy && implementationOperation === 'write' ? tr('正在应用…', 'Applying…') : tr('确认应用…', 'Confirm application…'));
   $('implementationContinueReview').hidden = !proposal;
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
@@ -3917,6 +3954,7 @@ function updateImplementationControls() {
     : typeof project.writable !== 'boolean' ? tr('尚未确认写权限。可继续查看已有差异。', 'Write permission is unverified. Existing diffs remain available.')
       : !writable ? tr('项目为只读，可继续审阅，但不能写入。', 'This project is read-only. Review is available; writing is disabled.')
         : proposal && !proposal.diff.trim() ? tr('此方案没有文件变更。', 'This proposal has no file changes.')
+        : unresolvedConflictCount ? tr(`还有 ${unresolvedConflictCount} 项未裁决的设计冲突；请在对应页面完成裁决后再写回。`, `${unresolvedConflictCount} unresolved design conflict(s) remain. Resolve them on the affected pages before writing.`)
       : implementationBusy || projectConnecting ? tr('请等待当前任务结束。', 'Wait for the current task to finish.')
         : !selected.length ? tr('没有选中的内容单元；请在内容单元盘点中勾选目标内容单元。', 'No content units are selected. Select target content units in inventory.')
           : remaining.length ? tr(`还有内容单元未确认最新版设计：${remaining.map(page => page.title).join('、')}。`, `Approve the latest designs for these content units: ${remaining.map(page => page.title).join(', ')}.`)
@@ -4051,7 +4089,15 @@ function implementationList(id, entries, paths = false) {
 async function resolveDesignConflict(page, conflict, decision) {
   const body = {page_id: page.page_id, element: conflict.element || '页面元素', contract: conflict.contract || '', design: conflict.design || '', decision};
   const titles = {page_exception: tr('记录本页例外', 'Record page exception'), revise_design: tr('返回修改设计稿', 'Return to revise the design'), update_contract: tr('更新共享契约', 'Update shared contract')};
-  if (!await frontloomConfirm(`${titles[decision]}：${body.element}？`)) return;
+  if (decision === 'update_contract') {
+    const message = tr(`更新共享契约「${body.element}」？此操作会撤销所有已审批设计稿，需要重新审批。`, `Update the shared contract for “${body.element}”? This will revoke all approved designs, which will need to be approved again.`);
+    if (!await frontloomConfirm(message)) return;
+  } else {
+    const impact = decision === 'page_exception'
+      ? tr('此例外只应用于当前内容单元。', 'This exception applies only to the current content unit.')
+      : tr('这会返回当前内容单元的设计稿；重新确认后再生成代码方案。', 'This returns you to the current content unit’s design; approve the revision before generating another code proposal.');
+    if (!await frontloomConfirm(`${titles[decision]}：${body.element}？\n\n${impact}`)) return;
+  }
   await api(`/projects/${enc(project.id)}/design-conflicts`, json('POST', body));
   if (decision === 'page_exception') {
     const target = project.pages.find(item => item.id === page.page_id);
@@ -5085,6 +5131,12 @@ $('implementationConfirmApply').onclick = async () => {
   const dialog = $('implementationConfirm');
   const proposal = updateImplementationControls();
   if (!dialog.open) return;
+  const unresolved = unresolvedImplementationConflicts(proposal);
+  if (unresolved.length) {
+    dialog.close();
+    notice($('implementationFeedback'), tr(`仍有 ${unresolved.length} 项设计冲突未裁决，未提交写回。`, `${unresolved.length} design conflict(s) remain unresolved. No write request was sent.`));
+    return;
+  }
   if ($('applyImplementation').disabled || !proposal || proposal !== implementationConfirmation) {
     dialog.close();
     notice($('implementationFeedback'), tr('确认期间权限或方案已变更，未提交写回。请重新核对。', 'Access or the proposal changed while confirming. No write request was sent.'));
