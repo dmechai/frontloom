@@ -972,7 +972,7 @@ def discovered_pages(candidates, previous):
 
 analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
-INVENTORY_CONCURRENCY = 4
+INVENTORY_CONCURRENCY = 8
 INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(8)
 plan_jobs: dict[str, asyncio.Task] = {}
 
@@ -1106,7 +1106,10 @@ async def logged_inventory(payload, request, row):
         attempt = page_analysis.Attempt(directory, identity)
         analyzed = []
         progress = analysis_progress[(workspace_data(), pid)]
-        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None)
+        source_cache = page_analysis.SourceCache(directory)
+        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None,
+                        started=0, batches_completed=0, batches_total=None,
+                        candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
         for page in chosen:
             page["focus"] = bool(target)
         semaphore = asyncio.Semaphore(INVENTORY_CONCURRENCY)
@@ -1115,26 +1118,31 @@ async def logged_inventory(payload, request, row):
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
             started = time.monotonic()
-            async with semaphore, INVENTORY_REQUEST_LIMIT:
-                result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt)
+            async with semaphore:
+                result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
+                                                           source_cache, INVENTORY_REQUEST_LIMIT)
             elapsed = time.monotonic() - started
             progress["completed"] += 1
             progress["active"] = max(0, progress["active"] - 1)
+            progress["candidate_status"][page.get("stable_key", str(position))] = "ready"
             durations.append(elapsed)
             samples = durations[-10:]
             progress["eta_seconds"] = round(sum(samples) / len(samples) * (progress["total"] - progress["completed"]) / min(INVENTORY_CONCURRENCY, max(1, progress["total"] - progress["completed"]))) if len(samples) >= 3 else None
             progress["recent_durations_seconds"] = samples
             return position, result
-        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None)
         async def tracked(position, page):
+            progress["started"] += 1
             progress["active"] += 1
+            progress["candidate_status"][page.get("stable_key", str(position))] = "running"
             try:
                 return await analyze_one(position, page)
             except asyncio.CancelledError:
+                progress["candidate_status"][page.get("stable_key", str(position))] = "cancelled"
                 progress["active"] = max(0, progress["active"] - 1)
                 raise
             except Exception:
                 progress["failed"] += 1
+                progress["candidate_status"][page.get("stable_key", str(position))] = "failed"
                 progress["active"] = max(0, progress["active"] - 1)
                 raise
         tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
