@@ -362,7 +362,7 @@ $('scratchInspectUpload').onclick = async () => {
   button.disabled = true;
   $('scratchUploadFeedback').textContent = tr('正在临时分析文件…文件不会保存在服务器。', 'Analyzing temporarily… the file will not be stored on the server.');
   try {
-    const result = await api('/projects/inspect-upload', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Frontloom-Filename': file.name}, body: file});
+    const result = await api('/projects/inspect-upload', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Frontloom-Filename': encodeURIComponent(file.name)}, body: file});
     if (!$('scratchTitle').value.trim()) $('scratchTitle').value = result.title;
     if (result.suggestion) $('scratchPurpose').value = result.suggestion;
     $('scratchUploadFeedback').textContent = tr(`已提取页面线索；原文件已丢弃。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);

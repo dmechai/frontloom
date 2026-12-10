@@ -1087,10 +1087,11 @@ class WorkspaceTests(unittest.TestCase):
     def test_uploaded_source_is_processed_in_memory_only(self):
         with TestClient(module.app) as client:
             before = set(Path(module.settings.data_dir).rglob("*")) if Path(module.settings.data_dir).exists() else set()
-            response = client.post("/api/projects/inspect-upload", content=b"<title>Account</title><h1>Profile</h1>router.get('/account', handler);", headers={"X-Frontloom-Filename": "account.js", "Content-Type": "application/octet-stream"})
+            response = client.post("/api/projects/inspect-upload", content=b"<title>Account</title><h1>Profile</h1>router.get('/account', handler);", headers={"X-Frontloom-Filename": "%E9%A1%B5%E9%9D%A2.html", "Content-Type": "application/octet-stream"})
             self.assertEqual(response.status_code, 200, response.text)
             data = response.json()
             self.assertEqual(data["title"], "Account")
+            self.assertEqual(data["filename"], "页面.html")
             self.assertIn("Profile", data["suggestion"])
             self.assertEqual(data["route_count"], 1)
             after = set(Path(module.settings.data_dir).rglob("*")) if Path(module.settings.data_dir).exists() else set()
@@ -1245,6 +1246,7 @@ class WorkspaceTests(unittest.TestCase):
         app_source = Path(module.__file__).parent / "static" / "app.js"
         text = app_source.read_text(encoding="utf-8")
         self.assertIn("path === '/projects/inspect-upload'", text)
+        self.assertIn("'X-Frontloom-Filename': encodeURIComponent(file.name)", text)
         self.assertIn("脚本文件为空或超过 2 MB", text)
         self.assertIn("请选择不超过 10 MiB、2000 万像素的图片。", text)
 

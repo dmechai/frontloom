@@ -858,7 +858,7 @@ def directories(path: str | None = None) -> list[dict[str, str]]:
 
 @app.post("/api/projects/inspect-upload")
 async def inspect_uploaded_source(request: Request) -> dict[str, Any]:
-    filename = request.headers.get("x-frontloom-filename", "source.js")
+    filename = unquote(request.headers.get("x-frontloom-filename", "source.js"))
     suffix = Path(filename).suffix.lower()
     if suffix not in {".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".py"}:
         raise HTTPException(415, "请选择 HTML、CSS、JavaScript、TypeScript 或 Python 脚本。")
