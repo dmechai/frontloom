@@ -1130,7 +1130,6 @@ async def logged_inventory(payload, request, row):
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started
             progress["completed"] += 1
-            progress["active"] = max(0, progress["active"] - 1)
             progress["candidate_status"][page.get("stable_key", str(position))] = "ready"
             durations.append(elapsed)
             samples = durations[-10:]
@@ -1145,12 +1144,13 @@ async def logged_inventory(payload, request, row):
                 raise
             except Exception:
                 progress["failed"] += 1
+                progress["completed"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "failed"
-                raise
+                return None
         tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
         try:
             ordered = await asyncio.gather(*tasks)
-            analyzed = [item for _, item in sorted(ordered)]
+            analyzed = [item for item in ordered if item is not None]
         except asyncio.CancelledError:
             for child in tasks:
                 child.cancel()
@@ -1165,6 +1165,8 @@ async def logged_inventory(payload, request, row):
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         progress["stage"] = "summarizing"
+        if not analyzed:
+            raise HTTPException(502, "所有候选分析均失败，未能生成盘点结果。")
         data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE)
         recommended = [p for p in analyzed if p.get("recommended")][:10] or analyzed[:4]
         for p in analyzed:
