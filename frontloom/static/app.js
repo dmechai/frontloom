@@ -5369,7 +5369,7 @@ async function initializeWorkspace() {
   try { lastId = localStorage.getItem(lastInventoryProjectKey); } catch { /* Storage is optional. */ }
   const last = projectListState === 'ready' && savedProjects?.find(item => String(item.id) === lastId);
   const restoringDesign = designRoutes.has(location.hash);
-  if (!project && !projectConnecting && last && (restoringDesign || ['', '#workspace', '#briefs'].includes(location.hash))) {
+  if (!project && !projectConnecting && last && (restoringDesign || ['', '#workspace', '#briefs', '#inventory'].includes(location.hash))) {
     await connectProject({saved: last, restoringDesign});
   }
   renderVersionReview();
