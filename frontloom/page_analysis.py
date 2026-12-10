@@ -393,6 +393,26 @@ class SourceCache:
                              "range": [start + a, start + b], "lines": lines, "content": text[a:b]})
         return children
 
+    def _cached_subchunks(self, chunk, task, split_depth=0):
+        cached = self._load(self._key(chunk, task))
+        if cached is not None:
+            return [{key: chunk[key] for key in ("path", "ref", "range", "lines")} | {"facts": cached}], []
+        children = self._split(chunk, split_depth) if split_depth < self.MAX_TIMEOUT_SPLIT_DEPTH else []
+        if not children:
+            return [], [{"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}]
+        partial, missing = [], []
+        for child in children:
+            found, gaps = self._cached_subchunks(child, task, split_depth + 1)
+            partial.extend(found)
+            missing.extend(gaps)
+        return partial, missing
+
+    @staticmethod
+    def _set_partial_error(error, partial_chunks, failed_dependencies):
+        error.partial_chunks = partial_chunks
+        error.failed_dependencies = failed_dependencies
+        return error
+
     @staticmethod
     def _merge_facts(parts):
         merged = {}
@@ -415,10 +435,15 @@ class SourceCache:
         except TimeoutError as exc:
             chunk = chunks[0]
             dependency = {"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}
+            partial_chunks, failed_dependencies = self._cached_subchunks(chunk, task, split_depth)
+            if not failed_dependencies:
+                failed_dependencies = [dependency]
             detail = f"源码片分析超过 {SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS} 秒总时限，已停止等待和拆分。"
             error = HTTPException(504, detail)
             error.failed_dependency = dependency
-            self.failures[self._key(chunk, task)] = (error.status_code, detail, dependency)
+            self._set_partial_error(error, partial_chunks, failed_dependencies)
+            self.failures[self._key(chunk, task)] = (error.status_code, detail, dependency,
+                                                      partial_chunks, failed_dependencies)
             raise error from exc
 
     async def _analyze(self, run, chunks, task, limiter, split_depth, deadline):
@@ -435,6 +460,10 @@ class SourceCache:
                     error = HTTPException(status, detail)
                     if metadata and metadata[0]:
                         error.failed_dependency = metadata[0]
+                    if len(metadata) > 1:
+                        error.partial_chunks = metadata[1]
+                    if len(metadata) > 2:
+                        error.failed_dependencies = metadata[2]
                     raise error
             results = {key: self._load(key) for key in keys}
             missing = [chunk for chunk, key in zip(chunks, keys) if results[key] is None]
@@ -459,10 +488,34 @@ class SourceCache:
                                 self.analyze(run, [child], task, limiter, split_depth + 1, deadline) for child in children
                             ), return_exceptions=True)
                             failure = next((result for result in child_results if isinstance(result, BaseException)), None)
+                            partial_chunks, failed_dependencies = [], []
+                            for result, child in zip(child_results, children):
+                                if isinstance(result, BaseException):
+                                    partial_chunks.extend(getattr(result, "partial_chunks", []))
+                                    failed_dependencies.extend(
+                                        getattr(result, "failed_dependencies", None)
+                                        or [getattr(result, "failed_dependency", {
+                                            "path": child["path"], "ref": child["ref"], "range": child["range"]
+                                        })]
+                                    )
+                                else:
+                                    partial_chunks.append({key: child[key] for key in
+                                                           ("path", "ref", "range", "lines")} |
+                                                          {"facts": result[child["ref"]]})
                             if failure is not None:
                                 if isinstance(failure, HTTPException):
-                                    self.failures[key] = (failure.status_code, failure.detail,
-                                                          getattr(failure, "failed_dependency", None))
+                                    dependency = getattr(failure, "failed_dependency", None)
+                                    self.failures[key] = (failure.status_code, failure.detail, dependency,
+                                                          partial_chunks, failed_dependencies)
+                                    self._set_partial_error(failure, partial_chunks, failed_dependencies)
+                                    run.log(event="source_chunk_partial", stage="page_source", path=chunk["path"],
+                                            chunk_id=f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}",
+                                            partial_chunk_ids=[
+                                                f"{part['path']}:{part['range'][0]}:{part['range'][1]}"
+                                                for part in partial_chunks
+                                            ],
+                                            failed_ranges=[part["range"] for part in failed_dependencies],
+                                            status=failure.status_code)
                                 raise failure
                             facts = self._merge_facts([result[child["ref"]]
                                                        for result, child in zip(child_results, children)])
@@ -473,7 +526,8 @@ class SourceCache:
                             "path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]
                         }
                         exc.failed_dependency = dependency
-                        self.failures[key] = (exc.status_code, exc.detail, dependency)
+                        self._set_partial_error(exc, [], [dependency])
+                        self.failures[key] = (exc.status_code, exc.detail, dependency, [], [dependency])
                         raise
                     except TimeoutError:
                         raise
@@ -632,9 +686,18 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                         }
                         if failed_dependency is None:
                             failed_dependency = dependency
-                        failed_chunks.append({"path": dependency["path"], "ref": dependency["ref"],
-                                              "range": dependency["range"], "status": outcome.status_code,
-                                              "detail": outcome.detail})
+                        for partial in getattr(outcome, "partial_chunks", []):
+                            name = partial["path"]
+                            if name not in coverage["files"]:
+                                continue
+                            coverage["files"][name]["read"].append(partial["range"])
+                            reports.append({key: partial[key] for key in ("path", "range", "lines")} |
+                                           {"sha256": index.files[name]["sha256"], "facts": partial["facts"]})
+                        dependencies = getattr(outcome, "failed_dependencies", None) or [dependency]
+                        for failed in dependencies:
+                            failed_chunks.append({"path": failed["path"], "ref": failed["ref"],
+                                                  "range": failed["range"], "status": outcome.status_code,
+                                                  "detail": outcome.detail})
                         continue
                     raise outcome
                 n = chunk["path"]

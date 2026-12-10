@@ -95,7 +95,12 @@ def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path,
             chunk = requested[0]
             if chunk['ref'] == '0:0:5':
                 error = HTTPException(504, 'source timed out')
-                error.failed_dependency = {'path': chunk['path'], 'ref': chunk['ref'], 'range': chunk['range']}
+                error.failed_dependency = {'path': chunk['path'], 'ref': '0:2:5', 'range': [2, 5]}
+                error.partial_chunks = [{
+                    'path': chunk['path'], 'ref': '0:0:2', 'range': [0, 2], 'lines': [1, 1],
+                    'facts': {'purpose': 'verified first part', 'features': ['partial']},
+                }]
+                error.failed_dependencies = [error.failed_dependency]
                 raise error
             return {chunk['ref']: {'purpose': 'verified second half', 'features': ['kept']}}
 
@@ -108,15 +113,15 @@ def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path,
 
     assert result['analysis_status'] == 'incomplete'
     assert result['confidence'] == 'incomplete'
-    assert result['features'] == ['kept']
+    assert result['features'] == ['partial', 'kept']
     assert result['source_coverage']['complete'] is False
-    assert result['source_coverage']['files']['index.html']['read'] == [[5, 10]]
-    assert result['source_coverage']['files']['index.html']['missing'] == [[0, 5]]
+    assert result['source_coverage']['files']['index.html']['read'] == [[0, 2], [5, 10]]
+    assert result['source_coverage']['files']['index.html']['missing'] == [[2, 5]]
     events = [json.loads(line) for path in (tmp_path / 'logs').glob('run-*.jsonl')
               for line in path.read_text().splitlines()]
     candidate_events = [event for event in events if event.get('event') in {'candidate_started', 'candidate_incomplete'}]
     assert [event['event'] for event in candidate_events] == ['candidate_started', 'candidate_incomplete']
-    assert candidate_events[1]['missing_ranges'] == [{'path': 'index.html', 'range': [0, 5]}]
+    assert candidate_events[1]['missing_ranges'] == [{'path': 'index.html', 'range': [2, 5]}]
     assert all(event['run_id'] == parent['run_id'] for event in candidate_events)
 
     saved = json.loads(attempt.file(page).read_text())
@@ -124,12 +129,12 @@ def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path,
     assert saved['page']['analysis_status'] == 'incomplete'
     assert attempt.get(page, saved['version']) is None
     assert coverage['complete'] is False
-    assert coverage['files']['index.html']['read'] == [[5, 10]]
-    assert coverage['files']['index.html']['missing'] == [[0, 5]]
-    assert coverage['observations'][0]['range'] == [5, 10]
-    assert coverage['observations'][0]['facts']['features'] == ['kept']
+    assert coverage['files']['index.html']['read'] == [[0, 2], [5, 10]]
+    assert coverage['files']['index.html']['missing'] == [[2, 5]]
+    assert coverage['observations'][0]['range'] == [0, 2]
+    assert coverage['observations'][0]['facts']['features'] == ['partial']
     assert coverage['failed_dependencies'] == [{
-        'path': 'index.html', 'ref': '0:0:5', 'range': [0, 5], 'status': 504, 'detail': 'source timed out'
+        'path': 'index.html', 'ref': '0:2:5', 'range': [2, 5], 'status': 504, 'detail': 'source timed out'
     }]
 
 
@@ -557,6 +562,58 @@ def test_source_cache_splits_timed_out_chunk_and_merges_facts(tmp_path, monkeypa
         again = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
         assert again == first
         assert calls == 7
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_propagates_successful_split_siblings_with_missing_leaf(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis.SourceCache, 'MAX_TIMEOUT_SPLIT_DEPTH', 2)
+    cache = analysis.SourceCache(tmp_path)
+    task = {'language': '中文'}
+    chunk = {'ref': '0:0:1024', 'path': 'index.html', 'range': [0, 1024],
+             'lines': [1, 1], 'content': 'x' * 1024}
+
+    async def read(run, msg, page, requested, *, deadline=None):
+        part = requested[0]
+        start, end = part['range']
+        if (start, end) in {(0, 1024), (512, 1024), (768, 1024)}:
+            raise HTTPException(504, '源码片请求超过 60 秒，按中继中断处理。')
+        return {part['ref']: {'purpose': f'verified-{start}', 'features': [str(start)]}}
+
+    monkeypatch.setattr(analysis, 'read_source_batch', read)
+
+    async def exercise():
+        run = ModelRun('p', 'test', lambda _: None)
+        with pytest.raises(HTTPException) as caught:
+            await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
+        error = caught.value
+        assert [(item['range'], item['facts']['features']) for item in error.partial_chunks] == [
+            ([0, 512], ['0']), ([512, 768], ['512'])]
+        assert [item['range'] for item in error.failed_dependencies] == [[768, 1024]]
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_deadline_returns_cached_descendant_facts(tmp_path):
+    cache = analysis.SourceCache(tmp_path)
+    task = {'language': '中文'}
+    chunk = {'ref': '0:0:1024', 'path': 'index.html', 'range': [0, 1024],
+             'lines': [1, 1], 'content': 'x' * 1024}
+    left, _ = cache._split(chunk, 0)
+    first_leaf, _ = cache._split(left, 1)
+    cache._save(cache._key(first_leaf, task), {'purpose': 'verified leaf', 'features': ['kept']})
+
+    async def exercise():
+        async def send(_):
+            await asyncio.sleep(1)
+
+        run = ModelRun('p', 'test', send)
+        deadline = asyncio.get_running_loop().time() - 1
+        with pytest.raises(HTTPException) as caught:
+            await cache.analyze(run, [chunk], task, asyncio.Semaphore(1), deadline=deadline)
+        assert [item['range'] for item in caught.value.partial_chunks] == [[0, 256]]
+        assert [item['range'] for item in caught.value.failed_dependencies] == [
+            [256, 512], [512, 768], [768, 1024]]
 
     asyncio.run(exercise())
 
