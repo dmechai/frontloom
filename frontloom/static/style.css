@@ -1737,6 +1737,7 @@ body[data-project-connected="false"] #workspace > :is(#pagesPanel, #designPanel,
 .inventory-scope-line > div { flex: 1 1 112px; }
 .inventory-scope-line label { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 700; }
 .inventory-workbench #analysisScope { display: block; width: 100%; min-height: 40px; padding: 6px 8px; border: 1px solid var(--brief-line); border-radius: 8px; color: var(--brief-ink); }
+.inventory-workbench #analysisScope[hidden] { display: none; }
 .inventory-workbench .inventory-scope .briefs-target { margin-top: 12px; padding: 0; border: 0; }
 .inventory-workbench .inventory-scope .briefs-analysis-state { min-height: 0; padding: 8px; border-radius: 8px; }
 .inventory-workbench .inventory-scope .briefs-analysis-notes summary { min-height: 40px; padding-block: 8px; }
