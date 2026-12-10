@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
-    model_name: str = "gpt-6.2-astra"
+    model_name: str = "gpt-6.2-sol"
     image_model: str = "gpt-image-1"
     isolate_browser_workspaces: bool = False
     allow_browser_channel: bool = False
@@ -992,7 +992,11 @@ async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[st
 async def run_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
     try:
         result = await analyze_project(payload, request)
-        return result if result.get("status") == "cancelled" else {"status": "ready", "result": result}
+        if result.get("status") == "cancelled":
+            return result
+        if result.get("status") == "incomplete":
+            return {key: result[key] for key in ("status", "detail", "progress", "incomplete_count", "failed_count") if key in result}
+        return {"status": "ready", "result": result}
     except asyncio.CancelledError:
         return {"status": "cancelled", "progress": analysis_progress.get((workspace_data(), payload.project_id), {})}
     except HTTPException as exc:
@@ -1022,11 +1026,18 @@ def inventory_status(project_id, project):
         return {"status": "running", "candidate_count": len(project.get("pages", [])),
                 "candidate_key": digest([p["id"] for p in project.get("pages", [])]),
                 "scope": saved.get("scope"), "target": saved.get("target")}
-    if task and task.done() and not task.cancelled() and task.result()["status"] == "failed":
+    if task and task.done() and not task.cancelled() and task.result()["status"] in ("failed", "incomplete"):
         return task.result()
     if saved.get("state") == "cancelled":
         return {"status": "cancelled", "detail": saved.get("detail") or "盘点已中断；已完成项已保留，可重新运行。"}
-    if saved.get("state") in ("running", "incomplete"):
+    if saved.get("state") == "incomplete":
+        candidates = project.get("inventory_incomplete_candidates", [])
+        if candidates or saved.get("failed_count", 0):
+            return {"status": "incomplete", "detail": saved.get("detail"),
+                    "incomplete_count": len(candidates), "failed_count": saved.get("failed_count", 0),
+                    "progress": analysis_progress.get(owner, {})}
+        return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
+    if saved.get("state") == "running":
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or
             project.get("analysis", {}).get("scope") else "idle"}
@@ -1077,7 +1088,8 @@ async def logged_inventory(payload, request, row):
     run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request),
                    log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
     try:
-        store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
+        store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target},
+                    "inventory_incomplete_candidates": []})
         index = await scan_structure(pid, root)
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
@@ -1109,8 +1121,8 @@ async def logged_inventory(payload, request, row):
         analyzed = []
         progress = analysis_progress[(workspace_data(), pid)]
         source_cache = page_analysis.SourceCache(directory)
-        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None,
-                        started=0,
+        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
+                        incomplete=0, incomplete_candidates=[], eta_seconds=None, started=0,
                         candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
         for page in chosen:
             page["focus"] = bool(target)
@@ -1131,7 +1143,16 @@ async def logged_inventory(payload, request, row):
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started
             progress["completed"] += 1
-            progress["candidate_status"][page.get("stable_key", str(position))] = "ready"
+            incomplete = result.get("analysis_status") == "incomplete"
+            progress["candidate_status"][page.get("stable_key", str(position))] = "incomplete" if incomplete else "ready"
+            if incomplete:
+                progress["incomplete"] += 1
+                progress["incomplete_candidates"].append({
+                    "title": result.get("title", page.get("title", "")),
+                    "path": result.get("path", page.get("path", "")),
+                    "partial_observation_count": len(result.get("evidence_refs", [])),
+                    "missing_ranges": result.get("source_coverage", {}).get("missing_ranges", []),
+                })
             durations.append(elapsed)
             samples = durations[-10:]
             progress["eta_seconds"] = round(sum(samples) / len(samples) * (progress["total"] - progress["completed"]) / min(INVENTORY_CONCURRENCY, max(1, progress["total"] - progress["completed"]))) if len(samples) >= 3 else None
@@ -1151,7 +1172,9 @@ async def logged_inventory(payload, request, row):
         tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
         try:
             ordered = await asyncio.gather(*tasks)
-            analyzed = [item[1] if isinstance(item, tuple) else item for item in ordered if item is not None]
+            candidate_results = [item[1] for item in ordered if isinstance(item, tuple)]
+            analyzed = [item for item in candidate_results if item.get("analysis_status") != "incomplete"]
+            incomplete_candidates = [item for item in candidate_results if item.get("analysis_status") == "incomplete"]
         except asyncio.CancelledError:
             for child in tasks:
                 child.cancel()
@@ -1166,6 +1189,21 @@ async def logged_inventory(payload, request, row):
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         progress["stage"] = "summarizing"
+        if incomplete_candidates and not analyzed:
+            names = {name for item in incomplete_candidates for name in item.get("evidence", [])}
+            await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
+            detail = (f"已返回 {len(incomplete_candidates)} 个不完整候选；另有 {progress['failed']} 个候选失败。"
+                      "缺失源码区间见候选列表，可重新分析补齐。")
+            preserved = [page for page in project.get("pages", [])
+                         if page.get("priority") == "manual" or page.get("confidence") == "user-defined"
+                         or page.get("document") or page.get("design_notes")]
+            store(pid, {"pages": preserved, "inventory_incomplete_candidates": incomplete_candidates,
+                        "source_read_status": {"state": "incomplete", "detail": detail,
+                                             "scope": payload.scope, "target": target,
+                                             "failed_count": progress["failed"]}})
+            progress.update(status="incomplete", stage="complete_with_gaps", eta_seconds=0)
+            return {"status": "incomplete", "detail": detail, "progress": progress,
+                    "incomplete_count": len(incomplete_candidates), "failed_count": progress["failed"]}
         if not analyzed:
             raise HTTPException(502, "所有候选分析均失败，未能生成盘点结果。")
         data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE)
@@ -1188,7 +1226,7 @@ async def logged_inventory(payload, request, row):
                                                            previous.get("source_fingerprint") != p["source_fingerprint"])}
             existing[page_id] = scoped[p["path"]] = item
         plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan, PLAN_GUIDE, language)
-        names = {n for p in analyzed for n in p["evidence"]}
+        names = {n for p in [*analyzed, *incomplete_candidates] for n in p["evidence"]}
         await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
         current = project_record(pid)
         if preview:
@@ -1202,18 +1240,36 @@ async def logged_inventory(payload, request, row):
         if pid in plan_jobs or any(current.get(k) != project.get(k) for k in ("pages", "analysis")):
             raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
         prior = project.get("analysis") or {}
+        has_gaps = bool(incomplete_candidates or progress["failed"])
+        state = "incomplete" if has_gaps else "ready"
+        detail_parts = []
+        if incomplete_candidates:
+            detail_parts.append(f"已返回 {len(incomplete_candidates)} 个不完整候选，缺失源码区间见候选列表。")
+        if progress["failed"]:
+            detail_parts.append(f"另有 {progress['failed']} 个候选分析失败。")
+        detail = "".join(detail_parts) or None
         data.update(scope=payload.scope, target_page=target, instructions=payload.instructions,
-                    pages=analyzed, inventory_confirmed=False, recommended_design_count=len(recommended),
-                    repaired_title_count=repaired_titles,
-                    scanned_snippet_count=sum(len(p["evidence_refs"]) for p in analyzed),
-                    candidate_count=len(analyzed), module_count=len(scoped), image_plan=plan, plan_id=uuid4().hex,
+                    pages=analyzed, incomplete_candidates=incomplete_candidates, inventory_confirmed=False,
+                    recommended_design_count=len(recommended), repaired_title_count=repaired_titles,
+                    scanned_snippet_count=sum(len(p["evidence_refs"]) for p in [*analyzed, *incomplete_candidates]),
+                    candidate_count=len(analyzed) + len(incomplete_candidates), incomplete_candidate_count=len(incomplete_candidates),
+                    module_count=len(scoped), image_plan=plan, plan_id=uuid4().hex,
                     design_brief=prior.get("design_brief", ""), design_brief_fingerprint=prior.get("design_brief_fingerprint"),
-                    source_coverage={"complete": bool(analyzed), "files": len(names), "pages": len(analyzed)})
+                    source_coverage={"complete": not has_gaps, "files": len(names),
+                                     "pages": len(analyzed), "incomplete_pages": len(incomplete_candidates),
+                                     "failed_candidates": progress["failed"]})
         store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
-                    "source_read_status": {"state": "ready" if analyzed else "empty"}})
-        progress.update(status="ready", stage="complete", eta_seconds=0)
-        attempt.done()
-        return data
+                    "inventory_incomplete_candidates": incomplete_candidates,
+                    "source_read_status": {"state": state, "detail": detail,
+                                           "scope": payload.scope, "target": target,
+                                           "failed_count": progress["failed"]}})
+        progress.update(status=state, stage="complete_with_gaps" if has_gaps else "complete", eta_seconds=0)
+        if not has_gaps:
+            attempt.done()
+        return data if not has_gaps else {"status": "incomplete", "detail": detail,
+                                          "progress": progress,
+                                          "incomplete_count": len(incomplete_candidates),
+                                          "failed_count": progress["failed"]}
     except asyncio.CancelledError:
         analysis_progress.get(owner, {}).update(status="cancelled", stage="cancelled")
         store(pid, {"source_read_status": {"state": "cancelled", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})

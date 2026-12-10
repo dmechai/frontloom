@@ -66,4 +66,49 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             release.set()
             service.analysis_jobs.pop((service.workspace_data(), pid))
 
+
+def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tmp_path, monkeypatch):
+    pid = 'partial-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>test</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    candidate = {'title': 'Home', 'path': '/', 'route': '/', 'panelId': '', 'stable_key': 'home', 'sources': ['index.html']}
+
+    async def discover(*args):
+        return [candidate], 0
+
+    async def analyze(*args):
+        return candidate | {
+            'analysis_status': 'incomplete', 'confidence': 'incomplete',
+            'evidence': ['index.html'], 'evidence_refs': [{'path': 'index.html', 'range': [0, 8]}],
+            'source_coverage': {'complete': False, 'files': {'index.html': {
+                'read': [[0, 8]], 'missing': [[8, 16]]}},
+                'missing_ranges': [{'path': 'index.html', 'range': [8, 16]}]},
+        }
+
+    async def no_summary(*args):
+        raise AssertionError('partial-only runs must not be summarized as complete')
+
+    monkeypatch.setattr(service.page_analysis, 'discover', discover)
+    monkeypatch.setattr(service.page_analysis, 'analyze_page', analyze)
+    monkeypatch.setattr(service.page_analysis, 'summarize', no_summary)
+
+    async def exercise():
+        payload = service.AnalyzeInput(project_id=pid, scope='full')
+        await service.start_analysis_job(payload, SimpleNamespace(headers={}))
+        job = service.analysis_jobs[service.workspace_data(), pid]
+        result = await job
+        assert result['status'] == 'incomplete'
+        assert result['incomplete_count'] == 1
+        saved = service.get_project(pid)
+        assert saved['inventory_job']['status'] == 'incomplete'
+        assert saved['inventory_incomplete_candidates'][0]['analysis_status'] == 'incomplete'
+        assert saved['inventory_incomplete_candidates'][0]['source_coverage']['missing_ranges'] == [
+            {'path': 'index.html', 'range': [8, 16]}]
+        assert saved['pages'] == []
+        service.analysis_jobs.pop((service.workspace_data(), pid))
+
     asyncio.run(exercise())

@@ -1528,6 +1528,7 @@ function openProject(data) {
   if (analysisRun && analysisRun.id !== data.id) analysisRun = undefined;
   const job = data.inventory_job;
   if (job?.status === 'failed') analysisOutcome = {owner: data, state: 'error', error: job.detail};
+  else if (job?.status === 'incomplete') analysisOutcome = {owner: data, state: 'incomplete', progress: job.progress};
   else if (job?.status === 'cancelled') analysisOutcome = {owner: data, state: 'cancelled', progress: job.progress};
   if (job?.status === 'running' && !inventoryBusy()) {
     const task = {id: data.id, state: 'running', scope: job.scope, target: job.target, started: Date.now()};
@@ -1576,6 +1577,9 @@ function inventoryEmptyMessage() {
   if (!project) return tr('请先接入项目，盘点后可在这里核对代表模板及源码证据。', 'Connect a project first. Its representative templates and source evidence will appear here after analysis.');
   if (inventoryBusy()) return tr('正在从源码归纳代表模板，结果将在这里显示。', 'Identifying representative templates from source. Results will appear here.');
   const outcome = analysisOutcome?.owner === project ? analysisOutcome.state : '';
+  if (outcome === 'incomplete') return project?.inventory_incomplete_candidates?.length
+    ? tr('本次返回了不完整候选；已核查事实与缺失区间列在上方，重试可继续补齐。', 'This run returned incomplete candidates. Verified facts and missing ranges are listed above; retry to fill the gaps.')
+    : tr('有候选未能完成分析；可重试，已有结果与编辑仍保留。', 'Some candidates could not be analyzed. Retry; existing results and edits are preserved.');
   if (outcome === 'error') return tr('本次分析未完成，请查看上方错误提示。', 'Analysis did not complete. See the error above.');
   if (outcome === 'ready' || project.inventory_job?.status === 'ready') return tr('分析未返回可用候选。可重新分析，或返回「接入」检查服务器目录和读取权限。', 'Analysis returned no usable candidates. Run it again, or return to Setup to check the server directory and read access.');
   return tr('尚无盘点结果。点击「开始分析」，从源码归纳代表模板。', 'No results yet. Start analysis to identify representative templates from source.');
@@ -1590,11 +1594,11 @@ function renderInventoryStatus() {
   const context = project ? tr(`当前项目：${project.name} · 源码盘点`, `Project: ${project.name} · source inventory`) : tr('尚未连接项目', 'No project connected');
   if ($('briefsProjectContext').textContent !== context) $('briefsProjectContext').textContent = context;
   const task = inventoryBusy() ? analysisRun : analysisOutcome?.owner === project ? analysisOutcome : null;
-  const state = task?.state || (project?.inventory_job?.status === 'ready' ? 'ready' : project?.inventory_job?.status === 'cancelled' ? 'cancelled' : 'idle');
+  const state = task?.state || (project?.inventory_job?.status === 'ready' ? 'ready' : project?.inventory_job?.status === 'incomplete' ? 'incomplete' : project?.inventory_job?.status === 'cancelled' ? 'cancelled' : 'idle');
   $('analysisProgress').dataset.state = state;
   const resultState = $('inventoryResultState');
-  resultState.hidden = state !== 'ready';
-  resultState.textContent = tr('已完成', 'Inventory complete');
+  resultState.hidden = state !== 'ready' && state !== 'incomplete';
+  resultState.textContent = state === 'incomplete' ? tr('部分完成', 'Partially complete') : tr('已完成', 'Inventory complete');
   $('briefsAnalysisMeter').classList.toggle('hidden', state !== 'running');
   $('stopAnalysis').hidden = state !== 'running' && state !== 'stopping';
   $('stopAnalysis').disabled = state === 'stopping';
@@ -1602,13 +1606,16 @@ function renderInventoryStatus() {
   $('briefsAnalysisMeter').setAttribute('aria-label', tr('源码盘点进度', 'Source inventory progress'));
   const scope = task?.scope === 'single' ? tr(`单页：${task.target}`, `Single page: ${task.target}`) : tr('全站分析', 'Whole site');
   const progress = task?.progress;
+  const incompleteCount = project?.inventory_incomplete_candidates?.length || project?.analysis?.incomplete_candidates?.length || 0;
+  const failedCount = progress?.failed || project?.inventory_job?.failed_count || 0;
   const discovery = progress?.stage === 'structure' || progress?.stage === 'page_discovery';
   const runningDetail = !progress ? '' : discovery
     ? tr(' · 正在识别候选', ' · Identifying candidates')
     : progress.stage === 'page_analysis'
-      ? tr(` · 已完成 ${progress.completed || 0}/${progress.total || 0} 个候选（失败 ${progress.failed || 0}） · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates complete (${progress.failed || 0} failed) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
+      ? tr(` · 已处理 ${progress.completed || 0}/${progress.total || 0} 个候选（不完整 ${progress.incomplete || 0}，失败 ${progress.failed || 0}） · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates handled (${progress.incomplete || 0} incomplete, ${progress.failed || 0} failed) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
       : '';
   const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`)
+    : state === 'incomplete' ? tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`)
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
@@ -1648,7 +1655,7 @@ function renderInventoryStatus() {
   renderInventoryStatus();
 };
 
-  $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('开始分析 · 进行中', 'Start analysis · In progress') : state === 'error' ? tr('重试分析', 'Retry analysis') : state === 'ready' ? tr('重新分析', 'Run analysis again') : tr('开始分析', 'Start analysis');
+  $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('开始分析 · 进行中', 'Start analysis · In progress') : state === 'error' || state === 'incomplete' ? tr('重试分析', 'Retry analysis') : state === 'ready' ? tr('重新分析', 'Run analysis again') : tr('开始分析', 'Start analysis');
   const pages = project?.pages || [];
   const missing = pages.filter(page => !inventorySourceEvidence(page).length).length;
   const provisional = pages.length > 0 && pages.every(page => page.confidence === 'discovered');
@@ -1659,10 +1666,21 @@ function renderInventoryStatus() {
   const secondary = pages.some(page => page.id && page.selected) && state !== 'error';
   analyze.classList.toggle('quiet', secondary);
   analyze.classList.toggle('primary', !secondary);
-  $('inventorySummaryPanel').dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' ? 'attention' : 'idle';
+  const incompleteCandidates = project?.inventory_incomplete_candidates || analysis?.incomplete_candidates || [];
+  const incompleteList = $('inventoryIncompleteCandidates');
+  const incompleteRows = incompleteCandidates.map(candidate => {
+    const files = candidate.source_coverage?.files || {};
+    const readCount = Object.values(files).reduce((total, file) => total + (file.read || []).length, 0);
+    const missing = candidate.source_coverage?.missing_ranges || [];
+    const ranges = missing.map(item => `${item.path} [${item.range[0]}, ${item.range[1]})`).join('、');
+    return node('li', `${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
+  });
+  incompleteList.replaceChildren(...incompleteRows);
+  incompleteList.hidden = incompleteRows.length === 0;
+  $('inventorySummaryPanel').dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
   const mark = $('inventorySummaryMark');
-  mark.dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' ? 'attention' : 'idle';
-  implementationText(mark.id, state === 'ready' ? (ready ? tr('分析完成', 'Analysis complete') : pages.length ? tr('结果需核对', 'Results need verification') : tr('无可用候选', 'No usable candidates')) : message);
+  mark.dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
+  implementationText(mark.id, state === 'incomplete' ? tr('部分完成', 'Partially complete') : state === 'ready' ? (ready ? tr('分析完成', 'Analysis complete') : pages.length ? tr('结果需核对', 'Results need verification') : tr('无可用候选', 'No usable candidates')) : message);
   if (state === 'ready' && !ready) implementationText('analysisProgressText', mark.textContent);
   $('inventorySummaryPanel').hidden = !project;
   const analyzedScope = analysis?.scope === 'single' && analysis.target_page
@@ -1673,7 +1691,7 @@ function renderInventoryStatus() {
     missing ? tr(`${missing} 个候选缺少可核查的源码证据。`, `${missing} candidate(s) lack verifiable source evidence.`) : '',
     provisional ? tr('候选仍待源码核查。', 'Candidate evidence still needs verification.') : ''
   ].filter(Boolean).join(' ');
-  const coverageAvailable = state === 'ready' || Boolean(analyzedScope || Number.isInteger(coverage));
+  const coverageAvailable = state === 'ready' || state === 'incomplete' || Boolean(analyzedScope || Number.isInteger(coverage));
   const priorCoverage = coverageAvailable && (state === 'running' || state === 'error');
   implementationText('inventorySummaryLead', coverageAvailable
     ? `${priorCoverage ? tr('以下为已保存的分析覆盖信息。', 'Showing previously saved coverage. ') : ''}${lead}`

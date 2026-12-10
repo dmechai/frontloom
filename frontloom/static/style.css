@@ -3734,6 +3734,8 @@ body[data-workspace-stage='inventory'] #pagesPanel #analysisProgress progress { 
 #pagesPanel .inventory-summary-part { border-block-start: 1px solid var(--line); padding-block-start: 12px; }
 #pagesPanel :is(.inventory-summary-part, .inventory-selection-note) h4 { margin: 0 0 4px; font-size: 14px; }
 #pagesPanel .inventory-summary-part p { margin: 0 0 8px; }
+#pagesPanel .inventory-incomplete-list { margin: 8px 0 0; padding-inline-start: 20px; color: var(--warning, #9a5b00); }
+#pagesPanel .inventory-incomplete-list li + li { margin-block-start: 6px; }
 #pagesPanel .inventory-checks { display: grid; gap: 4px; margin-block: 8px; }
 #pagesPanel .inventory-checks div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
 #pagesPanel .inventory-checks dt { color: var(--soft); }

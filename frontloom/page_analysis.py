@@ -39,7 +39,10 @@ class Attempt:
     def get(self, page, version):
         prev = load_json(self.file(page))
         if prev.get("token") == self.token and prev.get("version") == version:
-            return prev.get("page")
+            page = prev.get("page")
+            if isinstance(page, dict) and page.get("analysis_status") == "incomplete":
+                return None
+            return page
 
     def save(self, page, version, coverage, result=None):
         save_json(self.file(page), {"token": self.token, "version": version, "coverage": coverage, "page": result})
@@ -382,12 +385,29 @@ class SourceCache:
                 merged[field] = values
         return merged
 
-    async def analyze(self, run, chunks, task, limiter, split_depth=0):
+    async def analyze(self, run, chunks, task, limiter, split_depth=0, deadline=None):
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self._analyze(run, chunks, task, limiter, split_depth, deadline)
+        except TimeoutError as exc:
+            chunk = chunks[0]
+            dependency = {"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}
+            detail = f"源码片分析超过 {SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS} 秒总时限，已停止等待和拆分。"
+            error = HTTPException(504, detail)
+            error.failed_dependency = dependency
+            self.failures[self._key(chunk, task)] = (error.status_code, detail, dependency)
+            raise error from exc
+
+    async def _analyze(self, run, chunks, task, limiter, split_depth, deadline):
         keys = [self._key(chunk, task) for chunk in chunks]
         locks = [self._lock(key) for key in sorted(set(keys))]
-        for lock in locks:
-            await lock.acquire()
+        acquired = []
         try:
+            for lock in locks:
+                await lock.acquire()
+                acquired.append(lock)
             for key in keys:
                 if key in self.failures:
                     status, detail, *metadata = self.failures[key]
@@ -398,13 +418,13 @@ class SourceCache:
             results = {key: self._load(key) for key in keys}
             missing = [chunk for chunk, key in zip(chunks, keys) if results[key] is None]
             if missing:
-                render = messages(SOURCE_SYSTEM, {"task": task, "chunks": missing})
                 for chunk in missing:
                     single = messages(SOURCE_SYSTEM, {"task": task, "chunks": [chunk]})
                     key = self._key(chunk, task)
                     try:
-                        async with limiter:
-                            observed = await read_source_batch(run, single, chunk["path"], [chunk])
+                        async with asyncio.timeout_at(deadline):
+                            async with limiter:
+                                observed = await read_source_batch(run, single, chunk["path"], [chunk], deadline=deadline)
                     except HTTPException as exc:
                         children = (self._split(chunk, split_depth)
                                     if "源码片请求超过" in exc.detail and split_depth < self.MAX_TIMEOUT_SPLIT_DEPTH
@@ -415,7 +435,7 @@ class SourceCache:
                                     child_chunk_ids=[f"{child['path']}:{child['range'][0]}:{child['range'][1]}" for child in children],
                                     split_depth=split_depth + 1, reason="request_timeout")
                             child_results = await asyncio.gather(*(
-                                self.analyze(run, [child], task, limiter, split_depth + 1) for child in children
+                                self.analyze(run, [child], task, limiter, split_depth + 1, deadline) for child in children
                             ), return_exceptions=True)
                             failure = next((result for result in child_results if isinstance(result, BaseException)), None)
                             if failure is not None:
@@ -428,32 +448,41 @@ class SourceCache:
                             self._save(key, facts)
                             results[key] = facts
                             continue
-                        dependency = {"path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]}
+                        dependency = getattr(exc, "failed_dependency", None) or {
+                            "path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]
+                        }
                         exc.failed_dependency = dependency
                         self.failures[key] = (exc.status_code, exc.detail, dependency)
+                        raise
+                    except TimeoutError:
                         raise
                     facts = observed[chunk["ref"]]
                     self._save(key, facts)
                     results[key] = facts
             return {chunk["ref"]: results[key] for chunk, key in zip(chunks, keys)}
         finally:
-            for lock in reversed(locks):
+            for lock in reversed(acquired):
                 lock.release()
 
 
 SOURCE_REQUEST_TIMEOUT_SECONDS = 60
+SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 120
 
 
-async def read_source_batch(run, msg, page, chunks):
+async def read_source_batch(run, msg, page, chunks, *, deadline=None):
     json_retries = 0
     while True:
         try:
-            async with asyncio.timeout(SOURCE_REQUEST_TIMEOUT_SECONDS):
+            request_started = asyncio.get_running_loop().time()
+            request_timeout_seconds = float(SOURCE_REQUEST_TIMEOUT_SECONDS)
+            if deadline is not None:
+                request_timeout_seconds = min(request_timeout_seconds, max(0.0, deadline - request_started))
+            async with asyncio.timeout_at(request_started + request_timeout_seconds):
                 text = await run.call("page_source", SOURCE_LIMIT, msg, page)
         except TimeoutError as exc:
-            run.log(stage="page_source", page=page, timeout_seconds=SOURCE_REQUEST_TIMEOUT_SECONDS,
+            run.log(stage="page_source", page=page, timeout_seconds=round(request_timeout_seconds, 3),
                     timeout_retry=0, chunk_ids=[chunk.get("ref") for chunk in chunks])
-            raise HTTPException(504, f"源码片请求超过 {SOURCE_REQUEST_TIMEOUT_SECONDS} 秒，按中继中断处理。") from exc
+            raise HTTPException(504, f"源码片请求超过 {request_timeout_seconds:g} 秒，按中继中断处理。") from exc
         try:
             answer = parse_json(text)
         except HTTPException:
@@ -599,6 +628,42 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             coverage["observations"] = reports
             coverage["complete"] = False
             first = failed_chunks[0]
+            for record in coverage["files"].values():
+                record["missing"] = subtract(record["required"], record["read"])
+            if reports:
+                missing_ranges = [
+                    {"path": name, "range": interval}
+                    for name, record in coverage["files"].items()
+                    for interval in record["missing"]
+                ]
+                partial_coverage = {
+                    "unit": coverage["unit"], "complete": False,
+                    "files": {name: {"read": record["read"], "missing": record["missing"]}
+                              for name, record in coverage["files"].items()},
+                    "missing_ranges": missing_ranges,
+                }
+                item = {**page,
+                        **{key: distinct(v for report in reports for v in report["facts"].get(key, []))
+                           for key in FACTS},
+                        "purpose": "；".join(distinct(report["facts"]["purpose"] for report in reports
+                                                      if report["facts"].get("purpose"))),
+                        "evidence": list(reasons),
+                        "evidence_refs": [{key: value for key, value in report.items() if key != "facts"}
+                                          for report in reports],
+                        "source_fingerprint": digest(sorted((name, index.files[name]["sha256"])
+                                                             for name in reasons)),
+                        "neighbors": index.neighbors(page, pages, reasons),
+                        "confidence": "incomplete", "analysis_status": "incomplete",
+                        "source_coverage": partial_coverage, "priority": "normal"}
+                attempt.save(page, version, coverage, item)
+                run.log(event="candidate_incomplete", stage="page_analysis", candidate_id=candidate,
+                        candidate_path=page.get("path", ""), partial_observation_count=len(reports),
+                        partial_chunk_ids=[f"{report['path']}:{report['range'][0]}:{report['range'][1]}"
+                                           for report in reports],
+                        missing_ranges=missing_ranges,
+                        elapsed_ms=round((time.monotonic() - started) * 1000),
+                        completed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+                return item
             raise HTTPException(first["status"],
                                 f"{first['detail']} 未核实区间：{first['path']}:{first['range']}")
         if coverage["gaps"] or not reports:

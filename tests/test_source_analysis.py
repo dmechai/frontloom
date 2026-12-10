@@ -49,7 +49,7 @@ def test_late_source_complete_and_gap(tmp_path):
     assert not json.loads(attempt.file(page).read_text())['coverage']['complete']
 
 
-def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path, monkeypatch):
+def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path, monkeypatch, caplog):
     root = tmp_path / 'repo'
     root.mkdir()
     (root / 'index.html').write_text('0123456789')
@@ -72,14 +72,29 @@ def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path,
             return {chunk['ref']: {'purpose': 'verified second half', 'features': ['kept']}}
 
     attempt = analysis.Attempt(tmp_path / 'cache', 'task')
-    run = ModelRun('p', 'test', lambda _: None)
-    with pytest.raises(HTTPException, match='source timed out'):
-        asyncio.run(analysis.analyze_page(run, index, root, page, [page], {'language': '中文'}, attempt,
-                                          PartialCache(), asyncio.Semaphore(8)))
+    run = ModelRun('p', 'test', lambda _: None, log_directory=tmp_path / 'logs')
+    with run_logs.span(tmp_path / 'logs', '盘点', 'p', 'workspace', 'inventory') as parent:
+        with caplog.at_level('INFO'):
+            result = asyncio.run(analysis.analyze_page(run, index, root, page, [page], {'language': '中文'}, attempt,
+                                                        PartialCache(), asyncio.Semaphore(8)))
+
+    assert result['analysis_status'] == 'incomplete'
+    assert result['confidence'] == 'incomplete'
+    assert result['features'] == ['kept']
+    assert result['source_coverage']['complete'] is False
+    assert result['source_coverage']['files']['index.html']['read'] == [[5, 10]]
+    assert result['source_coverage']['files']['index.html']['missing'] == [[0, 5]]
+    events = [json.loads(line) for path in (tmp_path / 'logs').glob('run-*.jsonl')
+              for line in path.read_text().splitlines()]
+    candidate_events = [event for event in events if event.get('event') in {'candidate_started', 'candidate_incomplete'}]
+    assert [event['event'] for event in candidate_events] == ['candidate_started', 'candidate_incomplete']
+    assert candidate_events[1]['missing_ranges'] == [{'path': 'index.html', 'range': [0, 5]}]
+    assert all(event['run_id'] == parent['run_id'] for event in candidate_events)
 
     saved = json.loads(attempt.file(page).read_text())
     coverage = saved['coverage']
-    assert saved['page'] is None
+    assert saved['page']['analysis_status'] == 'incomplete'
+    assert attempt.get(page, saved['version']) is None
     assert coverage['complete'] is False
     assert coverage['files']['index.html']['read'] == [[5, 10]]
     assert coverage['files']['index.html']['missing'] == [[0, 5]]
@@ -357,6 +372,76 @@ def test_analyze_page_reads_independent_chunks_concurrently(tmp_path, caplog):
     assert [event['event'] for event in persisted] == ['candidate_started', 'candidate_completed']
     assert all(event['run_id'] == parent['run_id'] for event in persisted)
     assert persisted[0]['chunk_ids'] == persisted[1]['chunk_ids']
+
+
+def test_read_source_batch_cancels_request_at_timeout(monkeypatch):
+    monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.01)
+    cancelled = asyncio.Event()
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+
+    async def send(msg):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def exercise():
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(HTTPException, match='源码片请求超过 0.01 秒') as caught:
+            await analysis.read_source_batch(ModelRun('p', 'test', send), [], 'index.html', [chunk])
+        elapsed = asyncio.get_running_loop().time() - started
+        assert caught.value.status_code == 504
+        assert cancelled.is_set()
+        assert elapsed < 0.2
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_total_deadline_bounds_split_wait_and_cancels_leaf(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.01)
+    monkeypatch.setattr(analysis, 'SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS', 0.025)
+    cancellations = 0
+    events = []
+    chunk = {'ref': '0:0:600', 'path': 'index.html', 'range': [0, 600], 'lines': [1, 1], 'content': 'x' * 600}
+
+    async def send(msg):
+        nonlocal cancellations
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancellations += 1
+
+    async def exercise():
+        started = asyncio.get_running_loop().time()
+        run = ModelRun('p', 'test', send)
+        run.log = lambda **fields: events.append(fields)
+        with pytest.raises(HTTPException) as caught:
+            await analysis.SourceCache(tmp_path).analyze(run, [chunk], {}, asyncio.Semaphore(1))
+        assert caught.value.status_code == 504
+        assert asyncio.get_running_loop().time() - started < 0.2
+
+    asyncio.run(exercise())
+    assert cancellations == 3
+    assert any(event.get('event') == 'source_chunk_split' for event in events)
+
+
+def test_source_cache_deadline_bounds_waiting_for_request_capacity(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, 'SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS', 0.01)
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        return '{}'
+
+    async def exercise():
+        with pytest.raises(HTTPException, match='源码片分析超过 0.01 秒总时限') as caught:
+            await analysis.SourceCache(tmp_path).analyze(ModelRun('p', 'test', send), [chunk], {}, asyncio.Semaphore(0))
+        assert caught.value.status_code == 504
+        assert calls == 0
+
+    asyncio.run(exercise())
 
 
 def test_read_source_batch_fails_after_one_timeout(monkeypatch):
