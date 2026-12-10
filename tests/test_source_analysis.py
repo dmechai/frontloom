@@ -566,6 +566,39 @@ def test_source_cache_splits_timed_out_chunk_and_merges_facts(tmp_path, monkeypa
     asyncio.run(exercise())
 
 
+def test_analyze_page_continues_after_failed_batch_to_cover_shared_files(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'index.html').write_text('x' * 100)
+    index = Index.scan(root)
+    page = {'stable_key': 'continues-after-gap', 'path': '/', 'route': '/', 'panelId': '',
+            'title': 'Home', 'sources': ['index.html']}
+    chunks = [
+        {'ref': f'0:{i * 10}:{(i + 1) * 10}', 'path': 'index.html',
+         'range': [i * 10, (i + 1) * 10], 'lines': [1, 1], 'content': 'x' * 10}
+        for i in range(10)
+    ]
+    monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
+
+    class Cache:
+        async def analyze(self, run, requested, task, limiter, **kwargs):
+            chunk = requested[0]
+            if chunk['ref'] == chunks[0]['ref']:
+                error = HTTPException(504, 'source timed out')
+                error.failed_dependency = {'path': chunk['path'], 'ref': chunk['ref'], 'range': chunk['range']}
+                raise error
+            return {chunk['ref']: {'purpose': 'verified', 'features': [chunk['ref']]}}
+
+    result = asyncio.run(analysis.analyze_page(
+        ModelRun('p', 'test', lambda _: None), index, root, page, [page], {'language': '中文'},
+        analysis.Attempt(tmp_path / 'cache', 'task'), Cache(), asyncio.Semaphore(8)))
+
+    assert result['analysis_status'] == 'incomplete'
+    assert result['source_coverage']['files']['index.html']['read'] == [chunk['range'] for chunk in chunks[1:]]
+    assert result['source_coverage']['files']['index.html']['missing'] == [[0, 10]]
+    assert len(result['evidence_refs']) == 9
+
+
 def test_source_cache_propagates_successful_split_siblings_with_missing_leaf(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis.SourceCache, 'MAX_TIMEOUT_SPLIT_DEPTH', 2)
     cache = analysis.SourceCache(tmp_path)

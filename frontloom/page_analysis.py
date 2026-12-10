@@ -711,8 +711,6 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                 coverage["files"][n]["read"].append(chunk["range"])
                 reports.append({k: chunk[k] for k in ("path", "range", "lines")} |
                                {"sha256": index.files[n]["sha256"], "facts": outcome[chunk["ref"]]})
-            if failed_chunks:
-                break
         for n, record in coverage["files"].items():
             for interval in subtract(record["required"], record["read"]):
                 coverage["gaps"].append({"path": n, "range": interval, "reason": "未核实区间"})
