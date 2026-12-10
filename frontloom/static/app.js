@@ -651,12 +651,16 @@ function renderBriefsPreview(value, preview = $('briefsSharedPreview')) {
 }
 let submittingPlan, watchingPlan;
 const planActive = run => ['preparing', 'generating'].includes(run?.status);
+function imagePlanFor(owner) {
+  if (owner?.source_mode !== 'scratch') return owner?.analysis?.image_plan || [];
+  return (owner.pages || []).filter(page => page.selected).map(page => ({title: page.title || tr('新页面', 'New page'), page_ids: [page.id]}));
+}
 function planMessage(run) {
   if (!run) return '';
   if (run.status === 'done') return tr('设计图已生成，可进入审阅。', 'Designs are ready for review.');
   if (run.status === 'failed' && !run.step) {
     const completed = Object.keys(run.completed || {}).length;
-    const total = run.total || project?.analysis?.image_plan?.length;
+    const total = run.total || imagePlanFor(project).length;
     const count = total ? `${completed}/${total}` : String(completed);
     const reason = run.failure_reason || Object.values(run.errors || {}).join('；') || tr('生成中断', 'Generation interrupted');
     return tr(`${reason} · 已完成 ${count}，可重试剩余设计图。`, `${reason} · Completed ${count}. Retry the remaining designs.`);
@@ -1057,7 +1061,7 @@ function renderAvailability() {
   }
   $('regenerateCurrentDesign').classList.toggle('hidden', !selectedPage || !pageDesigns(selectedPage.id).length);
   $('regenerateCurrentDesign').disabled = generating || !canGenerate || !hasTarget;
-  const remaining = (project?.analysis?.image_plan?.length || 0) - Object.keys(project?.plan_run?.completed || {}).length;
+  const remaining = imagePlanFor(project).length - Object.keys(project?.plan_run?.completed || {}).length;
   $('batchDesign').disabled = generating || Boolean(watchingPlan?.unknown) || Boolean(submittingPlan) || project?.plan_run?.status !== 'failed';
   $('designQueueCount').textContent = tr(`${remaining} 张图待生成`, `${remaining} designs remaining`);
   $('batchDesign').textContent = tr('重试未完成的图', 'Retry unfinished designs');
@@ -1926,10 +1930,12 @@ function renderPages() {
     const name = node('label', page.title, 'inventory-name');
     name.htmlFor = `${title.id}-pick`;
     title.append(name);
-    if (page.analysis_status === 'incomplete') {
-      const status = node('span', tr('分析未完成', 'Analysis incomplete'), 'workspace-badge');
+    if (page.analysis_status === 'incomplete' || page.analysis_status === 'failed') {
+      const label = page.analysis_status === 'failed' ? tr('分析失败', 'Analysis failed') : tr('分析未完成', 'Analysis incomplete');
+      const status = node('span', label, 'workspace-badge');
       status.dataset.state = 'warning';
       title.append(status);
+      if (page.analysis_status === 'failed') type.append(node('small', tr('可重新盘点，或取消选择以忽略此页面。', 'Run inventory again to retry, or deselect this page to ignore it.'), 'briefs-warning'));
     }
     const identity = node('div', '', 'inventory-identity');
     identity.append(title);
@@ -2635,7 +2641,7 @@ function renderDesignTargets() {
   $('designTargetName').textContent = targetPage?.title || tr('尚未选择内容单元', 'No content unit selected');
   $('designTargetRecommendation').textContent = targetPage?.recommended ? tr('★ AI 推荐目标 · 可随时更换', '★ AI-recommended target · change any time') : targetPage ? tr('当前设计范围中的目标', 'Target in the current scope') : previous ? tr('原目标已不在当前范围。请返回调整范围，或明确更换目标。', 'Previous target is outside the current scope. Adjust scope or explicitly choose another target.') : tr('尚无 AI 推荐目标；请先完成文档并明确选择目标。', 'No AI-recommended target yet. Complete briefs and explicitly choose a target.');
   const queue = $('designQueueTargets');
-  queue.replaceChildren(...(project.analysis?.image_plan || []).map(row => node('li', row.title)));
+  queue.replaceChildren(...imagePlanFor(project).map(row => node('li', row.title)));
   if (findArtifact(referenceId)?.page_id !== picker.value) referenceId = undefined;
   if (!picker.value) setDesignInspector(false);
   clearPrompt();
@@ -4998,11 +5004,11 @@ function addDesignVersion(payload, artifact) {
 }
 $('batchDesign').onclick = () => runDesignBatch();
 async function runDesignBatch() {
-  const owner = project, a = owner?.analysis;
-  if (!a?.image_plan?.length || submittingPlan || watchingPlan?.unknown) return;
+  const owner = project, a = owner?.analysis, plan = imagePlanFor(owner);
+  if (!plan.length || submittingPlan || watchingPlan?.unknown) return;
   if (owner.plan_run && !['done','failed'].includes(owner.plan_run.status)) return;
   if (owner.plan_run?.status === 'done') { location.hash = 'design'; return; }
-  const needsText = !a.design_brief?.trim() || a.image_plan.some(row => row.page_ids.some(id => !owner.pages.find(p => p.id === id)?.document?.trim()));
+  const needsText = !a.design_brief?.trim() || plan.some(row => row.page_ids.some(id => !owner.pages.find(p => p.id === id)?.document?.trim()));
   const feedback = document.body.dataset.workspaceStage === 'inventory' ? $('inventoryHandoffHelp') : $('designBatchHelp');
   if (!(config?.ai_configured || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
   if (needsText && !(config?.ai_configured || relayReady('text'))) { feedback.textContent = tr('准备设计说明需要文本模型，出图建议已保留。', 'Preparing briefs requires a text model. Your plan is saved.'); return; }
@@ -5011,7 +5017,7 @@ async function runDesignBatch() {
   let submissionError;
   renderAvailability();
   try {
-    const options = json('POST', {plan_id: a.plan_id, language, retry: owner.plan_run?.status === 'failed'});
+    const options = json('POST', {plan_id: a.plan_id, selected_page_ids: plan.flatMap(row => row.page_ids), language, retry: owner.plan_run?.status === 'failed'});
     if (relayReady('text')) Object.assign(options.headers, relayHeaders('text'));
     const state = await api(`/projects/${enc(owner.id)}/image-plan/run`, options, 'image');
     if (project?.id !== owner.id || project.analysis?.plan_id !== a.plan_id) return;

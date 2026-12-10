@@ -1120,6 +1120,31 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIsNone(scratch["plan_run"])
                 self.assertEqual([row["page_ids"] for row in module.current_scratch_image_plan(scratch)],
                                  [[page_id], [added.json()["id"]]])
+                selected_ids = [page_id, added.json()["id"]]
+                plan_id = scratch["analysis"]["plan_id"]
+                mismatch = client.post(f"/api/projects/{project_id}/image-plan/run", json={
+                    "plan_id": plan_id, "selected_page_ids": [page_id],
+                })
+                self.assertEqual(mismatch.status_code, 409, mismatch.text)
+                self.assertIn("预约页面、确认页", mismatch.json()["detail"])
+                captured = []
+                async def capture_plan(owner, plan, run, request, payload):
+                    captured.append([page_id for row in plan for page_id in row["page_ids"]])
+                with patch.object(module, "execute_image_plan", new=capture_plan):
+                    submitted = client.post(f"/api/projects/{project_id}/image-plan/run", json={
+                        "plan_id": plan_id, "selected_page_ids": selected_ids,
+                    })
+                    self.assertEqual(submitted.status_code, 202, submitted.text)
+                    self.assertEqual(submitted.json()["total"], 2)
+                    for _ in range(50):
+                        if captured:
+                            break
+                        time.sleep(0.01)
+                self.assertEqual(captured, [selected_ids])
+                module.plan_jobs.pop(project_id, None)
+                frontend = (Path(module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+                self.assertIn("function imagePlanFor(owner)", frontend)
+                self.assertIn("selected_page_ids: plan.flatMap(row => row.page_ids)", frontend)
 
     def test_implementation_jobs_are_scoped_to_browser_session(self):
         first = module.browser_session.set("session-one")

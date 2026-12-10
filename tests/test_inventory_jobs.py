@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 from frontloom import app as service
@@ -126,6 +127,61 @@ def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tm
     asyncio.run(exercise())
 
 
+def test_mixed_inventory_keeps_failed_candidate_and_existing_brief_visible(tmp_path, monkeypatch):
+    pid = 'mixed-analysis-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>candidate</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    service.save_projects({pid: {'path': str(root), 'pages': [{
+        'id': 'failed-page-id', 'title': 'Broken route', 'path': '/broken', 'stable_key': 'broken',
+        'selected': True, 'document': '# Saved requirements', 'design_notes': 'Keep this note',
+    }]}})
+    ready = {'title': 'Ready route', 'path': '/ready', 'route': '/ready', 'panelId': '', 'stable_key': 'ready', 'sources': []}
+    failed = {'title': 'Broken route', 'path': '/broken', 'route': '/broken', 'panelId': '', 'stable_key': 'broken', 'sources': []}
+
+    async def discover(*args, **kwargs):
+        return [ready, failed], 0
+
+    async def analyze(run, index, root, page, *args, **kwargs):
+        if page['stable_key'] == 'broken':
+            raise RuntimeError('model unavailable for this route')
+        return page | {'analysis_status': 'ready', 'evidence': [], 'evidence_refs': [],
+                       'source_fingerprint': 'current', 'recommended': True}
+
+    async def summarize(*args):
+        return {}
+
+    async def image_plan(*args):
+        return []
+
+    monkeypatch.setattr(service.page_analysis, 'discover', discover)
+    monkeypatch.setattr(service.page_analysis, 'analyze_page', analyze)
+    monkeypatch.setattr(service.page_analysis, 'summarize', summarize)
+    monkeypatch.setattr(service.page_analysis, 'image_plan', image_plan)
+
+    async def exercise():
+        payload = service.AnalyzeInput(project_id=pid, scope='full')
+        await service.start_analysis_job(payload, SimpleNamespace(headers={}))
+        result = await service.analysis_jobs[service.workspace_data(), pid]
+        saved = service.get_project(pid)
+        assert result['status'] == 'incomplete'
+        ready_page = next(page for page in saved['pages'] if page['stable_key'] == 'ready')
+        failed_page = next(page for page in saved['pages'] if page['stable_key'] == 'broken')
+        assert ready_page['analysis_status'] == 'ready'
+        assert failed_page['analysis_status'] == 'failed'
+        assert failed_page['analysis_error'] == '分析失败，可重新盘点或取消选择'
+        assert failed_page['document'] == '# Saved requirements'
+        assert failed_page['design_notes'] == 'Keep this note'
+        frontend = (Path(service.__file__).parent / 'static' / 'app.js').read_text(encoding='utf-8')
+        assert "page.analysis_status === 'incomplete' || page.analysis_status === 'failed'" in frontend
+        assert '可重新盘点，或取消选择以忽略此页面。' in frontend
+        service.analysis_jobs.pop((service.workspace_data(), pid))
+
+    asyncio.run(exercise())
+
+
 def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_path, monkeypatch):
     pid = 'failed-analysis-project'
     root = tmp_path / 'source'
@@ -161,7 +217,7 @@ def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_p
         assert len(saved['pages']) == 2
         assert manual['document'] == '# 手工文档'
         assert manual['design_notes'] == '保留这条设计备注'
-        assert discovered['analysis_status'] == 'incomplete'
+        assert discovered['analysis_status'] == 'failed'
         assert saved['inventory_job']['status'] == 'incomplete'
         service.analysis_jobs.pop((service.workspace_data(), pid))
 

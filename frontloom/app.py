@@ -1047,21 +1047,25 @@ def discovered_pages(candidates, previous):
                  "confidence": "discovered"} for p in candidates]
 
 
-def merge_discovered_pages(candidates, previous, analysis_results=()):
+def merge_discovered_pages(candidates, previous, analysis_results=(), failed_keys=()):
     previous_by_key = {page.get("stable_key"): page for page in previous if page.get("stable_key")}
     result_by_key = {page.get("stable_key"): page for page in analysis_results if page.get("stable_key")}
+    failed_keys = set(failed_keys)
     merged = []
     matched_ids = set()
     for discovered in discovered_pages(candidates, previous):
-        saved = previous_by_key.get(discovered.get("stable_key"), {})
-        result = result_by_key.get(discovered.get("stable_key"), {})
+        stable_key = discovered.get("stable_key")
+        saved = previous_by_key.get(stable_key, {})
+        result = result_by_key.get(stable_key, {})
         page = saved | discovered | result
         if saved:
             page["id"] = saved["id"]
             for field in ("selected", "document", "design_notes", "priority", "confidence"):
                 if field in saved:
                     page[field] = saved[field] if field != "confidence" else discovered.get("confidence", saved[field])
-        page.update(analysis_status="incomplete", analysis_error="分析未完成")
+        failed = stable_key in failed_keys
+        page.update(analysis_status="failed" if failed else "incomplete",
+                    analysis_error="分析失败，可重新盘点或取消选择" if failed else "分析未完成")
         merged.append(page)
         matched_ids.add(page["id"])
     merged.extend(page for page in previous if page.get("id") not in matched_ids)
@@ -1306,7 +1310,8 @@ async def logged_inventory(payload, request, row):
         if incomplete_candidates and not analyzed:
             names = {name for item in incomplete_candidates for name in item.get("evidence", [])}
             await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            selectable = merge_discovered_pages(chosen, project.get("pages", []), incomplete_candidates)
+            failed_keys = {key for key, status in progress.get("candidate_status", {}).items() if status == "failed"}
+            selectable = merge_discovered_pages(chosen, project.get("pages", []), incomplete_candidates, failed_keys)
             discovered_count = len(chosen)
             detail = (f"已发现 {discovered_count} 个可选页面；其中 {len(incomplete_candidates)} 个分析不完整，"
                       f"另有 {progress['failed']} 个分析失败。仍可继续选择页面。")
@@ -1320,7 +1325,8 @@ async def logged_inventory(payload, request, row):
         if not analyzed:
             names = {name for page in chosen for name in page.get("sources", [])}
             await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            selectable = merge_discovered_pages(chosen, project.get("pages", []))
+            failed_keys = {key for key, status in progress.get("candidate_status", {}).items() if status == "failed"}
+            selectable = merge_discovered_pages(chosen, project.get("pages", []), failed_keys=failed_keys)
             discovered_count = len(chosen)
             detail = f"已发现 {discovered_count} 个可选页面，但深度分析未能完成。可以先选择页面，稍后再补充分析。"
             store(pid, {"pages": selectable, "inventory_incomplete_candidates": incomplete_candidates,
@@ -1349,11 +1355,13 @@ async def logged_inventory(payload, request, row):
                                     "document_stale": bool(previous.get("document") and
                                                            previous.get("source_fingerprint") != p["source_fingerprint"])}
             existing[page_id] = scoped[p["path"]] = item
+        failed_keys = {key for key, status in progress.get("candidate_status", {}).items() if status == "failed"}
         incomplete_keys = {item.get("stable_key") for item in incomplete_candidates}
         analyzed_keys = {item.get("stable_key") for item in analyzed}
-        for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates):
-            if partial_page.get("stable_key") in incomplete_keys - analyzed_keys:
-                existing.setdefault(partial_page["id"], partial_page)
+        unavailable_keys = (incomplete_keys | failed_keys) - analyzed_keys
+        for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates, failed_keys):
+            if partial_page.get("stable_key") in unavailable_keys:
+                existing[partial_page["id"]] = partial_page
         if analyzed:
             plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan, PLAN_GUIDE, language)
         else:
@@ -1440,6 +1448,7 @@ def add_page(payload: PageInput) -> dict[str, Any]:
 
 class PlanRunInput(BriefInput):
     plan_id: str
+    selected_page_ids: list[str] | None = None
     retry: bool = False
 
 
@@ -1529,20 +1538,44 @@ def current_scratch_image_plan(project: dict[str, Any]) -> list[dict[str, Any]]:
             for page in project.get("pages", []) if page.get("selected")]
 
 
+def confirmed_plan_titles(project: dict[str, Any], plan: list[dict[str, Any]]) -> str:
+    pages = {page["id"]: page for page in project.get("pages", [])}
+    titles = [pages[page_id].get("title") or "未命名页面"
+              for row in plan for page_id in row.get("page_ids", []) if page_id in pages]
+    return "、".join(titles) or "暂无已选页面"
+
+
 @app.post('/api/projects/{project_id}/image-plan/run', status_code=202)
 async def start_plan_run(project_id: str, payload: PlanRunInput, request: Request):
     project = project_record(project_id)
     analysis = project.get('analysis') or {}
-    plan = current_scratch_image_plan(project) if project.get("source_mode") == "scratch" else analysis.get('image_plan')
+    if project.get("source_mode") == "scratch":
+        current_plan = current_scratch_image_plan(project)
+        expected_ids = [page_id for row in current_plan for page_id in row["page_ids"]]
+        if payload.selected_page_ids is None:
+            raise HTTPException(422, "请先确认将要生成的页面清单。")
+        if payload.selected_page_ids != expected_ids:
+            raise HTTPException(409, f"页面清单已变化。当前可生成页面：{confirmed_plan_titles(project, current_plan)}。请刷新后重新确认。")
+        plan_by_page = {row["page_ids"][0]: row for row in current_plan}
+        plan = [plan_by_page[page_id] for page_id in payload.selected_page_ids]
+    else:
+        plan = analysis.get('image_plan')
+        expected_ids = [page_id for row in plan or [] for page_id in row["page_ids"]]
+        if payload.selected_page_ids is not None and payload.selected_page_ids != expected_ids:
+            raise HTTPException(409, f"页面清单已变化。当前可生成页面：{confirmed_plan_titles(project, plan or [])}。请刷新后重新确认。")
     if not plan or payload.plan_id != analysis.get('plan_id'):
         raise HTTPException(409, '出图建议已变化，请重新查看摘要。')
+    ids = payload.selected_page_ids if payload.selected_page_ids is not None else expected_ids
+    if len(ids) != len(set(ids)):
+        raise HTTPException(409, f"页面清单包含重复项。当前可生成页面：{confirmed_plan_titles(project, plan)}。请刷新后重新确认。")
+    if not ids:
+        raise HTTPException(422, "请至少选择一个要生成的页面。")
+    pages = project['pages']
+    if not set(ids) <= {p['id'] for p in pages}:
+        raise HTTPException(409, "已确认页面中有内容单元不可用，请刷新页面清单后重新确认。")
     run = reconcile_plan(project_id, project.get('plan_run') or {})
     if run.get('status') in PLAN_ACTIVE or (run and not payload.retry) or run.get('status') == 'done':
         return run
-    ids = [pid for row in plan for pid in row['page_ids']]
-    pages = project['pages']
-    if not set(ids) <= {p['id'] for p in pages}:
-        raise HTTPException(409, '内容模块已变化，请重新分析。')
     for p in pages:
         p['selected'] = p['id'] in ids
     fingerprint = (sha256(json.dumps([project.get("name"), project.get("pages"), analysis.get("design_brief")], ensure_ascii=False).encode()).hexdigest()
