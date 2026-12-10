@@ -210,6 +210,12 @@ class DesignBriefUpdate(BaseModel):
     design_brief: str = Field(max_length=30000)
 
 
+class DesignRulesUpdate(BaseModel):
+    preservation_rules: list[str] = Field(default_factory=list, max_length=100)
+    creative_freedom: str = Field(default="", max_length=8000)
+    strictness: Literal["loose", "standard", "strict"] = "standard"
+
+
 class PageInput(BaseModel):
     project_id: str
     title: str = Field(min_length=1, max_length=120)
@@ -1402,6 +1408,24 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
     return {"design_brief": content}
 
 
+@app.patch("/api/projects/{project_id}/design-rules")
+def save_design_rules(project_id: str, payload: DesignRulesUpdate) -> dict[str, Any]:
+    project = project_record(project_id)
+    analysis = project.get("analysis", {})
+    if not analysis:
+        raise HTTPException(422, "Run source inventory before saving design rules.")
+    selected = set(payload.__fields_set__)
+    for page in project.get("pages", []):
+        if page.get("selected") and "preservation_rules" in selected:
+            page["preservation_rules"] = payload.preservation_rules
+    if "creative_freedom" in selected:
+        analysis["creative_freedom"] = payload.creative_freedom
+    if "strictness" in selected:
+        analysis["design_strictness"] = payload.strictness
+    store(project_id, {"analysis": analysis, "pages": project.get("pages", [])})
+    return {"pages": [{"id": page["id"], "self_check_status": page.get("self_check_status", "pending_review"), "conflicts": page.get("conflicts", [])} for page in project.get("pages", []) if page.get("selected")], "design_strictness": analysis.get("design_strictness", "standard")}
+
+
 @app.patch("/api/projects/{project_id}/design-brief")
 def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, str]:
     project = project_record(project_id)
@@ -1494,7 +1518,7 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
         scope_instruction,
         f"Functional brief (implement every requirement):\n{page['document']}",
         _token_constraints(design_system) if isinstance(design_system, dict) else "",
-        "Follow the shared visual contract exactly for shared tokens, navigation, buttons, fields, cards and disclosure controls; page-specific composition must not redefine shared controls.",
+        "HARD CONSTRAINT: the shared contract governs all cross-page shared navigation, button, color-token and typography systems. SOFT CONSTRAINT: page-specific composition follows the page brief. Detect and report any contradiction; never silently override either source. Strictness adjusts reporting only, not the shared-contract precedence.",
         f"Shared product context:\n{json.dumps({'product_brief': analysis.get('product_brief', ''), 'design_system': design_system}, ensure_ascii=False)}" if analysis.get("product_brief") or design_system else "",
         f"Other approved page concepts for consistency only:\n{json.dumps(approved_page_context, ensure_ascii=False)}" if approved_page_context else "",
         notes,
@@ -2094,7 +2118,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
             "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
             "Map its path, evidence and functional brief to the actual component or section in the supplied source; these pages may be anchors within one SPA, not separate routes. "
-            "PRECEDENCE RULE: when the approved design image, the shared visual contract, or the page functional brief conflicts with the current source structure or styling, the design and briefs WIN. "
+            "PRECEDENCE RULE: the shared visual contract governs cross-page shared controls and tokens; the approved design and functional brief govern page-specific composition. If they conflict, report the exact contract rule and image evidence instead of silently overriding either. "
             "Restructure markup, replace legacy classes, and rewrite page sections as needed to match the approved design; preserve functionality, data flow, API calls, and accessibility — not obsolete layout or styling. "
             "When the functional brief names HTML id/class anchors, target those anchors precisely; when an anchor no longer exists in current source, locate the equivalent section by purpose and note the remapping in coverage.summary. "
             "Make concrete, page-specific changes to that component/section. A generic global palette, global card styling, or injecting a new <style> element from JavaScript does NOT count as implementing the page. "
@@ -2126,8 +2150,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "- 提议新增 CDN 依赖时，先在 coverage.summary 说明库名、精确版本、URL、许可、使用理由、页面加载位置和失败降级。"
             "只可把目标页专用入口的加载改动放入待审阅差异；不得自行修改公共入口、全局加载器、依赖清单、锁文件或 CSP，也不得绕过审阅。"
             "没有可用的页面专用入口、项目不允许外链或兼容性不明时，优先原生实现；不要添加无法加载的调用。禁止 @latest 或浮动版本。\n\n"
-            "Preserve functionality, APIs, security and accessibility. Return ONLY JSON: "
-            "{coverage:{page_id,component,files:[...],summary,consistency},edits:[{path,old,new}]}. " +
+            "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
+            "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,old,new}]}. " +
             "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
             "Every path must exactly match a supplied source key. Each old string must occur exactly once in the current supplied version of that file."
         )
@@ -2161,6 +2185,11 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     unit['response'] = result
                 try:
                     page_changes, page_coverage = apply_page_model_edits(result, page_source, page["id"], page_evidence_paths(page))
+                    self_check = page_coverage.get("self_check") or {}
+                    check_states = [self_check.get(key, {}).get("status") for key in ("shared_contract", "page_layout", "file_scope", "component_reuse")]
+                    check_passed = len(check_states) == 4 and all(state == "passed" for state in check_states)
+                    page_coverage["self_check_status"] = "passed" if check_passed else "needs_review"
+                    implementation_log("page_self_check", result=page_coverage["self_check_status"], conflict_count=len(page_coverage.get("conflicts", [])), checks={key: self_check.get(key, {}).get("status", "missing") for key in ("shared_contract", "page_layout", "file_scope", "component_reuse")})
                     validation = validate_implementation({name: {"after": text} for name, text in page_changes.items()})
                     if unit is not None:
                         unit['proposed_paths'] = list(page_changes)
@@ -2189,6 +2218,9 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "component": page_coverage["component"], "summary": page_coverage["summary"],
             "consistency": page_coverage["consistency"],
             "files": ", ".join(page_coverage["files"]),
+            "self_check": page_coverage.get("self_check", {}),
+            "self_check_status": page_coverage.get("self_check_status", "needs_review"),
+            "conflicts": page_coverage.get("conflicts", []),
         })
         implementation_progress[key] = {
             "status": "running", "completed": index, "total": len(pages),
