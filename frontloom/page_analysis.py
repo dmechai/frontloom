@@ -488,7 +488,7 @@ class SourceCache:
 
 SOURCE_REQUEST_TIMEOUT_SECONDS = 60
 SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 120
-SOURCE_CANDIDATE_TIMEOUT_SECONDS = 120
+SOURCE_CANDIDATE_TIMEOUT_SECONDS = 180
 
 
 async def read_source_batch(run, msg, page, chunks, *, deadline=None):

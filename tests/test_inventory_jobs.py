@@ -66,7 +66,7 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             assert (await job)['status'] == 'ready'
             assert peak == service.INVENTORY_CONCURRENCY
             assert len(deadlines) == 11
-            assert all(0 < deadline - asyncio.get_running_loop().time() <= 120 for deadline in deadlines)
+            assert all(0 < deadline - asyncio.get_running_loop().time() <= 180 for deadline in deadlines)
             reopened = service.get_project(pid)
             assert reopened['analysis']['repaired_title_count'] == 2
             assert len(reopened['pages']) == 11
