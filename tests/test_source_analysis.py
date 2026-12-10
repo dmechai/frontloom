@@ -30,7 +30,8 @@ def test_late_source_complete_and_gap(tmp_path):
 
     run = ModelRun('p', 'test', send)
     index = Index.scan(root)
-    pages = asyncio.run(analysis.discover(run, index, task))
+    pages, repaired = asyncio.run(analysis.discover(run, index, task))
+    assert repaired == 0
     assert {p['path'] for p in pages} == {'/#cartPanel', '/#buyPanel'}
     page = analysis.focused(pages, 'cartPanel')[0]
     attempt = analysis.Attempt(tmp_path / 'cache', 'task')
@@ -66,7 +67,7 @@ def test_source_json_retry(tmp_path, recover):
 
     run = ModelRun('p', 'test', send)
     task = dict(language='中文', scope='full', target='')
-    pages = asyncio.run(analysis.discover(run, index, task))
+    pages, _ = asyncio.run(analysis.discover(run, index, task))
     attempt = analysis.Attempt(tmp_path / 'cache', 'task')
     operation = analysis.analyze_page(run, index, root, pages[0], pages, task, attempt)
     if recover:
@@ -205,7 +206,8 @@ def test_discover_repairs_blank_title_locally(tmp_path, markup, title):
         assert 'structure' in json.loads(msg[1]['content'])
         return json.dumps({'pages': [{'path': '/orders.html', 'title': ' \t', 'recommended': True}]})
 
-    pages = asyncio.run(analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
+    pages, repaired = asyncio.run(analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
+    assert repaired == 1
     assert len(pages) == 1 and pages[0]['title'] == title and pages[0]['recommended']
 
 
@@ -228,7 +230,8 @@ def test_discover_repairs_only_blank_candidate_once(tmp_path, reply):
 
     operation = analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'})
     if '组合页' in reply:
-        pages = asyncio.run(operation)
+        pages, repaired = asyncio.run(operation)
+        assert repaired == 1
         assert [p['title'] for p in pages] == [str(n) for n in range(14)] + ['组合页']
     else:
         with pytest.raises(HTTPException, match='模型汇总候选第 15 条，字段 title：内容为空白。未覆盖已有盘点'):

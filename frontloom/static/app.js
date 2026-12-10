@@ -1542,7 +1542,9 @@ function renderWorkspace() {
     : project.analysis?.scope === 'full' ? tr('本次分析范围：整个前端', 'Analysis scope: full frontend') : '';
   const summary = project.analysis?.summary || '';
   const designRecommendation = project.analysis?.scope === 'full' && project.analysis?.design_recommendation ? tr(`系统首轮设计建议：${project.analysis.design_recommendation}`, `System recommendation for the first design pass: ${project.analysis.design_recommendation}`) : '';
-  $('analysisSummary').textContent = [scopeNote, designRecommendation, productBrief ? tr(`全局产品说明:\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, journeyDetails ? tr(`跨内容单元流程:\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
+  const repaired = project.analysis?.repaired_title_count;
+  const titleNote = Number.isInteger(repaired) && repaired > 0 ? tr(`已自动补全 ${repaired} 个候选标题。`, `Automatically filled in ${repaired} candidate ${repaired === 1 ? 'title' : 'titles'}.`) : '';
+  $('analysisSummary').textContent = [scopeNote, titleNote, designRecommendation, productBrief ? tr(`全局产品说明:\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, journeyDetails ? tr(`跨内容单元流程:\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
   renderInventoryStatus();
   renderSharedDesignBrief();
   $('designLocked').classList.add('hidden');
@@ -1594,10 +1596,17 @@ function renderInventoryStatus() {
     : project ? tr('尚未盘点。请选择分析范围并启动。', 'Not yet analyzed. Choose a scope and start the inventory.')
     : tr('连接项目后，选择分析范围并启动盘点。', 'Connect a project, choose an analysis scope, and start the inventory.');
   const briefFailed = state === 'ready' && project?.analysis?.design_brief_status === 'failed';
-  const error = state === 'error' ? tr(`${task.error} 可检查后重试；现有编辑内容仍保留。`, `${task.error} Check the issue and retry. Existing edits are still available.`)
+  const titleError = state === 'error' && /^模型汇总候选第 \d+ 条，字段 title：/.test(task.error);
+  const error = titleError ? tr('未能补全候选标题。请重试，已有盘点结果和编辑内容均已保留。', 'A candidate title could not be filled in. Please retry. Your previous inventory and edits are preserved.')
+    : state === 'error' ? tr(`${task.error} 可检查后重试；现有编辑内容仍保留。`, `${task.error} Check the issue and retry. Existing edits are still available.`)
     : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
+  const details = $('inventoryErrorDetails');
+  details.hidden = !titleError;
+  if (!titleError) details.open = false;
+  $('inventoryErrorDetailsLabel').textContent = tr('技术详情', 'Technical details');
+  $('inventoryErrorDetail').textContent = titleError ? task.error : '';
   $('retryDesignBriefFromInventory').classList.toggle('hidden', !briefFailed);
   $('briefsElapsed').textContent = state === 'running' ? tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`) : '';
   $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('开始分析 · 进行中', 'Start analysis · In progress') : state === 'error' ? tr('重试分析', 'Retry analysis') : state === 'ready' ? tr('重新分析', 'Run analysis again') : tr('开始分析', 'Start analysis');

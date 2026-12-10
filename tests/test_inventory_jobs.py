@@ -18,7 +18,7 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def discover(*args):
-            return candidates
+            return candidates, 2
 
         async def analyze(run, index, root, page, pages, task, attempt):
             entered.set()
@@ -50,6 +50,7 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             release.set()
             assert (await job)['status'] == 'ready'
             reopened = service.get_project(pid)
+            assert reopened['analysis']['repaired_title_count'] == 2
             assert len(reopened['pages']) == 11
             assert reopened['inventory_job']['status'] == 'ready'
             assert reopened['pages'][0]['id'] == first and reopened['pages'][0]['selected']

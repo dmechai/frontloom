@@ -165,7 +165,8 @@ async def repair_blank_titles(run, index, proposed, local, language):
         key = address(entry['route'], entry['panelId'])
         by_address.setdefault(key, set()).add(entry['title'].strip())
 
-    for row in proposed:
+    repaired = 0
+    for number, row in enumerate(proposed, 1):
         if not isinstance(row, dict) or not isinstance(row.get('title'), str) or row['title'].strip():
             continue
         raw = row.get('route') or row.get('path')
@@ -182,17 +183,22 @@ async def repair_blank_titles(run, index, proposed, local, language):
             continue
         if len(titles) == 1:
             row['title'] = next(iter(titles))
+            repaired += 1
             continue
         if not titles and not panel and '#' not in path and len(names) == 1:
             name = next(iter(names))
             info = index.files[name]
             row['title'] = (info.get('title') or next(iter(info.get('headings', [])), '') or PurePosixPath(name).stem).strip()
             if row['title']:
+                repaired += 1
                 continue
 
         msg = messages(f'仅为给定候选用 {language} 补全简短的页面标题。只返回 JSON {{"title":"..."}}。',
                        {'route': path, 'panelId': panel, 'sources': sorted(names)})
-        text = await run.call('candidate_title', STRUCTURE_LIMIT, msg)
+        try:
+            text = await run.call('candidate_title', STRUCTURE_LIMIT, msg)
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, f'模型汇总候选第 {number} 条，字段 title：{exc.detail}') from exc
         try:
             answer = parse_json(text)
         except HTTPException:
@@ -200,6 +206,8 @@ async def repair_blank_titles(run, index, proposed, local, language):
         if not isinstance(answer, dict) or not isinstance(answer.get('title'), str) or not answer['title'].strip():
             break
         row['title'] = answer['title'].strip()
+        repaired += 1
+    return repaired
 
 
 async def discover(run, index, task):
@@ -228,8 +236,8 @@ async def discover(run, index, task):
         if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
             raise HTTPException(502, "结构盘点没有返回 pages 列表。")
         proposed.extend(result["pages"])
-    await repair_blank_titles(run, index, proposed, local, task['language'])
-    return reconcile(index, proposed, local, log=run.log)
+    repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
+    return reconcile(index, proposed, local, log=run.log), repaired
 
 
 def focused(pages, target):

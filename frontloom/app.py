@@ -1053,7 +1053,7 @@ async def logged_inventory(payload, request, row):
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
-        pages = await page_analysis.discover(run, index, task)
+        pages, repaired_titles = await page_analysis.discover(run, index, task)
         directory = source_directory(pid)
         with run_logs.measure('write_ms'):
             save_json(directory / 'candidates.json', pages)
@@ -1116,6 +1116,7 @@ async def logged_inventory(payload, request, row):
         prior = project.get("analysis") or {}
         data.update(scope=payload.scope, target_page=target, instructions=payload.instructions,
                     pages=analyzed, inventory_confirmed=False, recommended_design_count=len(recommended),
+                    repaired_title_count=repaired_titles,
                     scanned_snippet_count=sum(len(p["evidence_refs"]) for p in analyzed),
                     candidate_count=len(analyzed), module_count=len(scoped), image_plan=plan, plan_id=uuid4().hex,
                     design_brief=prior.get("design_brief", ""), design_brief_fingerprint=prior.get("design_brief_fingerprint"),
