@@ -279,7 +279,33 @@ def test_discover_reports_only_when_all_structure_batches_are_interrupted(tmp_pa
 
 
 
-def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
+def test_analyze_page_reads_independent_chunks_concurrently(tmp_path):
+    (tmp_path / 'index.html').write_text('<title>Home</title><main>Home</main><script src="large.js"></script>')
+    (tmp_path / 'large.js').write_text('const values = [\n' + ('"value",\n' * 5000) + '];')
+    root = tmp_path
+    index = Index.scan(root)
+    page = analysis.reconcile(index, [], index.entries())[0]
+    active = peak = 0
+
+    async def send(msg):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        body = json.loads(msg[1]['content'])
+        active -= 1
+        return json.dumps({'observations': [dict(ref=chunk['ref'], purpose='verified') for chunk in body['chunks']]})
+
+    async def exercise():
+        run = ModelRun('p', 'test', send)
+        attempt = analysis.Attempt(tmp_path / 'cache', 'task')
+        await analysis.analyze_page(run, index, root, page, [page], {'language': '中文'}, attempt,
+                                    analysis.SourceCache(tmp_path / 'cache'), asyncio.Semaphore(8))
+
+    asyncio.run(exercise())
+    assert peak > 1
+
+
     cache = analysis.SourceCache(tmp_path)
     calls = 0
     task = {'language': '中文'}

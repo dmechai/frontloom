@@ -468,17 +468,23 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
         limiter = request_limiter or asyncio.Semaphore(1)
         render = lambda chunks: messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
         fits = lambda chunks: size(messages("", chunks)) <= BODY_LIMIT and size(render(chunks)) <= SOURCE_LIMIT
-        for batch in batches(chunks_for(index, root, reasons, fits), fits):
-            try:
-                observed = await cache.analyze(run, batch, task, limiter)
-            except HTTPException as exc:
-                ranges = "、".join(f"{c['path']}:{c['range']}" for c in batch)
-                raise HTTPException(exc.status_code, f"{exc.detail} 未核实区间：{ranges}") from exc
-            for chunk in batch:
+        async def analyze_chunks(batch):
+            return await asyncio.gather(*(
+                cache.analyze(run, [chunk], task, limiter) for chunk in batch
+            ), return_exceptions=True)
+
+        for batch in batches(chunks_for(index, root, reasons, fits), lambda rows: len(rows) <= 8):
+            outcomes = await analyze_chunks(batch)
+            for chunk, outcome in zip(batch, outcomes):
+                if isinstance(outcome, BaseException):
+                    if isinstance(outcome, HTTPException):
+                        ranges = f"{chunk['path']}:{chunk['range']}"
+                        raise HTTPException(outcome.status_code, f"{outcome.detail} 未核实区间：{ranges}") from outcome
+                    raise outcome
                 n = chunk["path"]
                 coverage["files"][n]["read"].append(chunk["range"])
                 reports.append({k: chunk[k] for k in ("path", "range", "lines")} |
-                               {"sha256": index.files[n]["sha256"], "facts": observed[chunk["ref"]]})
+                               {"sha256": index.files[n]["sha256"], "facts": outcome[chunk["ref"]]})
         for n, record in coverage["files"].items():
             for interval in subtract(record["required"], record["read"]):
                 coverage["gaps"].append({"path": n, "range": interval, "reason": "未核实区间"})
