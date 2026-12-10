@@ -49,6 +49,47 @@ def test_late_source_complete_and_gap(tmp_path):
     assert not json.loads(attempt.file(page).read_text())['coverage']['complete']
 
 
+def test_analyze_page_saves_successful_chunks_when_sibling_chunk_fails(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'index.html').write_text('0123456789')
+    index = Index.scan(root)
+    page = {'stable_key': 'candidate', 'path': '/', 'route': '/', 'panelId': '',
+            'title': 'Home', 'sources': ['index.html']}
+    chunks = [
+        {'ref': '0:0:5', 'path': 'index.html', 'range': [0, 5], 'lines': [1, 1], 'content': '01234'},
+        {'ref': '0:5:10', 'path': 'index.html', 'range': [5, 10], 'lines': [1, 1], 'content': '56789'},
+    ]
+    monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
+
+    class PartialCache:
+        async def analyze(self, run, requested, task, limiter):
+            chunk = requested[0]
+            if chunk['ref'] == '0:0:5':
+                error = HTTPException(504, 'source timed out')
+                error.failed_dependency = {'path': chunk['path'], 'ref': chunk['ref'], 'range': chunk['range']}
+                raise error
+            return {chunk['ref']: {'purpose': 'verified second half', 'features': ['kept']}}
+
+    attempt = analysis.Attempt(tmp_path / 'cache', 'task')
+    run = ModelRun('p', 'test', lambda _: None)
+    with pytest.raises(HTTPException, match='source timed out'):
+        asyncio.run(analysis.analyze_page(run, index, root, page, [page], {'language': '中文'}, attempt,
+                                          PartialCache(), asyncio.Semaphore(8)))
+
+    saved = json.loads(attempt.file(page).read_text())
+    coverage = saved['coverage']
+    assert saved['page'] is None
+    assert coverage['complete'] is False
+    assert coverage['files']['index.html']['read'] == [[5, 10]]
+    assert coverage['files']['index.html']['missing'] == [[0, 5]]
+    assert coverage['observations'][0]['range'] == [5, 10]
+    assert coverage['observations'][0]['facts']['features'] == ['kept']
+    assert coverage['failed_dependencies'] == [{
+        'path': 'index.html', 'ref': '0:0:5', 'range': [0, 5], 'status': 504, 'detail': 'source timed out'
+    }]
+
+
 @pytest.mark.parametrize('recover', [True, False])
 def test_source_json_retry(tmp_path, recover):
     root = tmp_path / 'repo'

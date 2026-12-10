@@ -542,6 +542,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
     candidate = page.get("stable_key", page.get("path", ""))
     chunk_ids = []
     failed_dependency = None
+    failed_chunks = []
     try:
         if gaps:
             run.log(event="candidate_started", stage="page_analysis", candidate_id=candidate,
@@ -574,19 +575,32 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             for chunk, outcome in zip(batch, outcomes):
                 if isinstance(outcome, BaseException):
                     if isinstance(outcome, HTTPException):
-                        failed_dependency = getattr(outcome, "failed_dependency", None) or {
+                        dependency = getattr(outcome, "failed_dependency", None) or {
                             "path": chunk["path"], "ref": chunk["ref"], "range": chunk["range"]
                         }
-                        ranges = f"{chunk['path']}:{chunk['range']}"
-                        raise HTTPException(outcome.status_code, f"{outcome.detail} 未核实区间：{ranges}") from outcome
+                        if failed_dependency is None:
+                            failed_dependency = dependency
+                        failed_chunks.append({"path": dependency["path"], "ref": dependency["ref"],
+                                              "range": dependency["range"], "status": outcome.status_code,
+                                              "detail": outcome.detail})
+                        continue
                     raise outcome
                 n = chunk["path"]
                 coverage["files"][n]["read"].append(chunk["range"])
                 reports.append({k: chunk[k] for k in ("path", "range", "lines")} |
                                {"sha256": index.files[n]["sha256"], "facts": outcome[chunk["ref"]]})
+            if failed_chunks:
+                break
         for n, record in coverage["files"].items():
             for interval in subtract(record["required"], record["read"]):
                 coverage["gaps"].append({"path": n, "range": interval, "reason": "未核实区间"})
+        if failed_chunks:
+            coverage["failed_dependencies"] = failed_chunks
+            coverage["observations"] = reports
+            coverage["complete"] = False
+            first = failed_chunks[0]
+            raise HTTPException(first["status"],
+                                f"{first['detail']} 未核实区间：{first['path']}:{first['range']}")
         if coverage["gaps"] or not reports:
             raise HTTPException(422, "没有完整、可核查的页面源码：" + (gap_detail(coverage["gaps"]) or page["path"]))
         coverage["complete"] = True
@@ -609,8 +623,12 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                     candidate_path=page.get("path", ""), source_files=sorted(reasons), chunk_ids=chunk_ids,
                     error_type=type(exc).__name__, error_status=getattr(exc, "status_code", None),
                     error_detail=getattr(exc, "detail", str(exc)), failed_dependency=failed_dependency,
+                    partial_observation_count=len(reports),
+                    partial_chunk_ids=[f"{row['path']}:{row['range'][0]}:{row['range'][1]}" for row in reports],
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     failed_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
+        if reports and not coverage.get("complete"):
+            coverage.setdefault("observations", reports)
         for n, rec in coverage["files"].items():
             rec["missing"] = subtract(rec["required"], rec["read"])
         attempt.save(page, version, coverage)
