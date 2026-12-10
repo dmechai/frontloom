@@ -1687,8 +1687,6 @@ def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput) -> di
     analysis = project.get("analysis") or {}
     pages = project.get("pages", [])
     page_ids = {page.get("id") for page in pages if page.get("id")}
-    if analysis.get('plan_id'):
-        raise HTTPException(409, '请确认本轮出图清单。')
     selected_ids = payload.selected_page_ids
     if len(selected_ids) != len(set(selected_ids)):
         raise HTTPException(422, "Selected page IDs must be unique.")

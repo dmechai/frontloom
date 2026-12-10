@@ -697,12 +697,32 @@ function renderInventoryNext() {
 $('adjustInventoryScope').onclick = () => {
   $(currentAnalysisScope() === 'single' ? 'targetPage' : 'scopeFull').focus();
 };
-$('confirmInventoryScope').onclick = () => {
+$('confirmInventoryScope').onclick = async () => {
   renderInventoryNext();
-  if ($('confirmInventoryScope').disabled) return;
-  location.hash = 'spec';
-  updateBriefsNavigation();
-  $('specHeading').focus();
+  if ($('confirmInventoryScope').disabled || !project) return;
+  const owner = project;
+  const selected_page_ids = owner.pages.filter(page => page.id && page.selected).map(page => page.id);
+  let failure = '';
+  pageSelectionBusy = true;
+  renderPages();
+  renderInventoryNext();
+  try {
+    const result = await api(`/projects/${enc(owner.id)}/inventory-scope`, json('POST', {selected_page_ids}));
+    if (project?.id !== owner.id) return;
+    owner.analysis = {...(owner.analysis || {}), inventory_confirmed: true, confirmed_page_ids: result.selected_page_ids};
+    location.hash = 'spec';
+    updateBriefsNavigation();
+    $('specHeading').focus();
+  } catch (error) {
+    failure = error.message || tr('无法确认页面范围，请重试。', 'Could not confirm the selected pages. Please try again.');
+  } finally {
+    pageSelectionBusy = false;
+    if (project?.id === owner.id) {
+      renderPages();
+      renderInventoryNext();
+      if (failure) implementationText('inventoryHandoffHelp', failure);
+    }
+  }
 };
 function specPageState(page) {
   const key = briefKey(project.id, page.id);

@@ -1119,8 +1119,21 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(added.status_code, 200, added.text)
                 scratch = module.get_project(project_id)
                 self.assertIsNone(scratch["plan_run"])
+                new_page_id = added.json()["id"]
+                blocked = client.post(f"/api/pages/{project_id}/{new_page_id}/document")
+                self.assertEqual(blocked.status_code, 409, blocked.text)
+                selected_ids = [page_id, new_page_id]
+                confirmed = client.post(f"/api/projects/{project_id}/inventory-scope", json={"selected_page_ids": selected_ids})
+                self.assertEqual(confirmed.status_code, 200, confirmed.text)
+                self.assertTrue(client.get(f"/api/projects/{project_id}").json()["analysis"]["inventory_confirmed"])
+                for selected_id in selected_ids:
+                    drafted_page = client.post(f"/api/pages/{project_id}/{selected_id}/document")
+                    self.assertEqual(drafted_page.status_code, 200, drafted_page.text)
+                design = client.post(f"/api/projects/{project_id}/design-brief", json={})
+                self.assertEqual(design.status_code, 200, design.text)
+                scratch = module.get_project(project_id)
                 self.assertEqual([row["page_ids"] for row in module.current_scratch_image_plan(scratch)],
-                                 [[page_id], [added.json()["id"]]])
+                                 [[page_id], [new_page_id]])
                 selected_ids = [page_id, added.json()["id"]]
                 plan_id = scratch["analysis"]["plan_id"]
                 mismatch = client.post(f"/api/projects/{project_id}/image-plan/run", json={
@@ -1146,6 +1159,11 @@ class WorkspaceTests(unittest.TestCase):
                 frontend = (Path(module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
                 self.assertIn("function imagePlanFor(owner)", frontend)
                 self.assertIn("selected_page_ids: plan.flatMap(row => row.page_ids)", frontend)
+                scope_request = frontend.index("const result = await api(`/projects/${enc(owner.id)}/inventory-scope`")
+                stage_switch = frontend.index("location.hash = 'spec';", scope_request)
+                self.assertLess(scope_request, stage_switch)
+                self.assertIn("selected_page_ids}));", frontend[scope_request:stage_switch])
+                self.assertIn("无法确认页面范围，请重试。", frontend[stage_switch:stage_switch + 600])
 
     def test_implementation_jobs_are_scoped_to_browser_session(self):
         first = module.browser_session.set("session-one")
