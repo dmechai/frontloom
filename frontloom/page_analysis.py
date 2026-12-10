@@ -321,6 +321,9 @@ SOURCE_SYSTEM = (
 
 class SourceCache:
     """按源码片段和任务复用事实分析；不同候选共享同一份源码请求。"""
+    MAX_TIMEOUT_SPLIT_DEPTH = 2
+    MIN_TIMEOUT_SPLIT_CHARS = 1024
+
     def __init__(self, directory):
         self.directory = directory / "sources"
         self.locks = {}
@@ -338,12 +341,48 @@ class SourceCache:
 
     def _load(self, key):
         value = load_json(self._file(key))
-        return value if isinstance(value, dict) and isinstance(value.get("facts"), dict) else None
+        return value.get("facts") if isinstance(value, dict) and isinstance(value.get("facts"), dict) else None
 
     def _save(self, key, facts):
         save_json(self._file(key), {"facts": facts})
 
-    async def analyze(self, run, chunks, task, limiter):
+    @staticmethod
+    def _split(chunk, depth):
+        text = chunk["content"]
+        if len(text) < 2 * SourceCache.MIN_TIMEOUT_SPLIT_CHARS:
+            return []
+        middle = len(text) // 2
+        newline = text.rfind("\n", max(1, middle - 256), min(len(text), middle + 256))
+        if newline > 0:
+            middle = newline + 1
+        if middle < SourceCache.MIN_TIMEOUT_SPLIT_CHARS or len(text) - middle < SourceCache.MIN_TIMEOUT_SPLIT_CHARS:
+            middle = len(text) // 2
+        start, end = chunk["range"]
+        line_start = chunk["lines"][0]
+        middle_line = line_start + text[:middle].count("\n")
+        children = []
+        for suffix, a, b, lines in (
+            ("a", 0, middle, [line_start, middle_line]),
+            ("b", middle, len(text), [middle_line, chunk["lines"][1]]),
+        ):
+            children.append({**chunk, "ref": f"{chunk['ref']}.split{depth + 1}{suffix}",
+                             "range": [start + a, start + b], "lines": lines, "content": text[a:b]})
+        return children
+
+    @staticmethod
+    def _merge_facts(parts):
+        merged = {}
+        for field in ("purpose", "no_ui"):
+            values = distinct(part[field] for part in parts if part.get(field))
+            if values:
+                merged[field] = "；".join(values)
+        for field in FACTS:
+            values = distinct(value for part in parts for value in part.get(field, []))
+            if values:
+                merged[field] = values
+        return merged
+
+    async def analyze(self, run, chunks, task, limiter, split_depth=0):
         keys = [self._key(chunk, task) for chunk in chunks]
         locks = [self._lock(key) for key in sorted(set(keys))]
         for lock in locks:
@@ -364,6 +403,27 @@ class SourceCache:
                         async with limiter:
                             observed = await read_source_batch(run, single, chunk["path"], [chunk])
                     except HTTPException as exc:
+                        children = (self._split(chunk, split_depth)
+                                    if "源码片请求超过" in exc.detail and split_depth < self.MAX_TIMEOUT_SPLIT_DEPTH
+                                    else [])
+                        if children:
+                            run.log(event="source_chunk_split", stage="page_source", path=chunk["path"],
+                                    chunk_id=f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}",
+                                    child_chunk_ids=[f"{child['path']}:{child['range'][0]}:{child['range'][1]}" for child in children],
+                                    split_depth=split_depth + 1, reason="request_timeout")
+                            child_results = await asyncio.gather(*(
+                                self.analyze(run, [child], task, limiter, split_depth + 1) for child in children
+                            ), return_exceptions=True)
+                            failure = next((result for result in child_results if isinstance(result, BaseException)), None)
+                            if failure is not None:
+                                if isinstance(failure, HTTPException):
+                                    self.failures[key] = (failure.status_code, failure.detail)
+                                raise failure
+                            facts = self._merge_facts([result[child["ref"]]
+                                                       for result, child in zip(child_results, children)])
+                            self._save(key, facts)
+                            results[key] = facts
+                            continue
                         self.failures[key] = (exc.status_code, exc.detail)
                         raise
                     facts = observed[chunk["ref"]]
@@ -379,7 +439,6 @@ SOURCE_REQUEST_TIMEOUT_SECONDS = 60
 
 
 async def read_source_batch(run, msg, page, chunks):
-    timeout_retries = 0
     json_retries = 0
     while True:
         try:
@@ -387,11 +446,8 @@ async def read_source_batch(run, msg, page, chunks):
                 text = await run.call("page_source", SOURCE_LIMIT, msg, page)
         except TimeoutError as exc:
             run.log(stage="page_source", page=page, timeout_seconds=SOURCE_REQUEST_TIMEOUT_SECONDS,
-                    timeout_retry=timeout_retries + 1)
-            if timeout_retries >= 1:
-                raise HTTPException(504, f"源码片请求超过 {SOURCE_REQUEST_TIMEOUT_SECONDS} 秒，按中继中断处理。") from exc
-            timeout_retries += 1
-            continue
+                    timeout_retry=0)
+            raise HTTPException(504, f"源码片请求超过 {SOURCE_REQUEST_TIMEOUT_SECONDS} 秒，按中继中断处理。") from exc
         try:
             answer = parse_json(text)
         except HTTPException:

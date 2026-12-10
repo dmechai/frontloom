@@ -318,24 +318,7 @@ def test_analyze_page_reads_independent_chunks_concurrently(tmp_path, caplog):
     assert persisted[0]['chunk_ids'] == persisted[1]['chunk_ids']
 
 
-def test_read_source_batch_retries_a_timeout_once(monkeypatch):
-    monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
-    calls = 0
-    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
-
-    async def send(msg):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            await asyncio.sleep(0.02)
-        return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'verified'}]})
-
-    result = asyncio.run(analysis.read_source_batch(ModelRun('p', 'test', send), [], 'index.html', [chunk]))
-    assert result[chunk['ref']]['purpose'] == 'verified'
-    assert calls == 2
-
-
-def test_read_source_batch_fails_after_two_timeouts(monkeypatch):
+def test_read_source_batch_fails_after_one_timeout(monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
     calls = 0
     chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
@@ -349,7 +332,39 @@ def test_read_source_batch_fails_after_two_timeouts(monkeypatch):
     with pytest.raises(HTTPException, match='源码片请求超过 0.001 秒') as caught:
         asyncio.run(analysis.read_source_batch(ModelRun('p', 'test', send), [], 'index.html', [chunk]))
     assert caught.value.status_code == 504
-    assert calls == 2
+    assert calls == 1
+
+
+def test_source_cache_splits_timed_out_chunk_and_merges_facts(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
+    cache = analysis.SourceCache(tmp_path)
+    task = {'language': '中文'}
+    chunk = {'ref': '0:0:6000', 'path': 'index.html', 'range': [0, 6000], 'lines': [1, 1], 'content': 'x' * 6000}
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        body = json.loads(msg[1]['content'])
+        part = body['chunks'][0]
+        if len(part['content']) > 1600:
+            await asyncio.sleep(0.02)
+        return json.dumps({'observations': [{'ref': part['ref'], 'purpose': 'verified'}]})
+
+    async def exercise():
+        run = ModelRun('p', 'test', send)
+        first, second = await asyncio.gather(
+            cache.analyze(run, [chunk], task, asyncio.Semaphore(8)),
+            cache.analyze(run, [chunk], task, asyncio.Semaphore(8)),
+        )
+        assert first == second
+        assert first[chunk['ref']]['purpose'] == 'verified'
+        assert calls == 7
+        again = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
+        assert again == first
+        assert calls == 7
+
+    asyncio.run(exercise())
 
 
 def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
