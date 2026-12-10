@@ -11,6 +11,9 @@ let designQueueKnownPageIds = new Set();
 let referenceId;
 let designMode = 'create';
 let designScenario = 'auto';
+let directionContext = 0;
+let ruleDraftProject;
+const conflictErrors = new WeakMap();
 let designStartedAt = 0;
 let implementationStartedAt = 0;
 let longWaitKind = '';
@@ -998,6 +1001,8 @@ function renderAvailability() {
   $('generateBtn').setAttribute('aria-busy', String(generating));
   $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
   const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  const detectedExisting = Boolean(project?.source?.indexed_files > 0 && project?.pages?.length);
+  if (designScenario === 'auto') setDesignScenario(detectedExisting ? 'iterate' : 'new');
   const directionMissing = designScenario === 'new' && !$('designDirectionChoices').querySelector('input[name=designDirection]:checked');
   $('generateBtn').disabled = !project || !canGenerate || generating || missingNotes || directionMissing || (designMode === 'refine' && !referenceId) || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
   const importing = Boolean(designImportJob);
@@ -1028,8 +1033,6 @@ function renderAvailability() {
   $('designRefineAvailability').textContent = hasReference ? tr('可选择已有设计稿作为底稿', 'An existing design can be used as a reference') : tr('当前目标暂无设计稿，可先生成或导入。', 'No design exists for the current target. Generate or import one first.');
   $('designModeRefine').closest('.design-mode-card').classList.toggle('is-disabled', !hasReference);
   $('designModeRefine').closest('.design-mode-card').title = hasReference ? '' : tr('当前目标暂无设计稿，可先生成或导入。', 'No design exists for the current target. Generate or import one first.');
-  const detectedExisting = Boolean(project?.source?.indexed_files > 0 && project?.pages?.length);
-  if (designScenario === 'auto') { designScenario = detectedExisting ? 'iterate' : 'new'; $('designScenarioIterate').checked = detectedExisting; $('designScenarioNew').checked = !detectedExisting; $('designDirectionChoices').hidden = detectedExisting; $('generateDesignDirections').hidden = detectedExisting; }
   $('designScenarioRecommendation').textContent = detectedExisting ? tr('已检测到现有源码，推荐迭代；可切换到全新设计。', 'Existing source detected; iteration recommended. You can switch to new design.') : tr('未发现现有页面，推荐全新设计。', 'No existing pages found; new design recommended.');
   $('designModeHelp').textContent = designScenario === 'iterate' && designMode === 'create'
     ? tr('迭代改版：没有已保存设计稿可作底图，将依据现有页面简报和保留规则设计新版。', 'Iteration mode: no saved design image is available as a base, so the new draft follows the existing page brief and preservation rules.')
@@ -1037,8 +1040,10 @@ function renderAvailability() {
       ? tr('全新设计：不会引用已有设计稿。', 'New design: no existing design image will be used.')
     : referenceId ? tr('细修模式已选择底稿。', 'Refinement mode has a reference selected.')
     : tr('当前目标暂无可用设计稿，可先生成或导入。', 'No usable design exists for the current target. Generate or import one first.');
-  $('designGenerateHelp').textContent = directionMissing ? tr('请先选择一个设计方向。', 'Choose a design direction first.')
+  $('designGenerateHelp').textContent = !project ? tr('请先接入目标项目。', 'Connect a project first.')
+    : !selectedPage?.selected ? tr('请先选择目标内容单元。', 'Select a target content unit first.')
     : !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
+    : directionMissing ? tr('请先选择一个设计方向。', 'Choose a design direction first.')
     : !imageOk ? $('imageModelHint').textContent : !hasSharedBrief ? $('sharedBriefDesignHint').textContent
       : generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : missingNotes ? tr('请输入细修要求。', 'Enter revision instructions.') : '';
@@ -1493,8 +1498,7 @@ function openProject(data) {
     designMode = 'create';
     $('designModeCreate').checked = true;
     $('designModeRefine').checked = false;
-    $('designDirectionChoices').replaceChildren(node('legend', tr('选择一个设计方向', 'Choose a design direction')));
-    $('designDirectionsStatus').textContent = '';
+    clearDesignDirections();
     reviewedDesignId = undefined;
     reviewComparison = undefined;
     singleDesign = true;
@@ -2562,8 +2566,7 @@ function selectDesignTarget(id, preserveOverview = false) {
     designMode = 'create';
     $('designModeCreate').checked = true;
     $('designModeRefine').checked = false;
-    $('designDirectionChoices').replaceChildren(node('legend', tr('选择一个设计方向', 'Choose a design direction')));
-    $('designDirectionsStatus').textContent = '';
+    clearDesignDirections();
     reviewedDesignId = undefined;
   }
   $('designFeedback').classList.add('hidden');
@@ -2610,13 +2613,28 @@ function setDesignMode(mode) {
 }
 $('designModeCreate').onchange = () => setDesignMode('create');
 $('designModeRefine').onchange = () => { if ($('designModeRefine').disabled) return; setDesignMode('refine'); };
-$('designScenarioNew').onchange = () => { designScenario = 'new'; $('designDirectionChoices').hidden = false; $('generateDesignDirections').hidden = false; setDesignMode('create'); };
+function clearDesignDirections() {
+  directionContext++;
+  $('designDirectionChoices').replaceChildren(node('legend', tr('选择一个设计方向', 'Choose a design direction')));
+  $('designDirectionsStatus').textContent = '';
+}
+function setDesignScenario(scenario) {
+  if (scenario !== designScenario) clearDesignDirections();
+  designScenario = scenario;
+  const iterate = scenario === 'iterate';
+  $('designScenarioNew').checked = !iterate;
+  $('designScenarioIterate').checked = iterate;
+  $('designDirectionChoices').hidden = iterate;
+  $('generateDesignDirections').hidden = iterate;
+}
+$('designScenarioNew').onchange = () => { setDesignScenario('new'); setDesignMode('create'); };
 $('generateDesignDirections').onclick = () => run($('generateDesignDirections'), async () => {
   const pageId = $('designTarget').value;
   if (!pageId || !project?.pages.find(page => page.id === pageId)?.document?.trim()) throw new Error(tr('请先选择目标页面并保存页面简报。', 'Select a target page and save its brief first.'));
   implementationText('designDirectionsStatus', tr('正在生成 2–3 个设计方向…', 'Generating 2–3 design directions…'));
   const controller = new AbortController();
   generationAbort = controller;
+  const context = directionContext;
   const directionsStarted = Date.now();
   clearTimeout(directionWaitTimeout);
   const waitTimeout = setTimeout(() => { if (generationAbort === controller) startLongWait('design-directions', directionsStarted); }, 300000);
@@ -2624,12 +2642,16 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   let result;
   try {
     result = await api(`/projects/${enc(project.id)}/design-directions`, {...json('POST', {page_id: pageId, language}), signal: controller.signal});
+  } catch (error) {
+    if (context !== directionContext) return;
+    throw error;
   } finally {
     clearTimeout(waitTimeout);
     if (directionWaitTimeout === waitTimeout) directionWaitTimeout = undefined;
     if (generationAbort === controller) generationAbort = undefined;
     if (longWaitKind === 'design-directions') stopLongWait();
   }
+  if (context !== directionContext) return;
   const choices = $('designDirectionChoices');
   choices.replaceChildren(node('legend', tr('选择一个 AI 设计方向', 'Choose an AI design direction')));
   result.directions.forEach((direction, index) => {
@@ -2643,15 +2665,28 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   renderAvailability();
   implementationText('designDirectionsStatus', tr('方向已生成。选定后再生成完整设计稿。', 'Directions are ready. Select one before generating the full design.'));
 });
-$('designScenarioIterate').onchange = () => { designScenario = 'iterate'; $('designDirectionChoices').hidden = true; $('generateDesignDirections').hidden = true; if ($('designModeRefine').disabled) setDesignMode('create'); else setDesignMode('refine'); };
-$('designStrictness').onchange = () => persistDesignRules().catch(error => notice($('designInspectorFeedback'), error.message));
-$('preservationRules').onchange = $('creativeFreedom').onchange = () => persistDesignRules().catch(error => notice($('designInspectorFeedback'), error.message));
+$('designScenarioIterate').onchange = () => { setDesignScenario('iterate'); setDesignMode($('designModeRefine').disabled ? 'create' : 'refine'); };
+$('retryDesignRules').onclick = $('designStrictness').onchange = $('preservationRules').onchange = $('creativeFreedom').onchange = persistDesignRules;
 async function persistDesignRules() {
   if (!project?.id || !project.analysis) return;
   const preservation_rules = $('preservationRules').value.split(/\n/).map(value => value.trim()).filter(Boolean);
   const creative_freedom = $('creativeFreedom').value.trim();
   const design_strictness = $('designStrictness').value;
-  await api(`/projects/${enc(project.id)}/design-rules`, json('PATCH', {preservation_rules, creative_freedom, strictness: design_strictness}));
+  const id = project.id;
+  ruleDraftProject = id;
+  try {
+    await api(`/projects/${enc(id)}/design-rules`, json('PATCH', {preservation_rules, creative_freedom, strictness: design_strictness}));
+  } catch (error) {
+    if (project?.id !== id) return;
+    $('designRulesFeedback').closest('details').open = true;
+    notice($('designRulesFeedback'), tr(`规则未保存，请重试。${error.message}`, `Rules were not saved. Please retry. ${error.message}`));
+    $('retryDesignRules').hidden = false;
+    return;
+  }
+  if (project?.id !== id) return;
+  ruleDraftProject = undefined;
+  $('designRulesFeedback').textContent = '';
+  $('retryDesignRules').hidden = true;
   project.analysis = {...project.analysis, preservation_rules, creative_freedom, design_strictness};
 }
 
@@ -3062,7 +3097,12 @@ function renderArtifacts() {
   const reference = versions.find(item => item.id === referenceId);
   if (pages.length < 2) overview = false;
   $('designNotes').dataset.pageId = page?.id || '';
-  if (!['preservationRules', 'creativeFreedom', 'designStrictness'].includes(document.activeElement?.id)) {
+  if (ruleDraftProject && ruleDraftProject !== project?.id) {
+    ruleDraftProject = undefined;
+    $('designRulesFeedback').textContent = '';
+    $('retryDesignRules').hidden = true;
+  }
+  if (!ruleDraftProject && !['preservationRules', 'creativeFreedom', 'designStrictness'].includes(document.activeElement?.id)) {
     $('preservationRules').value = (project?.analysis?.preservation_rules ?? page?.preservation_rules ?? []).join('\n');
     $('creativeFreedom').value = project?.analysis?.creative_freedom || '';
     $('designStrictness').value = project?.analysis?.design_strictness || 'standard';
@@ -4090,7 +4130,7 @@ async function resolveDesignConflict(page, conflict, decision) {
   const body = {page_id: page.page_id, element: conflict.element || '页面元素', contract: conflict.contract || '', design: conflict.design || '', decision};
   const titles = {page_exception: tr('记录本页例外', 'Record page exception'), revise_design: tr('返回修改设计稿', 'Return to revise the design'), update_contract: tr('更新共享契约', 'Update shared contract')};
   if (decision === 'update_contract') {
-    const message = tr(`更新共享契约「${body.element}」？此操作会撤销所有已审批设计稿，需要重新审批。`, `Update the shared contract for “${body.element}”? This will revoke all approved designs, which will need to be approved again.`);
+    const message = tr(`更新共享契约「${body.element}」？此操作会撤销该项目内全部设计稿的审批，需要重新审批。`, `Update the shared contract for “${body.element}”? All approved designs in this project will need to be approved again.`);
     if (!await frontloomConfirm(message)) return;
   } else {
     const impact = decision === 'page_exception'
@@ -4098,7 +4138,14 @@ async function resolveDesignConflict(page, conflict, decision) {
       : tr('这会返回当前内容单元的设计稿；重新确认后再生成代码方案。', 'This returns you to the current content unit’s design; approve the revision before generating another code proposal.');
     if (!await frontloomConfirm(`${titles[decision]}：${body.element}？\n\n${impact}`)) return;
   }
-  await api(`/projects/${enc(project.id)}/design-conflicts`, json('POST', body));
+  try {
+    await api(`/projects/${enc(project.id)}/design-conflicts`, json('POST', body));
+  } catch (error) {
+    conflictErrors.set(conflict, tr(`未能保存「${titles[decision]}」，请重试。${error.message}`, `Could not save “${titles[decision]}”. Please retry. ${error.message}`));
+    renderImplementationReview(implementation);
+    return;
+  }
+  conflictErrors.delete(conflict);
   if (decision === 'page_exception') {
     const target = project.pages.find(item => item.id === page.page_id);
     target.self_check_status = 'pending_review';
@@ -4111,9 +4158,7 @@ async function resolveDesignConflict(page, conflict, decision) {
   } else if (decision === 'revise_design') {
     location.hash = 'design';
     selectDesignTarget(page.page_id);
-    designScenario = 'iterate';
-    $('designScenarioIterate').checked = true;
-    $('designDirectionChoices').hidden = true;
+    setDesignScenario('iterate');
     setDesignMode('refine');
     setDesignInspector(true);
   } else {
@@ -4194,6 +4239,11 @@ ${tr('设计稿表达：', 'Design: ')}${conflict.design || tr('未提供', 'Not
         actions.append(control);
       }
       detail.append(actions);
+      if (conflictErrors.has(conflict)) {
+        const feedback = node('p', conflictErrors.get(conflict), 'feedback');
+        feedback.setAttribute('role', 'alert');
+        detail.append(feedback);
+      }
       item.append(detail);
     }
     return item;
