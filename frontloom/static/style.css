@@ -2398,7 +2398,9 @@ body[data-workspace-stage='inventory'] #pagesPanel .briefs-evidence code {
 .scope-modal-group { margin:14px 0 5px; padding-bottom:5px; border-bottom:1px solid var(--line); }
 .content-scope-choice { display:grid!important; grid-template-columns:20px minmax(0,1fr); gap:3px 9px!important; align-items:center!important; padding:9px; border-bottom:1px solid #edf0ed; cursor:pointer; }
 .content-scope-choice small { grid-column:2; color:var(--soft); overflow-wrap:anywhere; }
-body[data-workspace-stage='inventory'] #pagesPanel :is(.inventory-board, #inventorySummaryPanel),
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-board:not(:has(.inventory-type)),
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-board > :not(.inventory-column.spec-legacy),
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-board .inventory-progress,
 body[data-workspace-stage='inventory'] #pagesPanel.show-image-plan .inventory-command { display: none; }
 #imagePlanRows { padding-inline-start: 1.5rem; }
 #imagePlanRows li { margin-block: .45rem; overflow-wrap: anywhere; }
