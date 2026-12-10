@@ -217,8 +217,9 @@ async def discover(run, index, task):
               "没有已证实的面板用空串。只引用当前结构中已给出的相对路径；不得补写源码或虚构条目。"
               '只返回 JSON {"pages":[{"route":"/...","title":"...","panelId":"","sources":["相对路径"],'
               '"uncertainties":[],"focus":false,"recommended":false}]}。单页时标记所有可能匹配，不擅自消歧。')
+    discovery_limit = STRUCTURE_LIMIT // 2
     render = lambda rows: messages(system, {"task": task, "structure": rows})
-    fits = lambda rows: size(render(rows)) <= STRUCTURE_LIMIT
+    fits = lambda rows: size(render(rows)) <= discovery_limit
 
     def records():
         for row in index.records():

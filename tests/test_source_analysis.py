@@ -239,6 +239,44 @@ def test_discover_repairs_only_blank_candidate_once(tmp_path, reply):
     assert len(calls) == 2
 
 
+def test_discover_keeps_candidates_when_one_structure_batch_is_interrupted(tmp_path):
+    for number in range(100):
+        (tmp_path / f'page-{number}.html').write_text(f'<title>页面 {number}</title><main>内容</main>')
+
+    calls = []
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        calls.append(body['structure'])
+        sources = [row['source'] for row in body['structure']]
+        if len(calls) == 2:
+            raise HTTPException(502, '模型生成中断，已重试 1 次。读取上游数据流时连接中断。')
+        return json.dumps({'pages': [
+            {'path': f'/{source}', 'title': source, 'sources': [source]}
+            for source in sources
+        ]})
+
+    pages, repaired = asyncio.run(analysis.discover(
+        ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
+
+    assert len(calls) > 2
+    assert repaired == 0
+    assert pages
+    assert all(page['sources'] for page in pages)
+
+
+def test_discover_reports_only_when_all_structure_batches_are_interrupted(tmp_path):
+    (tmp_path / 'page.html').write_text('<title>页面</title><main>内容</main>')
+
+    async def send(msg):
+        raise HTTPException(502, '模型生成中断，已重试 1 次。读取上游数据流时连接中断。')
+
+    with pytest.raises(HTTPException, match='候选识别请求均中断'):
+        asyncio.run(analysis.discover(
+            ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
+
+
+
 def test_document_part_number_includes_merge():
     events = []
 

@@ -1617,7 +1617,10 @@ function renderInventoryStatus() {
   const briefFailed = state === 'ready' && project?.analysis?.design_brief_status === 'failed';
   const titleError = state === 'error' && /^模型汇总候选第 \d+ 条，字段 title：/.test(task.error);
   const error = titleError ? tr('未能补全候选标题。请重试，已有盘点结果和编辑内容均已保留。', 'A candidate title could not be filled in. Please retry. Your previous inventory and edits are preserved.')
-    : state === 'error' ? tr(`${task.error} 可检查后重试；现有编辑内容仍保留。`, `${task.error} Check the issue and retry. Existing edits are still available.`)
+    : state === 'error' ? (() => {
+      const detail = typeof task.error === 'string' ? task.error.replace(/请重试[。！？]?/g, '').trim() : task.error;
+      return tr(`${detail} 可检查后重试；现有编辑内容仍保留。`, `${detail} Check the issue and retry. Existing edits are still available.`);
+    })()
     : task?.stopError ? tr(`停止请求失败：${task.stopError}`, `Stop request failed: ${task.stopError}`)
     : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
