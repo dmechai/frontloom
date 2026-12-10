@@ -16,13 +16,19 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
 
     async def exercise():
         entered, release = asyncio.Event(), asyncio.Event()
+        active = peak = 0
 
         async def discover(*args):
             return candidates, 2
 
         async def analyze(run, index, root, page, pages, task, attempt):
-            entered.set()
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if active == service.INVENTORY_CONCURRENCY:
+                entered.set()
             await release.wait()
+            active -= 1
             return page | {'evidence': [], 'evidence_refs': []}
 
         async def summarize(*args):
@@ -40,6 +46,7 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
         job = service.analysis_jobs[service.workspace_data(), pid]
         try:
             await asyncio.wait_for(entered.wait(), 3)
+            assert peak == service.INVENTORY_CONCURRENCY
             opened = service.get_project(pid)
             assert opened['inventory_job']['status'] == 'running'
             assert len(opened['pages']) == 11
@@ -49,6 +56,7 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             assert service.analysis_jobs[service.workspace_data(), pid] is job
             release.set()
             assert (await job)['status'] == 'ready'
+            assert peak == service.INVENTORY_CONCURRENCY
             reopened = service.get_project(pid)
             assert reopened['analysis']['repaired_title_count'] == 2
             assert len(reopened['pages']) == 11

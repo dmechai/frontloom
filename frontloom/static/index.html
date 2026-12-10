@@ -288,7 +288,7 @@
         </div>
     <div class="briefs-analysis-grid">
         <div class="briefs-analysis-state">
-          <div id="analysisProgress" data-state="idle"><p id="analysisProgressText" role="status" aria-atomic="true">连接项目后，选择分析范围并启动盘点。</p><progress id="briefsAnalysisMeter" class="hidden" max="100" aria-label="源码盘点进度"></progress></div>
+          <div id="analysisProgress" data-state="idle"><p id="analysisProgressText" role="status" aria-atomic="true">连接项目后，选择分析范围并启动盘点。</p><progress id="briefsAnalysisMeter" class="hidden" max="100" aria-label="源码盘点进度"></progress><button id="stopAnalysis" class="quiet" type="button" hidden aria-label="停止盘点">停止盘点</button></div>
           <p id="briefsElapsed" class="briefs-meta"></p>
           <p id="briefsAnalysisError" class="briefs-error" role="alert"></p>
           <details id="inventoryErrorDetails" hidden><summary id="inventoryErrorDetailsLabel"></summary><p id="inventoryErrorDetail"></p></details>
@@ -763,7 +763,7 @@
       <div><h3 id="implementationGenerationTitle" data-en="Generate a code proposal">生成代码方案</h3><p id="implementationJobHelp"></p><p id="implementationStatusNote"></p></div>
       <div class="button-row"><a id="implementationPrerequisiteLink" class="quiet impl-action hidden" href="#design" data-en="Go to Review">前往审阅</a><button class="quiet impl-action" id="implementationModelSettings" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button><button class="primary impl-action" id="planImplementation" type="button" disabled aria-describedby="implementationJobHelp implementationFeedback">生成代码方案</button></div>
     </div>
-    <div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed"></span></div>
+    <div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed"></span><button id="stopImplementationPlan" class="quiet" type="button" hidden aria-label="停止生成代码方案">停止生成代码方案</button></div>
     <p id="implementationFeedback" role="status" class="impl-feedback hidden"></p>
     <button id="implementationInputToggle" class="quiet impl-action write-disclosure" type="button" aria-expanded="false" aria-controls="implementationInputs" data-en="Proposal input details">查看方案依据</button>
     <div id="implementationInputs" hidden><p id="implementationScope"></p><p id="implementationTargets"></p><p id="handoffIntro"></p><p id="implementationModel"></p><p id="implementationFreshness"></p><div id="handoffGrid"></div></div>

@@ -172,12 +172,11 @@ class WorkspaceTests(unittest.TestCase):
             ok = module.httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
             with patch.object(module, "relay_request", new_callable=AsyncMock, side_effect=[
                 module.HTTPException(504, "upstream timeout"),
-                module.httpx.Response(524),
                 ok,
             ]) as relay, patch.object(module.asyncio, "sleep", new_callable=AsyncMock):
                 result = await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertIs(result, ok)
-                self.assertEqual(relay.await_count, 3)
+                self.assertEqual(relay.await_count, 2)
                 self.assertTrue(all(call.args[2] == 240 for call in relay.await_args_list))
             key = Path("heartbeat-test")
             module.implementation_progress[key] = {"status": "running", "task_id": "heartbeat-id", "stage": "generating"}
@@ -203,8 +202,8 @@ class WorkspaceTests(unittest.TestCase):
                 with self.assertRaises(module.HTTPException) as error:
                     await module.relay_chat_with_retries("https://relay.test/v1/chat/completions", {}, {}, "openai")
                 self.assertEqual(error.exception.status_code, 504)
-                self.assertIn("3 次", error.exception.detail)
-                self.assertEqual(relay.await_count, 3)
+                self.assertIn("2 次", error.exception.detail)
+                self.assertEqual(relay.await_count, 2)
         module.asyncio.run(exercise())
 
     def test_writeback_restarts_interrupted_stream_without_exposing_partial_text(self):
@@ -212,7 +211,6 @@ class WorkspaceTests(unittest.TestCase):
         headers = {"content-type": "text/event-stream"}
         responses = [
             module.httpx.RemoteProtocolError("incomplete chunked read"),
-            module.httpx.Response(200, headers=headers, text=partial + 'data: {"error":{"message":"Upstream HTTP/2 stream failed"}}\n\n'),
             module.httpx.Response(200, headers=headers, text=partial.replace("partial", "complete") + "data: [DONE]\n\n"),
         ]
         key = Path("retry-test")
@@ -229,13 +227,13 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 module.implementation_task_context.reset(token)
         self.assertEqual(text, "complete")
-        self.assertEqual(request.await_count, 3)
-        self.assertEqual([call.args[0] for call in sleep.await_args_list], [1, 2])
+        self.assertEqual(request.await_count, 2)
+        self.assertEqual([call.args[0] for call in sleep.await_args_list], [1])
         retries = [json.loads(record.getMessage()) for record in logs.records if '"model_stream_retry"' in record.getMessage()]
-        self.assertEqual([(event["task_id"], event["retry_count"]) for event in retries], [("retry-id", n) for n in (1, 2)])
+        self.assertEqual([(event["task_id"], event["retry_count"]) for event in retries], [("retry-id", 1)])
 
     def test_writeback_retry_limits_by_transport_phase(self):
-        for failure, attempts in [(module.httpx.ReadError("reset"), 3), (module.httpx.ConnectError("DNS"), 1), (module.httpx.ConnectTimeout("timeout"), 1)]:
+        for failure, attempts in [(module.httpx.ReadError("reset"), 2), (module.httpx.ConnectError("DNS"), 1), (module.httpx.ConnectTimeout("timeout"), 1)]:
             with self.subTest(error=type(failure).__name__), patch.object(module.httpx.AsyncClient, "request", new_callable=AsyncMock, side_effect=failure) as request, patch.object(module.asyncio, "sleep", new_callable=AsyncMock) as sleep:
                 with self.assertRaises(module.HTTPException):
                     module.asyncio.run(module.chat_with_channel([], ("https://relay.test", "key", "model", "openai")))

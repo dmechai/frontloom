@@ -509,7 +509,7 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
 
 async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any], protocol: str) -> httpx.Response:
     last_error: HTTPException | None = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             task_id = implementation_task_context.get()
             if task_id:
@@ -540,12 +540,12 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
             if exc.status_code not in {502, 503, 504}:
                 raise
             last_error = exc
-        if attempt < 2:
+        if attempt < 1:
             delay = 1.5 * (attempt + 1)
             if implementation_task_context.get():
                 implementation_log("model_request_retry", retry_count=attempt + 1, delay_seconds=delay)
             await asyncio.sleep(delay)
-    raise HTTPException(504, f"模型中继连续 3 次请求失败。最后错误：{last_error.detail if last_error else '上游超时'}。请检查 endpoint、网络和服务状态后重新生成。")
+    raise HTTPException(504, f"模型中继连续 2 次请求失败。最后错误：{last_error.detail if last_error else '上游超时'}。请检查 endpoint、网络和服务状态后重新生成。")
 
 
 async def chat(messages: list[dict[str, str]], request: Request | None = None, *, images: tuple[str, ...] = ()) -> str:
@@ -609,7 +609,7 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
             ]
     response_protocol = protocol
     # The upstream relay already retries; bound additional stream replays here.
-    max_stream_retries = 2
+    max_stream_retries = 1
     for stream_attempt in range(max_stream_retries + 1):
         implementation_end_reason.set(None)
         try:
@@ -971,6 +971,9 @@ def discovered_pages(candidates, previous):
 
 
 analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
+analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
+INVENTORY_CONCURRENCY = 4
+INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(8)
 plan_jobs: dict[str, asyncio.Task] = {}
 
 
@@ -988,10 +991,14 @@ async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[st
 
 async def run_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
     try:
-        return {"status": "ready", "result": await analyze_project(payload, request)}
+        result = await analyze_project(payload, request)
+        return result if result.get("status") == "cancelled" else {"status": "ready", "result": result}
+    except asyncio.CancelledError:
+        return {"status": "cancelled", "progress": analysis_progress.get((workspace_data(), payload.project_id), {})}
     except HTTPException as exc:
         return {"status": "failed", "detail": str(exc.detail)}
     except Exception as exc:
+        analysis_progress.get((workspace_data(), payload.project_id), {}).update(status="failed", stage="failed")
         logging.getLogger(__name__).exception("Page analysis job failed")
         return {"status": "failed", "detail": f"分析任务内部错误：{exc.__class__.__name__}。请联系服务管理员查看日志。"}
 
@@ -1001,9 +1008,10 @@ async def analysis_job_status(project_id: str) -> dict[str, Any]:
     project = project_record(project_id)
     status = inventory_status(project_id, project)
     task = analysis_jobs.get((workspace_data(), project_id))
+    progress = analysis_progress.get((workspace_data(), project_id), {})
     if task and task.done() and not task.cancelled():
         return task.result()
-    return status
+    return status | ({"progress": progress} if progress else {})
 
 
 def inventory_status(project_id, project):
@@ -1020,6 +1028,23 @@ def inventory_status(project_id, project):
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or
             project.get("analysis", {}).get("scope") else "idle"}
+
+
+@app.post("/api/analyze/jobs/{project_id}/cancel")
+async def cancel_analysis_job(project_id: str) -> dict[str, Any]:
+    project_record(project_id)
+    owner = (workspace_data(), project_id)
+    task = analysis_jobs.get(owner)
+    if not task or task.done():
+        return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    progress = analysis_progress.get(owner, {})
+    progress.update(status="cancelled", stage="cancelled")
+    return {"status": "cancelled", "progress": progress}
 
 
 @app.post("/api/analyze")
@@ -1046,6 +1071,7 @@ async def logged_inventory(payload, request, row):
     if payload.scope == "single" and not target:
         raise HTTPException(422, "请描述要分析的页面或面板。")
     active_source_reads.add(owner)
+    analysis_progress[owner] = {"status": "running", "stage": "structure", "completed": 0, "total": 0, "active": 0, "failed": 0, "started_at": time.time(), "eta_seconds": None}
     run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request))
     try:
         store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
@@ -1077,9 +1103,56 @@ async def logged_inventory(payload, request, row):
                             ("text-model", "text-base-url", "base-url", "text-protocol")]])
         attempt = page_analysis.Attempt(directory, identity)
         analyzed = []
+        progress = analysis_progress[(workspace_data(), pid)]
+        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None)
         for page in chosen:
             page["focus"] = bool(target)
-            analyzed.append(await page_analysis.analyze_page(run, index, root, page, pages, task, attempt))
+        semaphore = asyncio.Semaphore(INVENTORY_CONCURRENCY)
+        durations = []
+        async def analyze_one(position, page):
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
+            started = time.monotonic()
+            async with semaphore, INVENTORY_REQUEST_LIMIT:
+                result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt)
+            elapsed = time.monotonic() - started
+            progress["completed"] += 1
+            progress["active"] = max(0, progress["active"] - 1)
+            durations.append(elapsed)
+            samples = durations[-10:]
+            progress["eta_seconds"] = round(sum(samples) / len(samples) * (progress["total"] - progress["completed"]) / min(INVENTORY_CONCURRENCY, max(1, progress["total"] - progress["completed"]))) if len(samples) >= 3 else None
+            progress["recent_durations_seconds"] = samples
+            return position, result
+        progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0, eta_seconds=None)
+        async def tracked(position, page):
+            progress["active"] += 1
+            try:
+                return await analyze_one(position, page)
+            except asyncio.CancelledError:
+                progress["active"] = max(0, progress["active"] - 1)
+                raise
+            except Exception:
+                progress["failed"] += 1
+                progress["active"] = max(0, progress["active"] - 1)
+                raise
+        tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
+        try:
+            ordered = await asyncio.gather(*tasks)
+            analyzed = [item for _, item in sorted(ordered)]
+        except asyncio.CancelledError:
+            for child in tasks:
+                child.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            progress.update(status="cancelled", stage="cancelled")
+            store(pid, {"source_read_status": {"state": "incomplete", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
+            return {"status": "cancelled", "progress": progress}
+        except Exception:
+            for child in tasks:
+                if not child.done():
+                    child.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        progress["stage"] = "summarizing"
         data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE)
         recommended = [p for p in analyzed if p.get("recommended")][:10] or analyzed[:4]
         for p in analyzed:
@@ -1123,9 +1196,15 @@ async def logged_inventory(payload, request, row):
                     source_coverage={"complete": bool(analyzed), "files": len(names), "pages": len(analyzed)})
         store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
                     "source_read_status": {"state": "ready" if analyzed else "empty"}})
+        progress.update(status="ready", stage="complete", eta_seconds=0)
         attempt.done()
         return data
+    except asyncio.CancelledError:
+        analysis_progress.get(owner, {}).update(status="cancelled", stage="cancelled")
+        store(pid, {"source_read_status": {"state": "incomplete", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
+        return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
     except HTTPException as exc:
+        analysis_progress.get(owner, {}).update(status="failed", stage="failed")
         store(pid, {"source_read_status": {"state": "incomplete", "detail": str(exc.detail)}})
         raise
     except Exception as exc:
@@ -2224,6 +2303,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "status": "running", "completed": index - 1, "total": len(pages),
             "page": page["title"], "stage": "generating", "task_id": task_id,
             "updated_at": datetime.now(timezone.utc).isoformat(),
+            "eta_seconds": (sum(implementation_progress[key].get("durations", [])[-10:]) / min(10, len(implementation_progress[key].get("durations", []))) * (len(pages) - index + 1)) if len(implementation_progress[key].get("durations", [])) >= 3 else None,
+            "durations": implementation_progress[key].get("durations", []), "started_at": implementation_progress[key].get("started_at", time.time()),
         }
         page_source = {name: staged[name] for name in paths_by_page[page["id"]]}
         implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in page_source.values()))
@@ -2341,9 +2422,14 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "self_check_status": page_coverage.get("self_check_status", "needs_review"),
             "conflicts": page_coverage.get("conflicts", []),
         })
+        elapsed_page = time.monotonic() - page_started
+        prior_durations = implementation_progress[key].get("durations", [])
+        prior_durations.append(elapsed_page)
         implementation_progress[key] = {
             "status": "running", "completed": index, "total": len(pages),
-            "page": page["title"], "stage": "complete",
+            "page": page["title"], "stage": "complete", "durations": prior_durations[-10:],
+            "started_at": implementation_progress[key].get("started_at", time.time()),
+            "eta_seconds": (sum(prior_durations[-10:]) / min(10, len(prior_durations)) * (len(pages)-index)) if len(prior_durations) >= 3 else None,
         }
         implementation_log("page_completed", elapsed_ms=round((time.monotonic() - page_started) * 1000), retry_count=attempt, parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
         implementation_page_context.set(None)
@@ -2420,7 +2506,7 @@ async def start_implementation_job(project_id: str, request: Request) -> dict[st
         pages = [page for page in project["pages"] if page.get("selected")]
         implementation_progress[key] = {
             "status": "running", "completed": 0, "total": len(pages),
-            "page": pages[0]["title"] if pages else "", "stage": "starting",
+            "page": pages[0]["title"] if pages else "", "stage": "starting", "durations": [], "started_at": time.time(), "eta_seconds": None,
         }
         implementation_jobs[key] = asyncio.create_task(run_implementation_job(project_id, text_channel))
     return {"status": "running"}
@@ -2465,10 +2551,16 @@ async def cancel_implementation_job(project_id: str) -> dict[str, str]:
     task = implementation_jobs.get(key)
     if not task or task.done():
         raise HTTPException(409, "No active code generation to stop.")
+    progress = implementation_progress[key]
+    progress.update(status="stopping", stage="stopping")
     task.cancel()
-    implementation_progress[key] = {"status": "cancelled", "stage": "cancelled", "completed": 0, "total": 0}
-    implementation_log("generation_job_cancelled", stage="cancelled")
-    return {"status": "cancelled"}
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    progress.update(status="cancelled", stage="cancelled")
+    implementation_log("generation_job_cancelled", stage="cancelled", completed=progress.get("completed", 0), total=progress.get("total", 0))
+    return {"status": "cancelled", "completed": progress.get("completed", 0), "total": progress.get("total", 0)}
 
 
 @app.get("/api/implementation/{project_id}/jobs")

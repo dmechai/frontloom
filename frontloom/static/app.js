@@ -1587,10 +1587,13 @@ function renderInventoryStatus() {
   resultState.hidden = state !== 'ready';
   resultState.textContent = tr('已完成', 'Inventory complete');
   $('briefsAnalysisMeter').classList.toggle('hidden', state !== 'running');
+  $('stopAnalysis').hidden = state !== 'running' && state !== 'stopping';
+  $('stopAnalysis').disabled = state === 'stopping';
   $('briefsAnalysisMeter').removeAttribute('value');
   $('briefsAnalysisMeter').setAttribute('aria-label', tr('源码盘点进度', 'Source inventory progress'));
   const scope = task?.scope === 'single' ? tr(`单页：${task.target}`, `Single page: ${task.target}`) : tr('全站分析', 'Whole site');
-  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}`, `Analyzing source · ${scope}`)
+  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}${task?.progress ? ` · 已完成 ${task.progress.completed || 0}/${task.progress.total || 0} 个候选${task.progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(task.progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}` : ''}`, `Analyzing source · ${scope}${task?.progress ? ` · ${task.progress.completed || 0}/${task.progress.total || 0} candidates complete${task.progress.eta_seconds != null ? ` · about ${Math.ceil(task.progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}` : ''}`)
+    : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
     : project ? tr('尚未盘点。请选择分析范围并启动。', 'Not yet analyzed. Choose a scope and start the inventory.')
@@ -1608,7 +1611,22 @@ function renderInventoryStatus() {
   $('inventoryErrorDetailsLabel').textContent = tr('技术详情', 'Technical details');
   $('inventoryErrorDetail').textContent = titleError ? task.error : '';
   $('retryDesignBriefFromInventory').classList.toggle('hidden', !briefFailed);
-  $('briefsElapsed').textContent = state === 'running' ? tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`) : '';
+$('stopAnalysis').onclick = async () => {
+  const task = analysisRun;
+  if (!task || task.state !== 'running') return;
+  task.state = 'stopping';
+  renderInventoryStatus();
+  try {
+    await api(`/analyze/jobs/${enc(task.id)}/cancel`, json('POST', {}));
+    task.state = 'cancelled';
+    analysisOutcome = {owner: project, state: 'cancelled', progress: task.progress};
+  } catch (error) {
+    task.state = 'running';
+    task.stopError = error.message;
+  }
+  renderInventoryStatus();
+};
+
   $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('开始分析 · 进行中', 'Start analysis · In progress') : state === 'error' ? tr('重试分析', 'Retry analysis') : state === 'ready' ? tr('重新分析', 'Run analysis again') : tr('开始分析', 'Start analysis');
   const pages = project?.pages || [];
   const missing = pages.filter(page => !inventorySourceEvidence(page).length).length;
@@ -2437,7 +2455,13 @@ async function watchInventory(task, previousPages = []) {
       let job;
       try {
         job = await api(`/analyze/jobs/${enc(id)}`, {cache: 'no-store'});
+        task.progress = job.progress || task.progress;
         if (!current()) return;
+        if (job.status === 'cancelled') {
+          task.state = 'cancelled';
+          analysisOutcome = {owner: project, state: 'cancelled', progress: task.progress};
+          break;
+        }
         if (job.status !== 'running') break;
         if (job.candidate_count !== project.pages.length || job.candidate_key !== project.inventory_job?.candidate_key) {
           const data = await api(`/projects/${enc(id)}`);
@@ -5026,7 +5050,8 @@ async function withImplementationProgress(message, action, operation = 'generate
       meter.max = state.total;
       meter.value = state.completed;
       const page = state.page ? ` · ${state.page}` : '';
-      implementationText('implementationProgressText', tr(`${message} 已处理 ${state.completed}/${state.total} 个内容单元${page}`, `${message} ${state.completed}/${state.total} content units processed${page}`));
+      const eta = state.eta_seconds != null ? tr(` · 预计还需约 ${Math.ceil(state.eta_seconds / 60)} 分钟`, ` · about ${Math.ceil(state.eta_seconds / 60)} min remaining`) : tr(' · 正在估算剩余时间', ' · estimating remaining time');
+      implementationText('implementationProgressText', tr(`${message} 已完成 ${state.completed}/${state.total} 个页面/步骤${page}${eta}`, `${message} ${state.completed}/${state.total} pages/steps complete${page}${eta}`));
       updateImplementationPlanTask();
     }
   };
@@ -5036,6 +5061,23 @@ async function withImplementationProgress(message, action, operation = 'generate
   meter.hidden = false;
   meter.removeAttribute('value');
   implementationText('implementationProgressText', message);
+  const stop = $('stopImplementationPlan');
+  stop.hidden = operation !== 'generate';
+  stop.disabled = false;
+  stop.onclick = async () => {
+    if (stop.disabled || project?.id !== id) return;
+    stop.disabled = true;
+    implementationText('implementationProgressText', tr('正在停止生成方案…', 'Stopping proposal generation…'));
+    try {
+      await api(`/implementation/${enc(id)}/jobs/cancel`, json('POST', {}));
+      stopConfirmed = true;
+      outcome = 'cancelled';
+      implementationText('implementationProgressText', tr('已中断；已完成内容已保留。', 'Interrupted; completed work was kept.'));
+    } catch (error) {
+      stop.disabled = false;
+      implementationText('implementationProgressText', tr(`停止失败：${error.message}`, `Could not stop: ${error.message}`));
+    }
+  };
   renderHandoff();
   update();
   const timer = setInterval(() => update(), 1000);
@@ -5050,10 +5092,11 @@ async function withImplementationProgress(message, action, operation = 'generate
     finally { pollBusy = false; }
   }, 600) : undefined;
   let outcome = 'complete';
+  let stopConfirmed = false;
   try {
     return await action(update);
   } catch (error) {
-    outcome = error.writeOutcome === 'partial_failure' ? 'partial_failure' : 'failed';
+    if (!stopConfirmed) outcome = error.writeOutcome === 'partial_failure' ? 'partial_failure' : 'failed';
     throw error;
   } finally {
     finished = true;
@@ -5069,7 +5112,14 @@ async function withImplementationProgress(message, action, operation = 'generate
       implementationText('implementationProgressText', outcome === 'complete' ? tr('✓ 写回完成', '✓ Write complete')
         : outcome === 'partial_failure' ? tr('部分写回失败，请检查受影响的文件。', 'Partial write failure: check the affected files.')
           : tr('写回未完成', 'Write did not complete'));
+    } else if (operation === 'generate' && outcome === 'cancelled') {
+      progress.classList.remove('hidden');
+      meter.hidden = true;
+      implementationText('implementationElapsed', '');
+      implementationText('implementationProgressText', tr('已中断；已完成内容已保留。', 'Interrupted; completed work was kept.'));
     } else progress.classList.add('hidden');
+    $('stopImplementationPlan').hidden = true;
+    $('stopImplementationPlan').disabled = false;
     implementationBusy = false;
     implementationOperation = undefined;
     renderHandoff();
