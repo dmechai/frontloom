@@ -1047,6 +1047,27 @@ def discovered_pages(candidates, previous):
                  "confidence": "discovered"} for p in candidates]
 
 
+def merge_discovered_pages(candidates, previous, analysis_results=()):
+    previous_by_key = {page.get("stable_key"): page for page in previous if page.get("stable_key")}
+    result_by_key = {page.get("stable_key"): page for page in analysis_results if page.get("stable_key")}
+    merged = []
+    matched_ids = set()
+    for discovered in discovered_pages(candidates, previous):
+        saved = previous_by_key.get(discovered.get("stable_key"), {})
+        result = result_by_key.get(discovered.get("stable_key"), {})
+        page = saved | discovered | result
+        if saved:
+            page["id"] = saved["id"]
+            for field in ("selected", "document", "design_notes", "priority", "confidence"):
+                if field in saved:
+                    page[field] = saved[field] if field != "confidence" else discovered.get("confidence", saved[field])
+        page.update(analysis_status="incomplete", analysis_error="分析未完成")
+        merged.append(page)
+        matched_ids.add(page["id"])
+    merged.extend(page for page in previous if page.get("id") not in matched_ids)
+    return merged
+
+
 analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
 INVENTORY_CONCURRENCY = 8
@@ -1285,12 +1306,9 @@ async def logged_inventory(payload, request, row):
         if incomplete_candidates and not analyzed:
             names = {name for item in incomplete_candidates for name in item.get("evidence", [])}
             await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            partial_by_key = {item.get("stable_key"): item for item in incomplete_candidates}
-            selectable = []
-            for candidate in discovered_pages(chosen, project.get("pages", [])):
-                partial = partial_by_key.get(candidate.get("stable_key"), {})
-                selectable.append(candidate | partial | {"analysis_status": "incomplete", "analysis_error": "分析未完成"})
-            detail = (f"已发现 {len(selectable)} 个可选页面；其中 {len(incomplete_candidates)} 个分析不完整，"
+            selectable = merge_discovered_pages(chosen, project.get("pages", []), incomplete_candidates)
+            discovered_count = len(chosen)
+            detail = (f"已发现 {discovered_count} 个可选页面；其中 {len(incomplete_candidates)} 个分析不完整，"
                       f"另有 {progress['failed']} 个分析失败。仍可继续选择页面。")
             store(pid, {"pages": selectable, "inventory_incomplete_candidates": incomplete_candidates,
                         "source_read_status": {"state": "incomplete", "detail": detail,
@@ -1302,10 +1320,9 @@ async def logged_inventory(payload, request, row):
         if not analyzed:
             names = {name for page in chosen for name in page.get("sources", [])}
             await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            selectable = discovered_pages(chosen, project.get("pages", []))
-            for page in selectable:
-                page.update(analysis_status="incomplete", analysis_error="分析未完成")
-            detail = f"已发现 {len(selectable)} 个可选页面，但深度分析未能完成。可以先选择页面，稍后再补充分析。"
+            selectable = merge_discovered_pages(chosen, project.get("pages", []))
+            discovered_count = len(chosen)
+            detail = f"已发现 {discovered_count} 个可选页面，但深度分析未能完成。可以先选择页面，稍后再补充分析。"
             store(pid, {"pages": selectable, "inventory_incomplete_candidates": incomplete_candidates,
                         "source_read_status": {"state": "incomplete", "detail": detail,
                                              "scope": payload.scope, "target": target,
@@ -1332,6 +1349,11 @@ async def logged_inventory(payload, request, row):
                                     "document_stale": bool(previous.get("document") and
                                                            previous.get("source_fingerprint") != p["source_fingerprint"])}
             existing[page_id] = scoped[p["path"]] = item
+        incomplete_keys = {item.get("stable_key") for item in incomplete_candidates}
+        analyzed_keys = {item.get("stable_key") for item in analyzed}
+        for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates):
+            if partial_page.get("stable_key") in incomplete_keys - analyzed_keys:
+                existing.setdefault(partial_page["id"], partial_page)
         if analyzed:
             plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan, PLAN_GUIDE, language)
         else:
@@ -1410,6 +1432,8 @@ def add_page(payload: PageInput) -> dict[str, Any]:
         analysis["inventory_confirmed"] = False
         analysis.pop("confirmed_page_ids", None)
         updates["analysis"] = analysis
+    if project.get("source_mode") == "scratch":
+        updates["plan_run"] = None
     store(payload.project_id, updates)
     return page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page))
 
@@ -1500,11 +1524,16 @@ def plan_completed(project_id, project, plan, previous):
     return completed
 
 
+def current_scratch_image_plan(project: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"title": page.get("title") or "新页面", "page_ids": [page["id"]], "reason": "按当前确认的页面需求生成"}
+            for page in project.get("pages", []) if page.get("selected")]
+
+
 @app.post('/api/projects/{project_id}/image-plan/run', status_code=202)
 async def start_plan_run(project_id: str, payload: PlanRunInput, request: Request):
     project = project_record(project_id)
     analysis = project.get('analysis') or {}
-    plan = analysis.get('image_plan')
+    plan = current_scratch_image_plan(project) if project.get("source_mode") == "scratch" else analysis.get('image_plan')
     if not plan or payload.plan_id != analysis.get('plan_id'):
         raise HTTPException(409, '出图建议已变化，请重新查看摘要。')
     run = reconcile_plan(project_id, project.get('plan_run') or {})
@@ -2321,6 +2350,54 @@ def page_evidence_paths(page: dict[str, Any]) -> set[str]:
     return paths
 
 
+def implementation_file_hash(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def implementation_source_hash(root: Path, name: str) -> str:
+    return implementation_file_hash(implementation_file(root, name))
+
+
+def apply_implementation_source_edit(full_source: str, old: str, new: str) -> str:
+    if not old or full_source.count(old) != 1:
+        raise ValueError("proposal text could not be matched uniquely in the full source")
+    return full_source.replace(old, new, 1)
+
+
+def reduced_implementation_source(path: Path, route_pattern: re.Pattern[str], css_var_pattern: re.Pattern[str]) -> str:
+    """Read an unowned large file in bounded chunks and retain only useful declarations."""
+    kept: list[str] = []
+    previous_line = ""
+    route_tail = ""
+    with path.open("r", encoding="utf-8", newline="") as stream:
+        while chunk := stream.readline(4096):
+            complete_line = chunk.endswith("\n") or chunk.endswith("\r")
+            line = chunk.rstrip("\r\n")
+            if complete_line:
+                if css_var_pattern.match(line):
+                    if "{" in previous_line:
+                        kept.append(previous_line.strip())
+                    kept.append(line.strip())
+                previous_line = line if len(line) <= 4096 else ""
+            else:
+                previous_line = ""
+            scan = route_tail + line
+            for match in route_pattern.finditer(scan):
+                start = match.start()
+                end = scan.find(";", match.end())
+                if end < 0 or end - start > 700:
+                    end = min(len(scan), start + 700)
+                snippet = scan[start:end].strip()
+                if snippet and snippet not in kept:
+                    kept.append(snippet)
+            route_tail = scan[-512:] + ("\n" if complete_line else "")
+    return "\n".join(kept)
+
+
 def implementation_sources(root: Path, names: list[str], pages: list[dict[str, Any]]) -> dict[str, str]:
     referenced = set().union(*(page_evidence_paths(page) for page in pages)) if pages else set()
     allowed = {".html", ".css", ".scss", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
@@ -2337,24 +2414,12 @@ def implementation_sources(root: Path, names: list[str], pages: list[dict[str, A
     for name in candidates:
         try:
             path = implementation_file(root, name)
-            text = path.read_bytes().decode("utf-8")
+            if name not in referenced and path.stat().st_size > token_char_limit:
+                text = reduced_implementation_source(path, route_pattern, css_var_pattern)
+            else:
+                text = path.read_bytes().decode("utf-8")
         except (HTTPException, OSError, UnicodeError):
             continue
-        if name not in referenced and len(text) > token_char_limit:
-            lines = text.splitlines()
-            kept, inside_vars = [], False
-            for position, line in enumerate(lines):
-                if css_var_pattern.match(line):
-                    if position > 0 and "{" in lines[position - 1]:
-                        kept.append(lines[position - 1])
-                    kept.append(line)
-                    inside_vars = True
-                elif inside_vars and line.strip().startswith("}"):
-                    kept.append(line)
-                    inside_vars = False
-                elif route_pattern.search(line):
-                    kept.append(line)
-            text = "\n".join(kept)
         source[name] = text
     return source
 
@@ -2492,6 +2557,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
     source = implementation_sources(root, names, pages)
     if not source:
         raise HTTPException(422, "No eligible frontend source files found in the project inventory.")
+    source_hashes = {name: implementation_source_hash(root, name) for name in source}
     owners = implementation_source_owners(source, project["pages"])
     # Preflight every selected page before calling the relay, but keep paths
     # rather than snapshots so later pages see the staged version of shared files.
@@ -2515,6 +2581,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
         } for page in pages],
     }
     staged = dict(source)
+    full_sources: dict[str, str] = {}
+    full_originals: dict[str, str] = {}
     coverage_report: list[dict[str, str]] = []
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
@@ -2604,6 +2672,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         last_error = "invalid JSON"
         page_changes = None
         page_coverage = None
+        page_edits = None
         for attempt in range(4):
             with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
                           page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
@@ -2612,6 +2681,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     unit['response'] = result
                 try:
                     page_changes, page_coverage = apply_page_model_edits(result, page_source, page["id"], page_evidence_paths(page))
+                    page_edits = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", result.strip(), flags=re.I))["edits"]
                     self_check = page_coverage.get("self_check") or {}
                     check_states = [self_check.get(key, {}).get("status") for key in ("shared_contract", "page_layout", "file_scope", "component_reuse")]
                     check_passed = len(check_states) == 4 and all(state == "passed" for state in check_states)
@@ -2638,7 +2708,19 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 {"role": "assistant", "content": result[:30_000]},
                 {"role": "user", "content": f"页面级方案未通过检查：{last_error}。只修复当前目标页，返回完整 JSON；必须包含正确 page_id、实际组件、页面专属改动说明、共享视觉规则一致性说明和精确文件清单。不要只添加全局主题或动态注入全局 CSS。"},
             ])
-        assert page_changes is not None and page_coverage is not None
+        assert page_changes is not None and page_coverage is not None and page_edits is not None
+        for edit in page_edits:
+            name, old, new = edit["path"], edit["old"], edit["new"]
+            if name not in full_sources:
+                original = implementation_file(root, name).read_bytes().decode("utf-8")
+                if sha256(original.encode("utf-8")).hexdigest() != source_hashes[name]:
+                    raise HTTPException(409, f"Source changed while generating the proposal: {name}")
+                full_sources[name] = original
+                full_originals[name] = original
+            try:
+                full_sources[name] = apply_implementation_source_edit(full_sources[name], old, new)
+            except ValueError as exc:
+                raise HTTPException(409, f"Could not safely apply the proposal to the complete source: {name}") from exc
         staged.update(page_changes)
         coverage_report.append({
             "page_id": page["id"], "title": page["title"],
@@ -2661,12 +2743,13 @@ async def logged_implementation_plan(project_id, text_channel, row):
         implementation_log("page_completed", elapsed_ms=round((time.monotonic() - page_started) * 1000), retry_count=attempt, parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
         implementation_page_context.set(None)
 
-    changes = {name: text for name, text in staged.items() if text != source[name]}
-    files = {name: {"before": sha256(source[name].encode()).hexdigest(), "after": text}
+    changes = {name: text for name, text in full_sources.items()
+               if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]}
+    files = {name: {"before": source_hashes[name], "after": text}
              for name, text in changes.items()}
     validation = validate_implementation(files)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
-        source[name].splitlines(keepends=True), changes[name].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
+        full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     token = uuid4().hex
     with implementation_lock:
         plan_path = implementation_plan_file(project_id)
@@ -2797,23 +2880,52 @@ async def cancel_implementation_job(project_id: str) -> dict[str, str]:
 
 @app.post("/api/implementation/{project_id}/restore")
 def restore_partial_write(project_id: str) -> dict[str, Any]:
-    project, root, _ = implementation_project(project_id)
-    key = implementation_plan_file(project_id)
-    progress = implementation_progress.get(key, {})
-    backups = progress.get("recovery_backups") or {}
-    if progress.get("status") != "partial_failure" or not backups:
-        raise HTTPException(409, "没有可恢复的写回记录。")
-    restored = []
-    for name, raw_backup in backups.items():
-        target = implementation_file(root, name)
-        backup = Path(raw_backup).resolve()
-        if backup.parent != target.parent.resolve() or not backup.is_file():
-            raise HTTPException(409, f"恢复文件不可用：{name}")
-        backup.replace(target)
-        restored.append(name)
-    implementation_progress[key] = {"status": "write_failed", "stage": "restored", "completed": len(restored), "total": len(backups)}
-    implementation_log("write_restored", stage="restored", restored_file_count=len(restored))
-    return {"status": "restored", "restored": restored}
+    with implementation_lock:
+        project, root, _ = implementation_project(project_id)
+        key = implementation_plan_file(project_id)
+        progress = implementation_progress.get(key, {})
+        backups = progress.get("recovery_backups") or {}
+        failed_hashes = progress.get("recovery_hashes") or {}
+        if progress.get("status") != "partial_failure" or not backups:
+            raise HTTPException(409, "没有可恢复的写回记录。")
+        validated = []
+        for name, raw_backup in backups.items():
+            target = implementation_file(root, name)
+            backup = Path(raw_backup).resolve()
+            if backup.parent != target.parent.resolve() or not backup.is_file():
+                raise HTTPException(409, f"恢复文件不可用：{name}")
+            try:
+                current_hash = sha256(target.read_bytes()).hexdigest()
+                backup_hash = implementation_file_hash(backup)
+            except OSError as exc:
+                raise HTTPException(409, f"无法核对恢复前的文件状态：{name}") from exc
+            if current_hash not in {failed_hashes.get(name), backup_hash}:
+                raise HTTPException(409, f"{name} 在写回失败后已被修改；为保护新内容，未执行恢复。")
+            validated.append((name, target, backup, current_hash == backup_hash))
+        restored = []
+        temporary = []
+        try:
+            for name, target, backup, already_restored in validated:
+                if already_restored:
+                    restored.append(name)
+                    continue
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                    temp_path = Path(tmp.name)
+                temporary.append(temp_path)
+                shutil.copyfile(backup, temp_path)
+                temp_path.chmod(target.stat().st_mode & 0o777)
+                temp_path.replace(target)
+                restored.append(name)
+            for _, _, backup, _ in validated:
+                backup.unlink(missing_ok=True)
+        except OSError as exc:
+            raise HTTPException(500, "恢复未能全部完成；可在未编辑相关文件的情况下重试。") from exc
+        finally:
+            for temp_path in temporary:
+                temp_path.unlink(missing_ok=True)
+        implementation_progress[key] = {"status": "write_failed", "stage": "restored", "completed": len(restored), "total": len(backups)}
+        implementation_log("write_restored", stage="restored", restored_file_count=len(restored))
+        return {"status": "restored", "restored": restored}
 
 
 @app.get("/api/implementation/{project_id}/jobs")
@@ -2909,6 +3021,7 @@ def logged_apply(project_id, payload, row):
         except OSError as exc:
             rollback_failed = []
             rollback_backups = {}
+            recovery_hashes = {}
             for path, backup in reversed(applied):
                 try:
                     backup.replace(path)
@@ -2916,9 +3029,13 @@ def logged_apply(project_id, payload, row):
                     name = path.relative_to(root).as_posix()
                     rollback_failed.append(name)
                     rollback_backups[name] = str(backup)
+                    try:
+                        recovery_hashes[name] = implementation_file_hash(path)
+                    except OSError:
+                        recovery_hashes[name] = None
                     rollback_preserve.add(backup)
             partial = bool(rollback_failed)
-            implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups}
+            implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups, "recovery_hashes": recovery_hashes}
             implementation_log("write_failed", stage="write", http_status=500 if partial else 422, error_type=type(exc).__name__, applied_file_count=len(applied), rollback="incomplete" if partial else "complete", rollback_failed_files=rollback_failed, recovery_backups=rollback_backups)
             if partial:
                 raise HTTPException(500, f"Partial write: rollback failed for {', '.join(rollback_failed)}. Check those project files before retrying.", headers={"X-Frontloom-Write-Outcome": "partial_failure"}) from exc

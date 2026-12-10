@@ -641,7 +641,9 @@ class WorkspaceTests(unittest.TestCase):
             queue = root / "deploy"
             queue.mkdir()
             source = root / "index.html"
-            (root / "style.css").write_text(".hero { color: red; }")
+            css_source = root / "style.css"
+            css_original = ":root {\n  --brand: #123456;\n}\n" + ".noise { color: red; }\n" * 1000
+            css_source.write_text(css_original)
             original = '<link rel="stylesheet" href="style.css"><main>Demo</main>\n'
             source.write_text(original)
             reply = AsyncMock()
@@ -667,8 +669,9 @@ class WorkspaceTests(unittest.TestCase):
                 reply.side_effect = [
                     json.dumps({"coverage": {"page_id": page, "component": "Home markup", "files": ["missing.css"], "summary": "Update the page hero", "consistency": "Shared controls retained."},
                                 "edits": [{"path": "missing.css", "old": "stale", "new": "wrong"}]}),
-                    json.dumps({"coverage": {"page_id": page, "component": "Home markup", "files": ["index.html"], "summary": "Add the designed hero layout", "consistency": "Shared navigation and button rules retained."},
-                                "edits": [{"path": "index.html", "old": '<main>Demo</main>', "new": '<main class="hero">Demo</main>'}]}),
+                    json.dumps({"coverage": {"page_id": page, "component": "Home markup and shared theme", "files": ["index.html", "style.css"], "summary": "Add the designed hero layout and accent color", "consistency": "Shared navigation and button rules retained."},
+                                "edits": [{"path": "index.html", "old": '<main>Demo</main>', "new": '<main class="hero">Demo</main>'},
+                                         {"path": "style.css", "old": "--brand: #123456;", "new": "--brand: #abcdef;"}]}),
                 ]
                 client.patch(f"/api/pages/{project}/{page}", json={"document": "# Homepage"})
                 notes_response = client.patch(f"/api/pages/{project}/{page}", json={"design_notes": "Use a compact header"})
@@ -722,6 +725,7 @@ class WorkspaceTests(unittest.TestCase):
                 source.write_text("Changed externally")
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
                 self.assertEqual(source.read_text(), "Changed externally")
+                self.assertEqual(css_source.read_text(), css_original)
                 source.write_text(original)
                 conflicted_project = module.project_record(project)
                 conflicted_project["pages"][0]["conflicts"] = [{"element": "navigation", "contract": "nav navy", "design": "nav green"}]
@@ -735,7 +739,7 @@ class WorkspaceTests(unittest.TestCase):
                 conflicted_project["pages"][0]["design_overrides"] = [{"element": "navigation", "decision": "page_exception"}]
                 module.store(project, {"pages": conflicted_project["pages"]})
                 receipt = client.post(apply_url, json={"token": proposal["token"]}).json()
-                self.assertEqual(receipt["files"], ["index.html"])
+                self.assertEqual(receipt["files"], ["index.html", "style.css"])
                 self.assertEqual([item["page_id"] for item in receipt["pages"]], [page])
                 deployment_url = f"/api/implementation/{project}/deploy"
                 self.assertEqual(client.post(deployment_url, json={"token": "unverified"}).status_code, 403)
@@ -745,6 +749,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual((queue / "pending").read_text(), f"{job} fixture\n")
                 self.assertEqual(client.get(f"/api/deployments/{job}").json(), {"status": "queued"})
                 self.assertEqual(source.read_text(), '<link rel="stylesheet" href="style.css"><main class="hero">Demo</main>\n')
+                self.assertEqual(css_source.read_text(), css_original.replace("--brand: #123456;", "--brand: #abcdef;"))
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
 
     def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
@@ -1051,13 +1056,33 @@ class WorkspaceTests(unittest.TestCase):
             (root / "owned-ref.js").write_text("y" * 12000)
             pages = [{"id": "home", "path": "/", "evidence": ["owned.js：页面入口"],
                       "evidence_refs": [{"path": "owned-ref.js", "sha256": "test"}]}]
-            source = module.implementation_sources(root, ["globals.css", "routes.js", "owned.js", "owned-ref.js"], pages)
+            original_read_bytes = Path.read_bytes
+            def guarded_read_bytes(path):
+                if path.name in {"globals.css", "routes.js"}:
+                    raise AssertionError("large unowned sources must not be loaded with read_bytes")
+                return original_read_bytes(path)
+            with patch.object(Path, "read_bytes", guarded_read_bytes):
+                source = module.implementation_sources(root, ["globals.css", "routes.js", "owned.js", "owned-ref.js"], pages)
             self.assertIn(":root {", source["globals.css"])
             self.assertIn("--brand: #123456", source["globals.css"])
             self.assertNotIn(".noise", source["globals.css"])
             self.assertIn("router.get('/home', handler)", source["routes.js"])
             self.assertIn("x" * 12000, source["owned.js"])
             self.assertIn("y" * 12000, source["owned-ref.js"])
+
+    def test_compressed_source_edit_preserves_full_file_and_hash_basis(self):
+        full = "before\n:root {\n  --brand: #123456;\n}\n" + "hidden()\n" * 5000 + "after\n"
+        excerpt = ":root {\n  --brand: #123456;\n}\n"
+        rebased = module.apply_implementation_source_edit(full, "--brand: #123456", "--brand: #abcdef")
+        self.assertEqual(rebased, full.replace("--brand: #123456", "--brand: #abcdef"))
+        self.assertNotEqual(module.sha256(full.encode()).hexdigest(), module.sha256(excerpt.encode()).hexdigest())
+
+    def test_scratch_image_plan_uses_all_current_selected_pages(self):
+        project = {"pages": [{"id": "one", "title": "首页", "selected": True},
+                             {"id": "two", "title": "预约页", "selected": True},
+                             {"id": "three", "title": "未选页", "selected": False}]}
+        plan = module.current_scratch_image_plan(project)
+        self.assertEqual([row["page_ids"] for row in plan], [["one"], ["two"]])
 
     def test_uploaded_source_is_processed_in_memory_only(self):
         with TestClient(module.app) as client:
@@ -1088,6 +1113,13 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(drafted.json()["document"], "# Confirmed requirements")
                 context = module.markdown.await_args.args[3]
                 self.assertEqual(context["user_confirmed_requirements"], "客户选择服务和时间并提交预约")
+                module.store(project_id, {"plan_run": {"status": "done"}})
+                added = client.post("/api/pages", json={"project_id": project_id, "title": "确认页", "description": "展示预约结果"})
+                self.assertEqual(added.status_code, 200, added.text)
+                scratch = module.get_project(project_id)
+                self.assertIsNone(scratch["plan_run"])
+                self.assertEqual([row["page_ids"] for row in module.current_scratch_image_plan(scratch)],
+                                 [[page_id], [added.json()["id"]]])
 
     def test_implementation_jobs_are_scoped_to_browser_session(self):
         first = module.browser_session.set("session-one")
@@ -1112,7 +1144,8 @@ class WorkspaceTests(unittest.TestCase):
             backup.write_text("old")
             session_token = module.browser_session.set("restore-test")
             key = module.implementation_plan_file("restore-project")
-            module.implementation_progress[key] = {"status": "partial_failure", "recovery_backups": {"index.html": str(backup)}}
+            module.implementation_progress[key] = {"status": "partial_failure", "recovery_backups": {"index.html": str(backup)},
+                                                    "recovery_hashes": {"index.html": module.sha256(b"new").hexdigest()}}
             try:
                 with patch.object(module, "implementation_project", return_value=({}, root, [])), \
                      patch.object(module, "implementation_plan_file", return_value=key):
@@ -1120,6 +1153,29 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "restored")
                 self.assertEqual(target.read_text(), "old")
                 self.assertFalse(backup.exists())
+            finally:
+                module.implementation_progress.pop(key, None)
+                module.browser_session.reset(session_token)
+
+    def test_partial_write_restore_refuses_to_overwrite_user_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "index.html"
+            target.write_text("edited after failure")
+            backup = root / ".write-backup"
+            backup.write_text("original")
+            session_token = module.browser_session.set("restore-edited-test")
+            key = module.implementation_plan_file("restore-edited-project")
+            module.implementation_progress[key] = {"status": "partial_failure", "recovery_backups": {"index.html": str(backup)},
+                                                    "recovery_hashes": {"index.html": module.sha256(b"failed snapshot").hexdigest()}}
+            try:
+                with patch.object(module, "implementation_project", return_value=({}, root, [])), \
+                     patch.object(module, "implementation_plan_file", return_value=key):
+                    with self.assertRaises(module.HTTPException) as raised:
+                        module.restore_partial_write("restore-edited-project")
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertEqual(target.read_text(), "edited after failure")
+                self.assertTrue(backup.exists())
             finally:
                 module.implementation_progress.pop(key, None)
                 module.browser_session.reset(session_token)

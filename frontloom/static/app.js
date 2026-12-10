@@ -1924,6 +1924,11 @@ function renderPages() {
     const name = node('label', page.title, 'inventory-name');
     name.htmlFor = `${title.id}-pick`;
     title.append(name);
+    if (page.analysis_status === 'incomplete') {
+      const status = node('span', tr('分析未完成', 'Analysis incomplete'), 'workspace-badge');
+      status.dataset.state = 'warning';
+      title.append(status);
+    }
     const identity = node('div', '', 'inventory-identity');
     identity.append(title);
     if (page.path) identity.append(node('code', page.path, 'briefs-route'));

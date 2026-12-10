@@ -133,7 +133,11 @@ def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_p
     (root / 'index.html').write_text('<main>candidate</main>')
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
     monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
-    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    service.save_projects({pid: {'path': str(root), 'pages': [{
+        'id': 'manual-page', 'title': '手工页', 'path': '/manual', 'stable_key': 'manual-page',
+        'priority': 'manual', 'confidence': 'user-defined', 'selected': True,
+        'document': '# 手工文档', 'design_notes': '保留这条设计备注',
+    }]}})
     candidate = {'title': 'Home', 'path': '/', 'route': '/', 'panelId': '', 'stable_key': 'home', 'sources': ['index.html']}
 
     async def discover(*args, **kwargs):
@@ -152,9 +156,12 @@ def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_p
         result = await job
         saved = service.get_project(pid)
         assert result['status'] == 'incomplete'
-        assert len(saved['pages']) == 1
-        assert saved['pages'][0]['title'] == 'Home'
-        assert saved['pages'][0]['analysis_status'] == 'incomplete'
+        manual = next(page for page in saved['pages'] if page['id'] == 'manual-page')
+        discovered = next(page for page in saved['pages'] if page['title'] == 'Home')
+        assert len(saved['pages']) == 2
+        assert manual['document'] == '# 手工文档'
+        assert manual['design_notes'] == '保留这条设计备注'
+        assert discovered['analysis_status'] == 'incomplete'
         assert saved['inventory_job']['status'] == 'incomplete'
         service.analysis_jobs.pop((service.workspace_data(), pid))
 
