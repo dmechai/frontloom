@@ -243,6 +243,7 @@ function startLongWait(kind, startedAt) {
   longWaitKind = kind;
   const banner = $('longWaitBanner');
   banner.hidden = false;
+  $('stopLongWait').hidden = kind === 'plan' || kind === 'implementation';
   const update = () => {
     const minutes = Math.floor((Date.now() - startedAt) / 60000);
     $('longWaitText').textContent = tr(`生成时间较长，已等待 ${minutes} 分钟。任务仍在继续。`, `Generation is taking longer than usual; waited ${minutes} minutes. The task is still running.`);
@@ -252,7 +253,9 @@ function startLongWait(kind, startedAt) {
 }
 function stopLongWait() {
   clearInterval(longWaitTimer);
+  longWaitTimer = undefined;
   longWaitKind = '';
+  $('longWaitText').textContent = '';
   $('longWaitBanner').hidden = true;
 }
 $('continueLongWait').onclick = stopLongWait;
@@ -268,7 +271,6 @@ $('stopLongWait').onclick = async () => {
   stopLongWait();
   if (kind === 'implementation') notice($('implementationFeedback'), tr('已请求停止生成任务。', 'Stop requested for the generation task.'));
 };
-
 function node(tag, text, className) {
   const el = document.createElement(tag);
   el.textContent = text;
@@ -1520,6 +1522,7 @@ function openProject(data) {
   if (analysisRun && analysisRun.id !== data.id) analysisRun = undefined;
   const job = data.inventory_job;
   if (job?.status === 'failed') analysisOutcome = {owner: data, state: 'error', error: job.detail};
+  else if (job?.status === 'cancelled') analysisOutcome = {owner: data, state: 'cancelled', progress: job.progress};
   if (job?.status === 'running' && !inventoryBusy()) {
     const task = {id: data.id, state: 'running', scope: job.scope, target: job.target, started: Date.now()};
     analysisRun = task;
@@ -1581,7 +1584,7 @@ function renderInventoryStatus() {
   const context = project ? tr(`当前项目：${project.name} · 源码盘点`, `Project: ${project.name} · source inventory`) : tr('尚未连接项目', 'No project connected');
   if ($('briefsProjectContext').textContent !== context) $('briefsProjectContext').textContent = context;
   const task = inventoryBusy() ? analysisRun : analysisOutcome?.owner === project ? analysisOutcome : null;
-  const state = task?.state || (project?.inventory_job?.status === 'ready' ? 'ready' : 'idle');
+  const state = task?.state || (project?.inventory_job?.status === 'ready' ? 'ready' : project?.inventory_job?.status === 'cancelled' ? 'cancelled' : 'idle');
   $('analysisProgress').dataset.state = state;
   const resultState = $('inventoryResultState');
   resultState.hidden = state !== 'ready';
@@ -1602,6 +1605,7 @@ function renderInventoryStatus() {
   const titleError = state === 'error' && /^模型汇总候选第 \d+ 条，字段 title：/.test(task.error);
   const error = titleError ? tr('未能补全候选标题。请重试，已有盘点结果和编辑内容均已保留。', 'A candidate title could not be filled in. Please retry. Your previous inventory and edits are preserved.')
     : state === 'error' ? tr(`${task.error} 可检查后重试；现有编辑内容仍保留。`, `${task.error} Check the issue and retry. Existing edits are still available.`)
+    : task?.stopError ? tr(`停止请求失败：${task.stopError}`, `Stop request failed: ${task.stopError}`)
     : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
@@ -1611,7 +1615,7 @@ function renderInventoryStatus() {
   $('inventoryErrorDetailsLabel').textContent = tr('技术详情', 'Technical details');
   $('inventoryErrorDetail').textContent = titleError ? task.error : '';
   $('retryDesignBriefFromInventory').classList.toggle('hidden', !briefFailed);
-$('stopAnalysis').onclick = async () => {
+  $('stopAnalysis').onclick = async () => {
   const task = analysisRun;
   if (!task || task.state !== 'running') return;
   task.state = 'stopping';
@@ -1623,6 +1627,7 @@ $('stopAnalysis').onclick = async () => {
   } catch (error) {
     task.state = 'running';
     task.stopError = error.message;
+    $('briefsAnalysisError').textContent = tr(`未能停止盘点：${error.message}`, `Could not stop inventory: ${error.message}`);
   }
   renderInventoryStatus();
 };
@@ -2492,6 +2497,7 @@ async function watchInventory(task, previousPages = []) {
     if (current()) analysisOutcome = {owner: project, state: 'error', error: error.message};
   } finally {
     clearInterval(timer);
+    if (project?.id === id) $('briefsElapsed').textContent = '';
     if (analysisRun === task) analysisRun = undefined;
     if (project?.id === id) {
       renderWorkspace();

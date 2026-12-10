@@ -1024,6 +1024,8 @@ def inventory_status(project_id, project):
                 "scope": saved.get("scope"), "target": saved.get("target")}
     if task and task.done() and not task.cancelled() and task.result()["status"] == "failed":
         return task.result()
+    if saved.get("state") == "cancelled":
+        return {"status": "cancelled", "detail": saved.get("detail") or "盘点已中断；已完成项已保留，可重新运行。"}
     if saved.get("state") in ("running", "incomplete"):
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or
@@ -1144,7 +1146,7 @@ async def logged_inventory(payload, request, row):
                 child.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             progress.update(status="cancelled", stage="cancelled")
-            store(pid, {"source_read_status": {"state": "incomplete", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
+            store(pid, {"source_read_status": {"state": "cancelled", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
             return {"status": "cancelled", "progress": progress}
         except Exception:
             for child in tasks:
@@ -1201,7 +1203,7 @@ async def logged_inventory(payload, request, row):
         return data
     except asyncio.CancelledError:
         analysis_progress.get(owner, {}).update(status="cancelled", stage="cancelled")
-        store(pid, {"source_read_status": {"state": "incomplete", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
+        store(pid, {"source_read_status": {"state": "cancelled", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
         return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
     except HTTPException as exc:
         analysis_progress.get(owner, {}).update(status="failed", stage="failed")
