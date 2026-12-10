@@ -13,6 +13,7 @@ let designMode = 'create';
 let designScenario = 'auto';
 let directionContext = 0;
 let ruleDraftProject;
+let designRulesSave = {projectId: undefined, pending: undefined, inFlight: false, revision: 0};
 const conflictErrors = new WeakMap();
 let designStartedAt = 0;
 let implementationStartedAt = 0;
@@ -1458,6 +1459,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
 }
 function openProject(data) {
   if (project?.id !== data.id) {
+    designRulesSave = {projectId: data.id, pending: undefined, inFlight: false, revision: 0};
     updateBriefsDocumentView('shared', true);
     for (const id of ['specPageToolsToggle']) {
       const toggle = $(id);
@@ -2669,25 +2671,51 @@ $('designScenarioIterate').onchange = () => { setDesignScenario('iterate'); setD
 $('retryDesignRules').onclick = $('designStrictness').onchange = $('preservationRules').onchange = $('creativeFreedom').onchange = persistDesignRules;
 async function persistDesignRules() {
   if (!project?.id || !project.analysis) return;
-  const preservation_rules = $('preservationRules').value.split(/\n/).map(value => value.trim()).filter(Boolean);
-  const creative_freedom = $('creativeFreedom').value.trim();
-  const design_strictness = $('designStrictness').value;
   const id = project.id;
-  ruleDraftProject = id;
-  try {
-    await api(`/projects/${enc(id)}/design-rules`, json('PATCH', {preservation_rules, creative_freedom, strictness: design_strictness}));
-  } catch (error) {
-    if (project?.id !== id) return;
-    $('designRulesFeedback').closest('details').open = true;
-    notice($('designRulesFeedback'), tr(`规则未保存，请重试。${error.message}`, `Rules were not saved. Please retry. ${error.message}`));
-    $('retryDesignRules').hidden = false;
-    return;
+  if (designRulesSave.projectId !== id) {
+    designRulesSave = {projectId: id, pending: undefined, inFlight: false, revision: 0};
   }
-  if (project?.id !== id) return;
-  ruleDraftProject = undefined;
-  $('designRulesFeedback').textContent = '';
-  $('retryDesignRules').hidden = true;
-  project.analysis = {...project.analysis, preservation_rules, creative_freedom, design_strictness};
+  const saveState = designRulesSave;
+  const draft = {
+    preservation_rules: $('preservationRules').value.split(/\n/).map(value => value.trim()).filter(Boolean),
+    creative_freedom: $('creativeFreedom').value.trim(),
+    design_strictness: $('designStrictness').value,
+    revision: ++designRulesSave.revision,
+  };
+  saveState.pending = draft;
+  ruleDraftProject = id;
+  if (saveState.inFlight) return;
+
+  saveState.inFlight = true;
+  try {
+    while (saveState.pending && project?.id === id) {
+      const current = saveState.pending;
+      saveState.pending = undefined;
+      try {
+        await api(`/projects/${enc(id)}/design-rules`, json('PATCH', {
+          preservation_rules: current.preservation_rules,
+          creative_freedom: current.creative_freedom,
+          strictness: current.design_strictness,
+        }));
+      } catch (error) {
+        if (saveState.pending) continue;
+        if (project?.id !== id) return;
+        $('designRulesFeedback').closest('details').open = true;
+        notice($('designRulesFeedback'), tr(`规则未保存，请重试。${error.message}`, `Rules were not saved. Please retry. ${error.message}`));
+        $('retryDesignRules').hidden = false;
+        continue;
+      }
+      if (saveState.pending) continue;
+      if (project?.id !== id || current.revision !== saveState.revision) continue;
+      ruleDraftProject = undefined;
+      $('designRulesFeedback').textContent = '';
+      $('retryDesignRules').hidden = true;
+      project.analysis = {...project.analysis, preservation_rules: current.preservation_rules, creative_freedom: current.creative_freedom, design_strictness: current.design_strictness};
+    }
+  } finally {
+    saveState.inFlight = false;
+    if (saveState.pending && project?.id === id) void persistDesignRules();
+  }
 }
 
 function designPayload() {
