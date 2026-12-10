@@ -1,0 +1,124 @@
+import functools
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "frontloom" / "static"
+CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+@unittest.skipUnless(CHROME, "需要本机 Chrome/Chromium 执行浏览器回归")
+class DesignTargetBrowserTests(unittest.TestCase):
+    def test_briefs_handoff_keeps_target_card_and_generation_confirmation_in_sync(self):
+        bootstrap = """
+<script>
+window.fetch = async input => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  const body = path === '/api/projects' ? [] : path === '/api/config' ? {ai_configured: false} : {};
+  return new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});
+};
+</script>
+"""
+        browser_check = r"""
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const result = document.createElement('pre');
+  result.id = 'design-target-browser-result';
+  document.body.append(result);
+  const waitFor = async (test, attempts = 150) => {
+    while (attempts-- > 0) {
+      if (test()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('Timed out waiting for the workspace to initialize.');
+  };
+  (async () => {
+    try {
+      await waitFor(() => projectListState === 'ready' && config);
+      project = {
+        id: 'design-target-browser-test', name: '目标同步回归', source_mode: 'scratch', path: '',
+        pages: [
+          {id: 'first', title: '335a707 多页审查样例', selected: true, document: '# 第一页简报', design_notes: ''},
+          {id: 'second', title: '预约结果页', selected: true, document: '# 第二页简报', design_notes: ''},
+        ],
+        artifacts: [], plan_run: null,
+        analysis: {design_brief: '共享设计方向', image_plan: [
+          {title: '335a707 多页审查样例', page_ids: ['first']},
+          {title: '预约结果页', page_ids: ['second']},
+        ], plan_id: 'browser-test-plan'},
+      };
+      config = {ai_configured: true};
+      renderBriefsNext = () => {};
+      updateBriefsNavigation = () => {};
+      renderAvailability = () => {};
+      renderArtifacts = () => {};
+      clearPrompt = () => {};
+      notice = () => {};
+
+      briefFocus.set(project.id, 'first');
+      renderDesignTargets();
+      briefFocus.set(project.id, 'second');
+      $('briefsContinue').disabled = false;
+      $('briefsContinue').click();
+      if (location.hash !== '#design') throw new Error('The brief handoff did not enter Design.');
+      if ($('designTarget').value !== 'second') throw new Error('The actual design target selector did not follow the selected brief page.');
+      if ($('designTargetName').textContent !== '预约结果页') throw new Error('The target card did not follow the selected brief page.');
+
+      const generation = generateDesign();
+      await waitFor(() => $('designConfirmDialog').open);
+      const summary = $('designConfirmSummary').textContent;
+      if (!summary.includes('预约结果页') || summary.includes('335a707 多页审查样例')) {
+        throw new Error(`The generation confirmation names the wrong page: ${summary}`);
+      }
+      $('cancelDesignConfirm').click();
+      await generation;
+      result.textContent = 'PASS';
+    } catch (error) {
+      result.textContent = `FAIL: ${error.stack || error}`;
+    }
+  })();
+});
+</script>
+"""
+        with tempfile.TemporaryDirectory(prefix="frontloom-design-target-") as temp:
+            web_root = Path(temp)
+            (web_root / "static").symlink_to(STATIC, target_is_directory=True)
+            html = (STATIC / "index.html").read_text(encoding="utf-8")
+            app_script = '<script src="/static/app.js?v=79" defer></script>'
+            self.assertIn(app_script, html)
+            html = html.replace(app_script, bootstrap + app_script + browser_check)
+            (web_root / "index.html").write_text(html, encoding="utf-8")
+            handler = functools.partial(QuietHandler, directory=str(web_root))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                profile = web_root / "chrome-profile"
+                completed = subprocess.run([
+                    CHROME, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                    "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
+                    f"--user-data-dir={profile}", "--virtual-time-budget=10000", "--dump-dom",
+                    f"http://127.0.0.1:{server.server_port}/",
+                ], capture_output=True, text=True, timeout=30)
+                self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
+                self.assertIn('id="design-target-browser-result">PASS</pre>', completed.stdout,
+                              completed.stdout[-6000:] + completed.stderr[-3000:])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

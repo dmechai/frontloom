@@ -2715,8 +2715,7 @@ function selectDesignTarget(id, preserveOverview = false) {
     reviewedDesignId = undefined;
   }
   $('designFeedback').classList.add('hidden');
-  clearPrompt();
-  renderArtifacts();
+  renderDesignTargets();
   renderAvailability();
 }
 function restoreDesignFocus(trigger, fallback = $('designHint')) {
