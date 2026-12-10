@@ -974,6 +974,8 @@ analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
 INVENTORY_CONCURRENCY = 8
 INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(8)
+INVENTORY_TOTAL_BUDGET_SECONDS = 300
+INVENTORY_FINALIZE_RESERVE_SECONDS = 20
 plan_jobs: dict[str, asyncio.Task] = {}
 
 
@@ -1075,7 +1077,9 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
 
 async def logged_inventory(payload, request, row):
     pid = payload.project_id
-    inventory_deadline = asyncio.get_running_loop().time() + 300
+    inventory_deadline = asyncio.get_running_loop().time() + (
+        INVENTORY_TOTAL_BUDGET_SECONDS - INVENTORY_FINALIZE_RESERVE_SECONDS
+    )
     owner = (workspace_data(), pid)
     if pid in plan_jobs or owner in active_source_reads:
         raise HTTPException(409, "当前项目正在分析或生成设计图，请稍后重试。")
