@@ -58,7 +58,11 @@ document.addEventListener('DOMContentLoaded', () => {
           {title: '预约结果页', page_ids: ['second']},
         ], plan_id: 'browser-test-plan'},
       };
-      config = {ai_configured: true};
+      config = {ai_configured: false, image_configured: true};
+      if (!serverModelConfigured('image') || serverModelConfigured('text')) {
+        throw new Error('Image-only server credentials were not isolated to image readiness.');
+      }
+      config = {ai_configured: true, image_configured: true};
       renderBriefsNext = () => {};
       updateBriefsNavigation = () => {};
       renderAvailability = () => {};

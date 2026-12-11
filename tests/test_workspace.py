@@ -2,6 +2,7 @@ import base64
 import io
 import time
 import json
+import os
 import tempfile
 import unittest
 import zipfile
@@ -23,6 +24,39 @@ def inventory_reply(messages, inventory, features):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_image_model_environment_aliases_prefer_specific_names_and_fallback_to_legacy(self):
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ.update({
+                "FRONTLOOM_IMAGE_MODEL_KEY": "image-key-new",
+                "MODEL_API_KEY": "legacy-key",
+                "IMAGE_MODEL_BASE_URL": "https://image.example/v1",
+                "MODEL_BASE_URL": "https://legacy.example/v1",
+                "IMAGE_MODEL_NAME": "image-model-new",
+                "IMAGE_MODEL": "image-model-old",
+            })
+            preferred = module.Settings(_env_file=None)
+            with patch.object(module, "settings", preferred):
+                self.assertEqual(module.channel(None, "image"),
+                                 ("https://image.example/v1", "image-key-new", "image-model-new", "openai"))
+                self.assertTrue(module.config()["image_configured"])
+                self.assertTrue(module.config()["ai_configured"])
+
+            for name in ("FRONTLOOM_IMAGE_MODEL_KEY", "IMAGE_MODEL_BASE_URL", "IMAGE_MODEL_NAME"):
+                os.environ.pop(name)
+            legacy = module.Settings(_env_file=None)
+            self.assertEqual((legacy.image_model_base_url.rstrip("/"), legacy.image_model_api_key, legacy.image_model),
+                             ("https://legacy.example/v1", "legacy-key", "image-model-old"))
+            with patch.object(module, "settings", legacy):
+                self.assertEqual(module.channel(None, "image"),
+                                 ("https://legacy.example/v1", "legacy-key", "image-model-old", "openai"))
+
+            os.environ.clear()
+            os.environ.update({"FRONTLOOM_IMAGE_MODEL_KEY": "image-only-key", "IMAGE_MODEL_BASE_URL": "https://image-only.example/v1"})
+            image_only = module.Settings(_env_file=None)
+            with patch.object(module, "settings", image_only):
+                self.assertFalse(module.config()["ai_configured"])
+                self.assertTrue(module.config()["image_configured"])
+
     def test_isolated_workspace_cookie_is_initialized_before_api_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -751,6 +785,55 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(source.read_text(), '<link rel="stylesheet" href="style.css"><main class="hero">Demo</main>\n')
                 self.assertEqual(css_source.read_text(), css_original.replace("--brand: #123456;", "--brand: #abcdef;"))
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
+
+    def test_implementation_plan_initial_eta_handles_missing_progress_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_root = root / "source"
+            source_root.mkdir()
+            source = source_root / "index.html"
+            source.write_text("<main>Before</main>\n")
+            response = json.dumps({
+                "coverage": {
+                    "page_id": "page-placeholder", "component": "main", "files": ["index.html"],
+                    "summary": "Update the approved page layout.",
+                    "consistency": "Shared navigation and buttons remain consistent.",
+                    "self_check": {key: {"status": "passed", "detail": "Checked."} for key in
+                                   ("shared_contract", "page_layout", "file_scope", "component_reuse")},
+                },
+                "edits": [{"path": "index.html", "old": "<main>Before</main>", "new": "<main>After</main>"}],
+            })
+            progress = {}
+            reply = AsyncMock()
+            with (
+                patch.object(module.settings, "allowed_project_roots", str(source_root)),
+                patch.object(module.settings, "writable_project_roots", str(source_root)),
+                patch.object(module.settings, "data_dir", root / "data"),
+                patch.object(module, "implementation_progress", progress),
+                patch.object(module, "channel", return_value=("https://relay.example/v1", "test-key", "test-model", "responses")),
+                patch.object(module, "chat_with_channel", new=reply),
+                TestClient(module.app) as client,
+            ):
+                project = client.post("/api/projects", json={"path": str(source_root), "writable": True}).json()["id"]
+                page_id = client.post("/api/pages", json={"project_id": project, "title": "Home", "path": "/"}).json()["id"]
+                response_payload = json.loads(response)
+                response_payload["coverage"]["page_id"] = page_id
+                reply.return_value = json.dumps(response_payload)
+                module.store(project, {"analysis": {"design_brief": "Shared design contract."}})
+                saved = client.patch(f"/api/pages/{project}/{page_id}", json={"document": "# Home requirements"})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                image = io.BytesIO()
+                Image.new("RGB", (8, 8)).save(image, format="PNG")
+                imported = client.post(f"/api/designs/import/{project}/{page_id}", content=image.getvalue(),
+                                       headers={"Content-Type": "image/png"})
+                self.assertEqual(imported.status_code, 200, imported.text)
+                approved = client.post(f"/api/artifacts/{project}/{imported.json()['id']}/approve")
+                self.assertEqual(approved.status_code, 200, approved.text)
+                # A fresh progress map reproduces the first request, before any ETA record exists.
+                result = client.post(f"/api/implementation/{project}/plan")
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertIn("After", result.json()["diff"])
+                self.assertEqual(len(progress), 1)
 
     def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
         with tempfile.TemporaryDirectory() as tmp:

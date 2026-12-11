@@ -961,15 +961,18 @@ window.addEventListener('hashchange', () => {
   }
 });
 
+function serverModelConfigured(kind) {
+  return Boolean(kind === 'image' ? config?.image_configured || config?.ai_configured : config?.ai_configured);
+}
 function renderAvailability() {
-  const textOk = Boolean(config?.ai_configured) || relayReady('text');
+  const textOk = serverModelConfigured('text') || relayReady('text');
   const sourceReadable = projectSourceState(project) === 'readable';
   $('activeTextModel').parentElement.classList.toggle('hidden', !project || !relayReady('text'));
   $('activeImageModel').parentElement.classList.toggle('hidden', !relayReady('image'));
-  const imageOk = Boolean(config?.ai_configured) || relayReady('image');
+  const imageOk = serverModelConfigured('image') || relayReady('image');
   for (const [kind, title, ready] of [['text', tr('文本模型', 'Text model'), textOk], ['image', tr('图片模型', 'Image model'), imageOk]]) {
     const state = !config ? tr('状态未知', 'Status unknown') : ready ? tr('已就绪', 'Ready') : !relayConnected(kind) ? tr('缺少渠道', 'Channel missing') : tr('未选模型', 'No model selected');
-    const model = relayReady(kind) ? relay[`${kind}Model`] : config?.ai_configured ? tr('服务端配置', 'Server configuration') : '';
+    const model = relayReady(kind) ? relay[`${kind}Model`] : serverModelConfigured(kind) ? tr('服务端配置', 'Server configuration') : '';
     const header = $(`${kind}HeaderStatus`);
     const symbol = $(`${kind}StateSymbol`);
     const pill = $(`${kind}ModelPill`);
@@ -3711,7 +3714,7 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
   const generationBlock = regeneration.hidden ? '' : active || generating || submittingPlan || planActive(project.plan_run) || watchingPlan?.unknown || approvalBusy
     ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
     : !savedBrief || !project.analysis?.design_brief?.trim() ? tr('请先保存页面简报和共享设计方向。', 'Save the page brief and shared direction first.')
-      : !(config?.ai_configured || relayReady('image')) ? tr('图片模型未就绪，请查看模型设置。', 'The image model is unavailable. Check Model settings.') : '';
+      : !serverModelConfigured('image') && !relayReady('image') ? tr('图片模型未就绪，请查看模型设置。', 'The image model is unavailable. Check Model settings.') : '';
   regeneration.disabled = Boolean(generationBlock);
   implementationText('reviewGenerationHelp', generationBlock);
   implementationText('reviewGenerationState', active ? $('generationProgressText').textContent : failure ? tr(`生成失败：${failure.reason}`, `Generation failed: ${failure.reason}`) : '');
@@ -3917,7 +3920,7 @@ function implementationPlanFacts() {
   const pages = handoffPages();
   const source = projectSourceState(project);
   const textReady = Boolean(config?.ai_configured || relayReady('text'));
-  const imageReady = Boolean(config?.ai_configured || relayReady('image'));
+  const imageReady = serverModelConfigured('image') || relayReady('image');
   const currentScope = implementationInputs().scope;
   const chosen = Boolean(pages.length && confirmedImplementationScopes.get(project?.id) === currentScope);
   const pending = pages.filter(page => !handoffApproval(page));
@@ -4800,7 +4803,7 @@ function designProvider(kind) {
     try { host = new URL(base).hostname; } catch { /* Do not display raw endpoints or credentials. */ }
     return [host || tr('浏览器配置的服务商', 'Browser-configured provider'), relay[`${kind}Model`]].filter(Boolean).join(' · ');
   }
-  return config?.ai_configured ? tr('服务端配置的服务商（未公开名称）', 'Server-configured provider (name not exposed)') : tr('尚未配置', 'Not configured');
+  return serverModelConfigured(kind) ? tr('服务端配置的服务商（未公开名称）', 'Server-configured provider (name not exposed)') : tr('尚未配置', 'Not configured');
 }
 function designProviderNotice() {
   const provider = designProvider('image');
@@ -4873,7 +4876,7 @@ function renderDesignTask() {
     const retry = node('button', tr('单内容单元重试', 'Retry this content unit'), 'quiet');
     retry.type = 'button';
     retry.dataset.failureControl = `retry:${page.id}`;
-    const imageReady = Boolean(config?.ai_configured || relayReady('image'));
+    const imageReady = serverModelConfigured('image') || relayReady('image');
     const textReady = Boolean(config?.ai_configured || relayReady('text'));
     const blocked = !imageReady ? $('imageModelHint').textContent
       : !project.analysis?.design_brief?.trim() ? $('sharedBriefDesignHint').textContent
@@ -4940,7 +4943,7 @@ function finishDesignJob(id, timer, message, failed) {
   $('acceptDesignConfirm').onclick = () => { const resolve = confirmResolve; confirmResolve = undefined; $('designConfirmDialog').close(); resolve?.(true); };
   $('cancelDesignConfirm').onclick = () => $('designConfirmDialog').close();
   async function generateDesign(payload = project && designPayload()) {
-  if (!project || !payload || payload.project_id !== project.id || generating || submittingPlan || planActive(project.plan_run) || watchingPlan?.unknown || !(config?.ai_configured || relayReady('image')) || !project.analysis?.design_brief?.trim()) return;
+  if (!project || !payload || payload.project_id !== project.id || generating || submittingPlan || planActive(project.plan_run) || watchingPlan?.unknown || !(serverModelConfigured('image') || relayReady('image')) || !project.analysis?.design_brief?.trim()) return;
   const selectedPage = project.pages.find(page => page.id === payload.page_id && page.selected);
   if (!selectedPage?.document?.trim() || (payload.base_artifact_id && !payload.prompt.trim())) return;
   const base = payload.base_artifact_id && findArtifact(payload.base_artifact_id);
@@ -5029,7 +5032,7 @@ async function runDesignBatch() {
   if (owner.plan_run?.status === 'done') { location.hash = 'design'; return; }
   const needsText = !a.design_brief?.trim() || plan.some(row => row.page_ids.some(id => !owner.pages.find(p => p.id === id)?.document?.trim()));
   const feedback = document.body.dataset.workspaceStage === 'inventory' ? $('inventoryHandoffHelp') : $('designBatchHelp');
-  if (!(config?.ai_configured || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
+  if (!(serverModelConfigured('image') || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
   if (needsText && !(config?.ai_configured || relayReady('text'))) { feedback.textContent = tr('准备设计说明需要文本模型，出图建议已保留。', 'Preparing briefs requires a text model. Your plan is saved.'); return; }
   stopPlanWatch();
   submittingPlan = a.plan_id;

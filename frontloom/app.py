@@ -31,7 +31,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import brief_material, page_analysis, run_logs
@@ -50,7 +50,18 @@ class Settings(BaseSettings):
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
     model_name: str = "gpt-6.2-sol"
-    image_model: str = "gpt-image-1"
+    image_model_base_url: str = Field(
+        default="https://api.openai.com/v1",
+        validation_alias=AliasChoices("IMAGE_MODEL_BASE_URL", "MODEL_BASE_URL"),
+    )
+    image_model_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("FRONTLOOM_IMAGE_MODEL_KEY", "MODEL_API_KEY"),
+    )
+    image_model: str = Field(
+        default="gpt-image-1",
+        validation_alias=AliasChoices("IMAGE_MODEL_NAME", "IMAGE_MODEL"),
+    )
     isolate_browser_workspaces: bool = False
     allow_browser_channel: bool = False
     enable_run_logs: bool = True
@@ -353,7 +364,9 @@ def channel(request: Request | None, capability: Literal["text", "image"]) -> Ch
     if selected:
         return selected
     model = settings.image_model if capability == "image" else settings.model_name
-    return settings.model_base_url.rstrip("/"), settings.model_api_key, model, "openai"
+    base_url = settings.image_model_base_url if capability == "image" else settings.model_base_url
+    api_key = settings.image_model_api_key if capability == "image" else settings.model_api_key
+    return base_url.rstrip("/"), api_key, model, "openai"
 
 
 def versioned_base(base: str, version: str) -> str:
@@ -822,6 +835,7 @@ def api_version() -> dict[str, str]:
 def config() -> dict[str, Any]:
     return {
         "ai_configured": bool(settings.model_api_key),
+        "image_configured": bool(settings.image_model_api_key),
         "channel_configurable": settings.allow_browser_channel,
         "default_base_url": settings.model_base_url,
         "default_image_model": settings.image_model,
@@ -2625,12 +2639,14 @@ async def logged_implementation_plan(project_id, text_channel, row):
     for index, (page, design) in enumerate(zip(pages, designs), start=1):
         implementation_page_context.set(page["id"])
         page_started = time.monotonic()
+        previous_progress = implementation_progress.get(key, {})
+        durations = previous_progress.get("durations", [])
         implementation_progress[key] = {
             "status": "running", "completed": index - 1, "total": len(pages),
             "page": page["title"], "stage": "generating", "task_id": task_id,
             "updated_at": datetime.now(timezone.utc).isoformat(),
-            "eta_seconds": (sum(implementation_progress[key].get("durations", [])[-10:]) / min(10, len(implementation_progress[key].get("durations", []))) * (len(pages) - index + 1)) if len(implementation_progress[key].get("durations", [])) >= 3 else None,
-            "durations": implementation_progress[key].get("durations", []), "started_at": implementation_progress[key].get("started_at", time.time()),
+            "eta_seconds": (sum(durations[-10:]) / min(10, len(durations)) * (len(pages) - index + 1)) if len(durations) >= 3 else None,
+            "durations": durations, "started_at": previous_progress.get("started_at", time.time()),
         }
         page_source = {name: staged[name] for name in paths_by_page[page["id"]]}
         implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in page_source.values()))
