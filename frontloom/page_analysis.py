@@ -243,6 +243,10 @@ async def discover(run, index, task, on_batch=None):
     proposed = []
     discovery_failures = []
     successful_batches = 0
+    # Publish locally verified route/panel entries before any model call. This is
+    # the selectable inventory; model discovery and source analysis enrich it later.
+    if on_batch:
+        on_batch(reconcile(index, [], local, log=run.log))
     for batch in batches(records(), fits, max_items=2):
         try:
             async with asyncio.timeout(DISCOVERY_BATCH_TIMEOUT_SECONDS):
@@ -254,8 +258,6 @@ async def discover(run, index, task, on_batch=None):
             proposed.extend(batch_pages)
             run.log(stage="page_discovery", batch_completed=True, batch_candidate_count=len(batch_pages),
                     candidate_count=len(proposed))
-            if on_batch:
-                on_batch(proposed)
         except TimeoutError:
             discovery_failures.append(f"候选识别批次超过 {DISCOVERY_BATCH_TIMEOUT_SECONDS} 秒。")
             run.log(stage="page_discovery", batch_failed=True, error="discovery batch timeout",

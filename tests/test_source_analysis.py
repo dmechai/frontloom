@@ -9,6 +9,28 @@ from frontloom.source_index import Index
 from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
 
 
+def test_discovery_publishes_local_candidates_before_model_calls(tmp_path):
+    (tmp_path / 'index.html').write_text('<html><head><title>Home</title></head><body><main>Welcome</main></body></html>')
+    index = Index.scan(tmp_path)
+    calls = 0
+    published_before_model = []
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        return '{"pages": []}'
+
+    run = ModelRun('p', 'inventory_full', send)
+    asyncio.run(analysis.discover(
+        run, index, {'language': '中文', 'scope': 'full', 'target': ''},
+        on_batch=lambda candidates: published_before_model.append((calls, list(candidates)))))
+
+    assert published_before_model
+    first_call_count, first_candidates = published_before_model[0]
+    assert first_call_count == 0
+    assert any(page['path'] == '/' and page['title'] == 'Home' for page in first_candidates)
+
+
 def test_discovery_falls_back_to_local_entries_when_model_returns_empty_or_stream_breaks(tmp_path):
     (tmp_path / 'index.html').write_text('<html><head><title>Home</title></head><body><main><h1>Welcome</h1></main></body></html>')
     (tmp_path / 'app.js').write_text('function boot() {}')

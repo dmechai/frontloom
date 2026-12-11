@@ -1954,11 +1954,18 @@ function renderPages() {
     const name = node('label', page.title, 'inventory-name');
     name.htmlFor = `${title.id}-pick`;
     title.append(name);
-    if (page.analysis_status === 'incomplete' || page.analysis_status === 'failed') {
-      const label = page.analysis_status === 'failed' ? tr('分析失败', 'Analysis failed') : tr('分析未完成', 'Analysis incomplete');
-      const status = node('span', label, 'workspace-badge');
-      status.dataset.state = 'warning';
-      title.append(status);
+    if (page.analysis_status === 'incomplete' || page.analysis_status === 'failed' || page.analysis_status === 'discovering') {
+      const labels = {
+        discovering: tr('源码分析中…', 'Source analysis in progress…'),
+        incomplete: tr('分析未完成', 'Analysis incomplete'),
+        failed: tr('分析失败', 'Analysis failed'),
+      };
+      const label = labels[page.analysis_status];
+      if (label) {
+        const status = node('span', label, 'workspace-badge');
+        status.dataset.state = page.analysis_status === 'discovering' ? 'running' : 'warning';
+        title.append(status);
+      }
       if (page.analysis_status === 'failed') type.append(node('small', tr('可重新盘点，或取消选择以忽略此页面。', 'Run inventory again to retry, or deselect this page to ignore it.'), 'briefs-warning'));
     }
     const identity = node('div', '', 'inventory-identity');

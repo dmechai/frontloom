@@ -1253,9 +1253,19 @@ async def logged_inventory(payload, request, row):
         task = {"scope": payload.scope, "target": target, "language": language,
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
         analysis_progress[(workspace_data(), pid)]["stage"] = "page_discovery"
+        preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
+                      for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
         def save_discovery_batch(proposed):
             directory = source_directory(pid)
             save_json(directory / "candidates.json", proposed)
+            if preview and proposed:
+                latest = project_record(pid)
+                prior = latest.get("pages", [])
+                published = discovered_pages(proposed, prior)
+                for page in published:
+                    page["analysis_status"] = "discovering"
+                project["pages"] = published
+                store(pid, {"pages": published})
             if row is not None:
                 row.update(paths=[str((directory / "candidates.json").relative_to(workspace_data()))],
                            response={"proposed_candidate_count": len(proposed)})
@@ -1268,13 +1278,11 @@ async def logged_inventory(payload, request, row):
         chosen = page_analysis.focused(pages, target) if target else pages
         if len(chosen) > 100:
             raise HTTPException(422, f"发现 {len(chosen)} 个候选，超过 100 页上限。结构索引已保留，请缩小范围。")
-        preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
-                      for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
         if preview:
             current = project_record(pid)
-            if current.get("pages") != project.get("pages"):
-                raise HTTPException(409, "发现候选期间项目已被修改，请重试。")
-            project["pages"] = discovered_pages(chosen, project.get("pages", []))
+            # Discovery may have already published the lightweight entries; retain
+            # any user selections made while model-backed discovery was running.
+            project["pages"] = discovered_pages(chosen, current.get("pages", project.get("pages", [])))
             store(pid, {"pages": project["pages"]})
         # 续跑不跨任务或文本渠道。此处只给缓存分区；发送仍由原 chat(request) 选择渠道。
         headers = request.headers if request is not None and settings.allow_browser_channel else {}
