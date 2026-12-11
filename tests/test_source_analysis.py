@@ -243,6 +243,49 @@ def test_summary_retries_only_the_invalid_batch_or_merge():
     assert batches_sent[3:] == [[{'summary': '甲页'}, {'summary': '乙页'}]] * 3
 
 
+def test_summary_compacts_large_pages_without_dropping_any_route_or_saved_facts():
+    pages = [{
+        'title': f'页面 {i}', 'path': f'/{i}', 'purpose': '页面说明' * 600,
+        **{key: [f'{j}：' + '页面事实' * 30 for j in range(100)] for key in analysis.FACTS},
+    } for i in range(20)]
+    batches_sent = []
+
+    async def send(msg):
+        assert size(msg) <= STRUCTURE_LIMIT
+        rows = json.loads(msg[1]['content'])['modules']
+        if 'path' in rows[0]:
+            batches_sent.append(rows)
+        return '{"summary":"已汇总"}'
+
+    result = asyncio.run(analysis.summarize(ModelRun('p', 'test', send), pages, {}, ''))
+    assert result['summary'] == '已汇总'
+    assert len(batches_sent) < len(pages)
+    cards = [card for batch in batches_sent for card in batch]
+    assert [row['path'] for row in cards] == [page['path'] for page in pages]
+    assert all(len(row['features']) == 3 for row in cards)
+    assert all(len(page['features']) == 100 for page in pages)
+
+
+def test_summary_deadline_keeps_completed_batches():
+    pages = [{'path': path, 'purpose': 'x' * 10000} for path in ('/fast', '/slow')]
+
+    async def send(msg):
+        row, = json.loads(msg[1]['content'])['modules']
+        if row['path'] == '/slow':
+            await asyncio.Future()
+        return '{"summary":"已完成批次"}'
+
+    async def exercise():
+        deadline = asyncio.get_running_loop().time() + 0.05
+        return await asyncio.wait_for(analysis.summarize(ModelRun('p', 'test', send), pages, {}, '', deadline=deadline), 1)
+
+    result = asyncio.run(exercise())
+    assert result['summary'] == '已完成批次'
+    assert result['_summary_gap']['error_type'] == 'TimeoutError'
+    assert result['_summary_gap']['failed_batches'] == [{'batch': 2, 'paths': ['/slow']}]
+    assert result['_summary_batches'] == [{'batch': 1, 'paths': ['/fast'], 'summary': '已完成批次'}]
+
+
 def test_summary_batches_run_three_concurrently_and_merge_in_input_order(monkeypatch):
     original_batches = analysis.batches
 

@@ -818,7 +818,7 @@ def verify_versions(index, root, names):
         raise HTTPException(409, "以下必需源码在分析期间变化或已不可读，未替换既有结果。请重试：" + "、".join(changed))
 
 
-async def summarize(run, pages, task, plan_guide, progress=None, request_limiter=None):
+async def summarize(run, pages, task, plan_guide, progress=None, request_limiter=None, *, deadline=None):
     system = ("根据已分析的模块，归纳跨页旅程、共享设计规则、证据和出图计划。"
               "不修改模块 path。可推断的设计值明确标为建议。以下规则仅用于 image_plan 字段：" + plan_guide +
               " 整份答复只返回一个 JSON 对象，不要只返回出图数组。无论本批是模块事实还是分组摘要，"
@@ -841,13 +841,21 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
             if fits([card]):
                 yield card
             else:
-                head = {k: card[k] for k in ("stable_key", "path", "title")}
-                small = lambda rows: fits([head | {"facts": rows}])
-                for part in batches(context_parts({k: v for k, v in card.items() if k not in head}, small), small):
-                    yield head | {"facts": part}
+                # 跨页汇总只需代表性事实。完整事实和证据仍随各页保存。
+                compact = {k: card[k] for k in ("stable_key", "path", "title")}
+                compact["purpose"] = (card["purpose"] or "")[:160]
+                for key in FACTS:
+                    compact[key] = [value[:80] for value in (card[key] or [])[:3]]
+                for key in ("neighbors", "evidence"):
+                    compact[key] = (card[key] or [])[:4]
+                if not fits([compact]):
+                    compact = {key: compact[key] for key in ("stable_key", "path", "title", "purpose")}
+                yield compact
 
     async def one(batch):
         for attempt in range(3):
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
             raw = await run.call("site_summary", STRUCTURE_LIMIT, render(batch, retry=attempt > 0))
             try:
                 data = parse_json(raw)
@@ -893,11 +901,25 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
             return position, result
 
     async def limited(position, batch):
+        nonlocal completed, failed
         queued_at = time.monotonic()
-        if request_limiter is None:
-            return await summarize_batch(position, batch, queued_at)
-        async with request_limiter:
-            return await summarize_batch(position, batch, queued_at)
+        budget = asyncio.timeout_at(deadline)
+        try:
+            async with budget:
+                if request_limiter is None:
+                    return await summarize_batch(position, batch, queued_at)
+                async with request_limiter:
+                    return await summarize_batch(position, batch, queued_at)
+        except TimeoutError:
+            if budget.expired():
+                failed += 1
+                completed += 1
+                run.log(stage="site_summary", batch_number=position + 1, batch_total=len(summary_batches),
+                        batch_failed=True, error_type="TimeoutError", paths=[row.get("path") for row in batch if row.get("path")],
+                        elapsed_ms=round((time.monotonic() - queued_at) * 1000))
+                if progress:
+                    progress(stage="summarizing", summary_completed=completed, summary_total=len(summary_batches), summary_failed=failed)
+            raise
 
     if progress:
         progress(stage="summarizing", summary_completed=0, summary_total=len(summary_batches), summary_failed=0)
@@ -916,17 +938,18 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
          "summary": result.get("summary", "")}
         for position, result in sorted(results_by_position.items()) if result.get("summary")
     ]
+    timeout_gap = {"error_type": "TimeoutError"} if any(isinstance(item, TimeoutError) for item in failures) else {}
     if not results:
         failed_batches = [{"batch": i + 1, "paths": [row.get("path") for row in batch if row.get("path")]}
                           for i, (batch, item) in enumerate(zip(summary_batches, gathered))
                           if isinstance(item, BaseException)]
         return {"summary": "", "image_plan": [], "_summary_gap": {
-            "kind": "batches", "failed_batches": failed_batches, "total": len(summary_batches)}}
+            "kind": "batches", "failed_batches": failed_batches, "total": len(summary_batches), **timeout_gap}}
     batch_gap = None
     if failures:
         failed_batches = [{"batch": i + 1, "paths": [row.get("path") for row in summary_batches[i] if row.get("path")]}
                           for i, item in enumerate(gathered) if isinstance(item, BaseException)]
-        batch_gap = {"kind": "batches", "failed_batches": failed_batches, "total": len(summary_batches)}
+        batch_gap = {"kind": "batches", "failed_batches": failed_batches, "total": len(summary_batches), **timeout_gap}
     if len(results) == 1:
         if progress:
             progress(stage="merging", merge_round=0, merge_skipped=True)
@@ -947,7 +970,8 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
                 "kind": "merge", "round": merge_round, "error_type": "cannot_reduce_batches"},
                 "_summary_batches": completed_summaries}
         try:
-            results = [await one(group) for group in groups]
+            async with asyncio.timeout_at(deadline):
+                results = [await one(group) for group in groups]
         except Exception as exc:
             return {"summary": "", "image_plan": [], "_summary_gap": {
                 "kind": "merge", "round": merge_round, "error_type": type(exc).__name__},

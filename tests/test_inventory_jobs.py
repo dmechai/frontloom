@@ -83,6 +83,72 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             service.analysis_jobs.pop((service.workspace_data(), pid))
 
 
+@pytest.mark.parametrize('blocked_stage', ['summary', 'image_plan'])
+def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypatch, blocked_stage):
+    pid = 'slow-inventory'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<title>Home</title><main>Verified page</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    monkeypatch.setattr(service, 'INVENTORY_TOTAL_BUDGET_SECONDS', 1)
+    monkeypatch.setattr(service, 'INVENTORY_FINALIZE_RESERVE_SECONDS', 0.2)
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+
+    async def exercise():
+        source_started, finish_source, model_waiting = (asyncio.Event() for _ in range(3))
+
+        async def chat(messages, request):
+            body = json.loads(messages[1]['content'])
+            if 'structure' in body:
+                return '{"pages": []}'
+            if 'chunks' in body:
+                source_started.set()
+                await finish_source.wait()
+                return json.dumps({'observations': [dict(ref=c['ref'], purpose='Home') for c in body['chunks']]})
+            if blocked_stage == 'image_plan' and 'task' in body:
+                return '{"summary": "Site summary"}'
+            model_waiting.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(service, 'chat', chat)
+        monkeypatch.setattr(service, 'INVENTORY_REQUEST_LIMIT', asyncio.Semaphore(8))
+        await service.start_analysis_job(service.AnalyzeInput(project_id=pid, scope='full'), SimpleNamespace(headers={}))
+        owner = (service.workspace_data(), pid)
+        job = service.analysis_jobs[owner]
+        try:
+            await asyncio.wait_for(source_started.wait(), 0.5)
+            before = service.get_project(pid)
+            finish_source.set()
+            await asyncio.wait_for(model_waiting.wait(), 0.5)
+            running = await service.analysis_job_status(pid)
+            during = service.get_project(pid)
+            page, = during['pages']
+            assert running['status'] == 'running'
+            assert running['progress']['stage'] == ('summarizing' if blocked_stage == 'summary' else 'image_plan')
+            assert during['inventory_job']['candidate_key'] == running['candidate_key']
+            assert running['candidate_key'] != before['inventory_job']['candidate_key']
+            assert page['id'] == before['pages'][0]['id']
+            assert page['title'] == 'Home' and page['analysis_status'] == 'ready'
+            assert page['evidence'] == ['index.html'] and page['evidence_refs']
+            service.update_page(pid, page['id'], {'selected': True})
+
+            result = await asyncio.wait_for(job, 2)
+            assert result['status'] == 'incomplete'
+            saved = service.get_project(pid)
+            assert saved['pages'][0]['evidence'] == page['evidence']
+            assert saved['pages'][0]['selected'] is True
+            gap, = [gap for gap in saved['inventory_gaps'] if gap['kind'] == blocked_stage]
+            assert gap['error_type'] == 'TimeoutError'
+        finally:
+            if not job.done():
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+            service.analysis_jobs.pop(owner)
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize('first_call_times_out', [False, True])
 def test_inventory_verifies_21_pages_sharing_57_chunks(tmp_path, monkeypatch, first_call_times_out):
     pid = 'shared-source-project'

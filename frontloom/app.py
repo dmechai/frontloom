@@ -1182,7 +1182,8 @@ def inventory_status(project_id, project):
     saved = project.get("source_read_status", {})
     if owner in active_source_reads or (task and not task.done()):
         return {"status": "running", "candidate_count": len(project.get("pages", [])),
-                "candidate_key": digest([p["id"] for p in project.get("pages", [])]),
+                "candidate_key": digest([(p["id"], p.get("analysis_status"), p.get("title"), p.get("evidence"),
+                                          p.get("source_fingerprint")) for p in project.get("pages", [])]),
                 "scope": saved.get("scope"), "target": saved.get("target")}
     if task and task.done() and not task.cancelled() and task.result()["status"] in ("failed", "incomplete"):
         return task.result()
@@ -1390,7 +1391,6 @@ async def logged_inventory(payload, request, row):
             raise
         finally:
             await source_cache.aclose()
-        progress["stage"] = "summarizing"
         failed_candidates = sorted(progress["failed_candidates"], key=lambda item: item["inventory_position"])
         progress["failed_candidates"] = failed_candidates
         failed_keys = {item["stable_key"] for item in failed_candidates}
@@ -1413,24 +1413,26 @@ async def logged_inventory(payload, request, row):
             progress.update(status="incomplete", stage="complete_with_gaps", eta_seconds=0)
             return {"status": "incomplete", "detail": detail, "progress": progress,
                     "incomplete_count": len(incomplete_candidates), "failed_count": len(failed_candidates)}
+        def checked_project():
+            current = project_record(pid)
+            before, after = project.get("pages", []), current.get("pages", [])
+            if preview:
+                # 允许勾选候选，其他编辑仍需触发冲突检查。
+                before, after = ([{k: v for k, v in p.items() if k != "selected"} for p in pages]
+                                 for pages in (before, after))
+            if pid in plan_jobs or before != after or current.get("analysis") != project.get("analysis"):
+                raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
+            return current
+
+        def keep_selections(current):
+            if preview:
+                for page in current.get("pages", []):
+                    if page["id"] in existing:
+                        existing[page["id"]]["selected"] = page.get("selected", False)
+
         def summary_progress(**fields):
             progress.update(fields)
-        summarize_kwargs = {}
-        if "progress" in inspect.signature(page_analysis.summarize).parameters:
-            summarize_kwargs = {"progress": summary_progress, "request_limiter": INVENTORY_REQUEST_LIMIT}
-        try:
-            data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE, **summarize_kwargs)
-        except Exception as exc:
-            data = {"summary": "", "image_plan": []}
-            summary_gap = {"kind": "merge", "error_type": type(exc).__name__}
-            summary_fragments = []
-        else:
-            summary_gap = data.pop("_summary_gap", None)
-            summary_fragments = data.pop("_summary_batches", [])
-        if summary_gap:
-            progress["summary_gap"] = summary_gap
-            if summary_fragments:
-                data["summary_fragments"] = [fragment for fragment in summary_fragments if fragment.get("summary")]
+
         recommended = [p for p in analyzed if p.get("recommended")][:10] or analyzed[:4]
         for p in analyzed:
             p["recommended"] = p in recommended
@@ -1446,6 +1448,7 @@ async def logged_inventory(payload, request, row):
             page_id = previous.get("id") or uuid4().hex[:10]
             item = previous | p | {"id": page_id, "document": previous.get("document", ""),
                                     "design_notes": previous.get("design_notes", ""), "selected": False,
+                                    "analysis_status": "ready", "analysis_error": "",
                                     "document_stale": bool(previous.get("document") and
                                                            previous.get("source_fingerprint") != p["source_fingerprint"])}
             existing[page_id] = scoped[p["path"]] = item
@@ -1455,6 +1458,36 @@ async def logged_inventory(payload, request, row):
         for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates, failed_keys):
             if partial_page.get("stable_key") in unavailable_keys:
                 existing[partial_page["id"]] = partial_page
+        names = {n for p in [*analyzed, *incomplete_candidates] for n in p["evidence"]}
+        await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
+        current = checked_project()
+        keep_selections(current)
+        # 先发布已核验的页面。保留旧页面直到新盘点正式收尾。
+        published = {p["id"]: p for p in current.get("pages", [])}
+        published.update(existing)
+        project["pages"] = list(published.values())
+        store(pid, {"pages": project["pages"]})
+
+        progress["stage"] = "summarizing"
+        summarize_kwargs = {}
+        summary_parameters = inspect.signature(page_analysis.summarize).parameters
+        if "progress" in summary_parameters:
+            summarize_kwargs = {"progress": summary_progress, "request_limiter": INVENTORY_REQUEST_LIMIT}
+        if "deadline" in summary_parameters:
+            summarize_kwargs["deadline"] = inventory_deadline
+        try:
+            data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE, **summarize_kwargs)
+        except Exception as exc:
+            data = {"summary": "", "image_plan": []}
+            summary_gap = {"kind": "merge", "error_type": type(exc).__name__}
+            summary_fragments = []
+        else:
+            summary_gap = data.pop("_summary_gap", None)
+            summary_fragments = data.pop("_summary_batches", [])
+        if summary_gap:
+            progress["summary_gap"] = summary_gap
+            if summary_fragments:
+                data["summary_fragments"] = [fragment for fragment in summary_fragments if fragment.get("summary")]
         image_plan_gap = None
         if analyzed and summary_gap and summary_gap.get("kind") == "merge":
             plan = None
@@ -1465,8 +1498,11 @@ async def logged_inventory(payload, request, row):
             progress.update(stage="image_plan")
             try:
                 image_kwargs = {"progress": summary_progress} if "progress" in inspect.signature(page_analysis.image_plan).parameters else {}
-                plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan,
-                                                      PLAN_GUIDE, language, **image_kwargs)
+                async with asyncio.timeout_at(inventory_deadline):
+                    if asyncio.get_running_loop().time() >= inventory_deadline:
+                        raise TimeoutError
+                    plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan,
+                                                          PLAN_GUIDE, language, **image_kwargs)
             except Exception as exc:
                 plan = None
                 image_plan_gap = {"kind": "image_plan", "error_type": type(exc).__name__}
@@ -1474,19 +1510,8 @@ async def logged_inventory(payload, request, row):
                 image_plan_gap = {"kind": "image_plan", "reason": "coverage_validation_failed"}
         else:
             plan = []
-        names = {n for p in [*analyzed, *incomplete_candidates] for n in p["evidence"]}
         await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-        current = project_record(pid)
-        if preview:
-            # 盘点期间允许勾选候选。除选择外，仍按原规则检测编辑冲突。
-            selected = {p["id"]: p.get("selected", False) for p in current.get("pages", [])}
-            for p in project["pages"]:
-                if p["id"] in selected:
-                    p["selected"] = selected[p["id"]]
-                    if p["id"] in existing:
-                        existing[p["id"]]["selected"] = p["selected"]
-        if pid in plan_jobs or any(current.get(k) != project.get(k) for k in ("pages", "analysis")):
-            raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
+        keep_selections(checked_project())
         prior = project.get("analysis") or {}
         phase_gaps = []
         if summary_gap:
@@ -1500,6 +1525,8 @@ async def logged_inventory(payload, request, row):
                 if summary_gap.get("kind") == "merge" else
                 f"摘要批次未能完成{('：' + missing) if missing else ''}；摘要仅覆盖已成功批次。"
             )
+            if summary_gap.get("error_type") == "TimeoutError":
+                summary_detail = "本轮盘点的汇总等待时间已用完，已保留核验通过的页面、源码证据和已完成的摘要。"
             phase_gaps.append({"kind": "summary", "detail": summary_detail,
                                "failed_batches": failed_batches,
                                "error_type": summary_gap.get("error_type"),
