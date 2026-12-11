@@ -1674,10 +1674,16 @@ function renderInventoryStatus() {
   const discovery = progress?.stage === 'structure' || progress?.stage === 'page_discovery';
   const runningDetail = !progress ? '' : discovery
     ? tr(' · 正在识别候选', ' · Identifying candidates')
-    : progress.stage === 'page_analysis'
+    : progress.stage === 'summarizing'
+      ? tr(` · 正在生成摘要 · 已处理 ${progress.summary_completed || 0}/${progress.summary_total || 0} 批${progress.summary_failed ? `（其中 ${progress.summary_failed} 批未完成）` : ''}`, ` · Generating summaries · ${progress.summary_completed || 0}/${progress.summary_total || 0} batches handled${progress.summary_failed ? ` (${progress.summary_failed} incomplete)` : ''}`)
+      : progress.stage === 'merging'
+        ? tr(` · 正在归并摘要 · 第 ${progress.merge_round || 1} 轮`, ` · Merging summaries · round ${progress.merge_round || 1}`)
+        : progress.stage === 'image_plan'
+          ? tr(' · 正在校验出图计划', ' · Checking image plan')
+          : progress.stage === 'page_analysis'
       ? tr(` · 已处理 ${progress.completed || 0}/${progress.total || 0} 个候选（不完整 ${progress.incomplete || 0}，失败 ${progress.failed || 0}） · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates handled (${progress.incomplete || 0} incomplete, ${progress.failed || 0} failed) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
       : '';
-  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`)
+  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? (['summarizing', 'merging', 'image_plan'].includes(progress?.stage) ? `${scope}${runningDetail}` : tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`))
     : state === 'incomplete' ? tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`)
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')

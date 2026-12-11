@@ -821,7 +821,7 @@ def verify_versions(index, root, names):
         raise HTTPException(409, "以下必需源码在分析期间变化或已不可读，未替换既有结果。请重试：" + "、".join(changed))
 
 
-async def summarize(run, pages, task, plan_guide):
+async def summarize(run, pages, task, plan_guide, progress=None, request_limiter=None):
     system = ("根据已分析的模块，归纳跨页旅程、共享设计规则、证据和出图计划。"
               "不修改模块 path。可推断的设计值明确标为建议。以下规则仅用于 image_plan 字段：" + plan_guide +
               " 整份答复只返回一个 JSON 对象，不要只返回出图数组。无论本批是模块事实还是分组摘要，"
@@ -865,17 +865,64 @@ async def summarize(run, pages, task, plan_guide):
 
     if not cards:
         return {"summary": "", "image_plan": []}
-    results = [await one(batch) for batch in batches(records(), fits)]
+    summary_batches = list(batches(records(), fits))
+    completed = 0
+    failed = 0
+    batch_semaphore = asyncio.Semaphore(3)
+
+    async def summarize_batch(position, batch):
+        nonlocal completed, failed
+        async with batch_semaphore:
+            try:
+                result = await one(batch)
+            except Exception:
+                failed += 1
+                completed += 1
+                if progress:
+                    progress(stage="summarizing", summary_completed=completed, summary_total=len(summary_batches), summary_failed=failed)
+                raise
+            completed += 1
+            if progress:
+                progress(stage="summarizing", summary_completed=completed, summary_total=len(summary_batches), summary_failed=failed)
+            return position, result
+
+    async def limited(position, batch):
+        if request_limiter is None:
+            return await summarize_batch(position, batch)
+        async with request_limiter:
+            return await summarize_batch(position, batch)
+
+    if progress:
+        progress(stage="summarizing", summary_completed=0, summary_total=len(summary_batches), summary_failed=0)
+    gathered = await asyncio.gather(*(limited(i, batch) for i, batch in enumerate(summary_batches)), return_exceptions=True)
+    failures = [item for item in gathered if isinstance(item, BaseException)]
+    results_by_position = {}
+    for item in gathered:
+        if isinstance(item, BaseException):
+            continue
+        position, result = item
+        results_by_position[position] = result
+    results = [results_by_position[i] for i in sorted(results_by_position)]
+    if not results:
+        if failures:
+            raise failures[0]
+        raise HTTPException(502, "所有摘要批次均未能完成。")
     if len(results) == 1:
         return results[0]
+    if progress:
+        progress(stage="merging", merge_round=0 if len(results) <= 1 else 1)
     # 用分组摘要跨越原来的批次边界，不再传源码。各组原始旅程保留，计划另行全量对账。
     journeys = [j for r in results for j in r.get("journeys", [])]
+    merge_round = 1
     while len(results) > 1:
         notes = [{"summary": r["summary"]} for r in results]
         groups = list(batches(notes, fits))
         if len(groups) >= len(results):
             raise HTTPException(422, "分组摘要无法在预算内归并，请缩小分析范围。")
         results = [await one(group) for group in groups]
+        if progress:
+            progress(stage="merging", merge_round=merge_round)
+        merge_round += 1
     result = results[0]
     result["journeys"] = list({dump(j): j for j in [*journeys, *result.get("journeys", [])]}.values())
     return result

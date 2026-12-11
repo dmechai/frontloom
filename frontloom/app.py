@@ -11,6 +11,7 @@ import time
 from threading import Lock
 import io
 import ipaddress
+import inspect
 import json
 import os
 import re
@@ -1399,7 +1400,12 @@ async def logged_inventory(payload, request, row):
             progress.update(status="incomplete", stage="complete_with_gaps", eta_seconds=0)
             return {"status": "incomplete", "detail": detail, "progress": progress,
                     "incomplete_count": len(selectable), "failed_count": progress["failed"]}
-        data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE)
+        def summary_progress(**fields):
+            progress.update(fields)
+        summarize_kwargs = {}
+        if "progress" in inspect.signature(page_analysis.summarize).parameters:
+            summarize_kwargs = {"progress": summary_progress, "request_limiter": INVENTORY_REQUEST_LIMIT}
+        data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE, **summarize_kwargs)
         recommended = [p for p in analyzed if p.get("recommended")][:10] or analyzed[:4]
         for p in analyzed:
             p["recommended"] = p in recommended
@@ -1426,6 +1432,7 @@ async def logged_inventory(payload, request, row):
             if partial_page.get("stable_key") in unavailable_keys:
                 existing[partial_page["id"]] = partial_page
         if analyzed:
+            progress.update(stage="image_plan")
             plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan, PLAN_GUIDE, language)
         else:
             plan = []
