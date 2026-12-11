@@ -1466,6 +1466,27 @@ class WorkspaceTests(unittest.TestCase):
                 module.implementation_progress.pop(plan_path, None)
                 module.browser_session.reset(session_token)
 
+    def test_restore_button_is_visible_for_a_proposal_but_disabled_without_write_history(self):
+        frontend = (Path(module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("restore.classList.toggle('hidden', !proposal);", frontend)
+        self.assertIn("restore.disabled = !implementationRecoveryEnabled || implementationBusy;", frontend)
+        self.assertIn("implementationRecoveryEnabled = outcome === 'partial_failure';", frontend)
+        self.assertIn("implementationRecoveryEnabled = false;", frontend)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "implementation.json"
+            session_token = module.browser_session.set("restore-no-history-test")
+            try:
+                with patch.object(module, "implementation_project", return_value=({"writable": True}, Path(tmp), [])), \
+                     patch.object(module, "implementation_plan_file", return_value=key), \
+                     patch.object(module, "implementation_progress", {}):
+                    with self.assertRaises(module.HTTPException) as raised:
+                        module.restore_partial_write("restore-no-history-project")
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertIn("没有可恢复", raised.exception.detail)
+            finally:
+                module.browser_session.reset(session_token)
+
     def test_partial_write_restore_rechecks_for_edits_before_replacing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
