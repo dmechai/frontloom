@@ -1,4 +1,5 @@
 import functools
+import re
 import shutil
 import subprocess
 import tempfile
@@ -97,6 +98,68 @@ document.addEventListener('DOMContentLoaded', () => {
 """
         self.run_browser_check(bootstrap, browser_check)
 
+    def test_design_conflicts_are_visible_without_blocking_one_write_confirmation(self):
+        bootstrap = """
+<script>
+const writeRequests = [];
+window.fetch = async (input, options) => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  let body = path === '/api/projects' ? [] : {};
+  if (path.endsWith('/apply')) {
+    writeRequests.push({path, method: options.method, body: JSON.parse(options.body)});
+    body = {files: ['index.html']};
+  }
+  return new Response(JSON.stringify(body), {status: 200});
+};
+</script>
+"""
+        browser_check = r"""
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+  const result = document.createElement('pre');
+  result.id = 'frontloom-browser-result';
+  document.body.append(result);
+  try {
+    const conflict = {element: '导航', contract: '蓝色', design: '绿色'};
+    project = {
+      id: 'write-test', name: '写回回归', path: '/fixture', writable: true,
+      pages: [{id: 'home', title: '首页', selected: true, document: '# 首页', brief_revision: 1, conflicts: [conflict]}],
+      artifacts: [{id: 'design', page_id: 'home', approved: true, reviewed_revision: 1}],
+    };
+    implementation = {
+      projectId: project.id, token: 'reviewed-token',
+      diff: '--- index.html\n+++ index.html\n@@ -1 +1 @@\n-old\n+new\n',
+      coverage: [{page_id: 'home', title: '首页', files: 'index.html', conflicts: [conflict]}],
+    };
+    history.replaceState(null, '', '#implementationReview');
+    updateImplementationControls();
+    renderImplementationReview(implementation);
+    if (!$('implementationCoverageList').textContent.includes('导航') ||
+        !$('implementationWriteHelp').textContent.includes('1 项设计冲突') ||
+        $('applyImplementation').disabled) {
+      throw new Error('Conflict details and a usable write button must be available together.');
+    }
+
+    $('applyImplementation').click();
+    if (!$('implementationConfirm').open || writeRequests.length) {
+      throw new Error('Opening the dialog must show the confirmation without requesting a write.');
+    }
+    await $('implementationConfirmApply').onclick();
+    const [request] = writeRequests;
+    if (writeRequests.length !== 1 || request.path !== '/api/implementation/write-test/apply' ||
+        request.method !== 'POST' || request.body.token !== 'reviewed-token' ||
+        $('implementationConfirm').open || $('interactionDialog').open) {
+      throw new Error('One confirmation must submit the reviewed proposal without a conflict dialog.');
+    }
+    result.textContent = 'PASS';
+  } catch (error) {
+    result.textContent = `FAIL: ${error.stack || error}`;
+  }
+});
+</script>
+"""
+        self.run_browser_check(bootstrap, browser_check)
+
     def test_failed_inventory_rows_survive_project_reload(self):
         browser_check = """
 <script>
@@ -169,8 +232,9 @@ window.fetch = async input => {
             web_root = Path(temp)
             (web_root / "static").symlink_to(STATIC, target_is_directory=True)
             html = (STATIC / "index.html").read_text(encoding="utf-8")
-            app_script = '<script src="/static/app.js?v=79" defer></script>'
-            self.assertIn(app_script, html)
+            app_script = re.search(r'<script src="/static/app\.js\?v=\d+" defer></script>', html)
+            self.assertIsNotNone(app_script)
+            app_script = app_script.group()
             html = html.replace(app_script, bootstrap + app_script + browser_check)
             (web_root / "index.html").write_text(html, encoding="utf-8")
             handler = functools.partial(QuietHandler, directory=str(web_root))

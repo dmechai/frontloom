@@ -4201,7 +4201,7 @@ function updateImplementationControls() {
   implementationText('planImplementation', generatingProposal ? tr('正在生成或查询方案…', 'Generating or checking proposal…') : generationIssue ? tr('重试生成代码方案', 'Retry code proposal') : proposal ? tr('重新生成代码方案', 'Regenerate code proposal') : tr('生成代码方案', 'Generate code proposal'));
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
   implementationText('implementationJobHelp', planFacts.next);
-  $('applyImplementation').disabled = !onImplementationReview() || projectConnecting || implementationBusy || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length || unresolvedConflictCount > 0;
+  $('applyImplementation').disabled = !onImplementationReview() || projectConnecting || implementationBusy || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
   implementationText('applyImplementation', implementationBusy && implementationOperation === 'write' ? tr('正在应用…', 'Applying…') : tr('确认应用…', 'Confirm application…'));
   $('implementationContinueReview').hidden = !proposal;
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
@@ -4210,14 +4210,14 @@ function updateImplementationControls() {
     : typeof project.writable !== 'boolean' ? tr('尚未确认写权限。可继续查看已有差异。', 'Write permission is unverified. Existing diffs remain available.')
       : !writable ? tr('项目为只读，可继续审阅，但不能写入。', 'This project is read-only. Review is available; writing is disabled.')
         : proposal && !proposal.diff.trim() ? tr('此方案没有文件变更。', 'This proposal has no file changes.')
-        : unresolvedConflictCount ? tr(`还有 ${unresolvedConflictCount} 项未裁决的设计冲突；请在对应页面完成裁决后再写回。`, `${unresolvedConflictCount} unresolved design conflict(s) remain. Resolve them on the affected pages before writing.`)
       : implementationBusy || projectConnecting ? tr('请等待当前任务结束。', 'Wait for the current task to finish.')
         : !selected.length ? tr('没有选中的内容单元；请在内容单元盘点中勾选目标内容单元。', 'No content units are selected. Select target content units in inventory.')
           : remaining.length ? tr(`还有内容单元未确认最新版设计：${remaining.map(page => page.title).join('、')}。`, `Approve the latest designs for these content units: ${remaining.map(page => page.title).join(', ')}.`)
             : stale ? tr('方案已过期；请检查状态说明并重新生成。', 'The proposal is stale. Check the status and regenerate it.')
               : !proposal ? tr('尚无待写入方案；先生成并审阅代码差异。', 'There is no proposal to apply. Generate and review a code diff first.')
                 : !proposal.token || !writePaths.length ? tr('无法核实写回标识或文件范围，暂不能写回。', 'The write identifier or file scope could not be verified. Writing is unavailable.')
-                  : tr('当前项目已有写入权限。打开确认对话框不会写入。', 'This project has write access. Opening the confirmation dialog does not write files.');
+                  : unresolvedConflictCount ? tr(`还有 ${unresolvedConflictCount} 项设计冲突，可在「检查结果」中查看，也可直接确认写回。`, `${unresolvedConflictCount} design conflict(s) remain. You can review them under Check results or confirm the write as is.`)
+                    : tr('当前项目已有写入权限。打开确认对话框不会写入。', 'This project has write access. Opening the confirmation dialog does not write files.');
   implementationText('implementationWriteHelp', writeHelp);
   $('implementationWriteHelp').dataset.state = $('applyImplementation').disabled ? 'blocked' : 'ready';
   $('applyImplementation').title = writeHelp;
@@ -4436,7 +4436,7 @@ function renderImplementationReview(proposal) {
   const coverageList = $('implementationCoverageList');
   coverageList.replaceChildren(...coverage.map(page => {
     const item = node('li', '');
-    item.append(node('strong', `${page.title} (${page.component}) · ${page.conflicts?.length ? tr('有冲突待裁决', 'Conflict needs a decision') : page.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : tr('待验收', 'Awaiting review')}`), node('p', `${page.summary} · ${page.consistency} · ${page.files}`));
+    item.append(node('strong', `${page.title} (${page.component}) · ${page.conflicts?.length ? tr('有设计冲突', 'Design conflicts') : page.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : tr('待验收', 'Awaiting review')}`), node('p', `${page.summary} · ${page.consistency} · ${page.files}`));
     const checks = node('ul', '', 'self-check-results');
     const labels = {shared_contract: tr('共享契约', 'Shared contract'), page_layout: tr('页面布局', 'Page layout'), file_scope: tr('文件范围', 'File scope'), component_reuse: tr('组件复用', 'Component reuse')};
     for (const [key, label] of Object.entries(labels)) {
@@ -4466,7 +4466,7 @@ ${tr('设计稿表达：', 'Design: ')}${conflict.design || tr('未提供', 'Not
   }));
   const conflictCount = coverage.reduce((sum, page) => sum + (page.conflicts?.length || 0), 0);
   $('implementationConflictDecisions').hidden = !conflictCount;
-  $('implementationConflictDecisions').replaceChildren(...(conflictCount ? [node('h4', tr('发现设计冲突，请在对应页面下选择处理方式。', 'Resolve each conflict under its page below.'))] : []));
+  $('implementationConflictDecisions').replaceChildren(...(conflictCount ? [node('h4', tr('发现设计冲突，可在对应页面选择处理方式。', 'Design conflicts found. You can choose how to handle them under each affected page.'))] : []));
   $('implementationCoverage').classList.toggle('hidden', !coverage.length);
   const list = $('implementationFileList');
   const activeFileControl = list.contains(document.activeElement) ? document.activeElement : null;
@@ -5447,12 +5447,6 @@ $('implementationConfirmApply').onclick = async () => {
   const dialog = $('implementationConfirm');
   const proposal = updateImplementationControls();
   if (!dialog.open) return;
-  const unresolved = unresolvedImplementationConflicts(proposal);
-  if (unresolved.length) {
-    dialog.close();
-    notice($('implementationFeedback'), tr(`仍有 ${unresolved.length} 项设计冲突未裁决，未提交写回。`, `${unresolved.length} design conflict(s) remain unresolved. No write request was sent.`));
-    return;
-  }
   if ($('applyImplementation').disabled || !proposal || proposal !== implementationConfirmation) {
     dialog.close();
     notice($('implementationFeedback'), tr('确认期间权限或方案已变更，未提交写回。请重新核对。', 'Access or the proposal changed while confirming. No write request was sent.'));

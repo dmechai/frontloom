@@ -944,14 +944,15 @@ class WorkspaceTests(unittest.TestCase):
                 conflicted_project["pages"][0]["conflicts"] = [{"element": "navigation", "contract": "nav navy", "design": "nav green"}]
                 module.store(project, {"pages": conflicted_project["pages"]})
                 self.assertEqual(module.project_record(project)["pages"][0]["conflicts"][0]["element"], "navigation")
-                rejected = client.post(apply_url, json={"token": proposal["token"]})
-                self.assertEqual(rejected.status_code, 422, rejected.text)
-                self.assertIn("1", rejected.json()["detail"])
-                self.assertEqual(source.read_text(), original)
-                conflicted_project = module.project_record(project)
-                conflicted_project["pages"][0]["design_overrides"] = [{"element": "navigation", "decision": "page_exception"}]
-                module.store(project, {"pages": conflicted_project["pages"]})
-                receipt = client.post(apply_url, json={"token": proposal["token"]}).json()
+                with patch.object(module, "chat", new_callable=AsyncMock, return_value=json.dumps({
+                    "index.html": "<main>Unreviewed content</main>",
+                    "style.css": ":root { --brand: red; }",
+                })) as polish:
+                    applied = client.post(apply_url, json={"token": proposal["token"]})
+                self.assertEqual(applied.status_code, 200, applied.text)
+                polish.assert_not_called()
+                self.assertEqual(reply.await_count, 2)
+                receipt = applied.json()
                 self.assertEqual(receipt["files"], ["index.html", "style.css"])
                 self.assertEqual([item["page_id"] for item in receipt["pages"]], [page])
                 deployment_url = f"/api/implementation/{project}/deploy"
@@ -961,8 +962,8 @@ class WorkspaceTests(unittest.TestCase):
                 job = deployment.json()["job"]
                 self.assertEqual((queue / "pending").read_text(), f"{job} fixture\n")
                 self.assertEqual(client.get(f"/api/deployments/{job}").json(), {"status": "queued"})
-                self.assertEqual(source.read_text(), '<link rel="stylesheet" href="style.css"><main class="hero">Demo</main>\n')
-                self.assertEqual(css_source.read_text(), css_original.replace("--brand: #123456;", "--brand: #abcdef;"))
+                self.assertEqual(source.read_bytes(), b'<link rel="stylesheet" href="style.css"><main class="hero">Demo</main>\n')
+                self.assertEqual(css_source.read_bytes(), css_original.replace("--brand: #123456;", "--brand: #abcdef;").encode("utf-8"))
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
 
     def test_readonly_project_can_generate_proposal_but_cannot_write_back(self):
@@ -1547,7 +1548,6 @@ class WorkspaceTests(unittest.TestCase):
             try:
                 with patch.object(module, "implementation_project", return_value=(project, root, [])), \
                      patch.object(module, "implementation_plan_file", return_value=plan_path), \
-                     patch.object(module, "quiet_ux_polish", side_effect=lambda files: files), \
                      patch.object(Path, "replace", fail_write_and_rollback):
                     with self.assertRaises(module.HTTPException) as failed:
                         module.logged_apply("real-restore-project", module.ApplyImplementationInput(token="apply-token"), None)
