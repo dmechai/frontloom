@@ -5,8 +5,32 @@ import re
 
 from fastapi import HTTPException
 
-from .page_analysis import gap_detail, resolve_saved
+from .page_analysis import FACTS, gap_detail, resolve_saved
 from .source_index import distinct
+from .source_requests import dump
+
+
+# 源码盘点按片段累积观察，包含许多全站细节。单页简报只取有代表性的观察。
+PAGE_OBSERVATIONS_PER_FIELD_BYTES = 1200
+
+
+def brief_observations(page):
+    labels = tuple(value.strip().casefold() for value in (page.get("title"), page.get("panelId"))
+                   if isinstance(value, str) and value.strip())
+    observations = {}
+    for field in FACTS:
+        if field not in page:
+            continue
+        items = distinct(page[field])
+        if len(dump(items).encode()) > PAGE_OBSERVATIONS_PER_FIELD_BYTES:
+            ranked = sorted(items, key=lambda item: not any(label in item.casefold() for label in labels))
+            kept = []
+            for item in ranked:
+                if len(dump([*kept, item]).encode()) <= PAGE_OBSERVATIONS_PER_FIELD_BYTES:
+                    kept.append(item)
+            items = kept
+        observations[field] = items
+    return observations
 
 
 def scoped_pages(project):
@@ -82,10 +106,12 @@ def shared_context(project, targets, excerpts, style):
 
 def document_context(project, page, neighbors, excerpts, style):
     analysis = project.get("analysis", {})
+    page_context = {k: page[k] for k in ("title", "path", "panelId", "purpose", "uncertainties", "evidence", "evidence_refs",
+                                         "design_notes", "document") if k in page}
+    # 只压缩现代盘点累积的观察。手工记录和旧项目回读的材料仍走原有路径。
+    observations = brief_observations(page) if page.get("evidence_refs") else {k: page[k] for k in FACTS if k in page}
     return {
-        "page": {k: page[k] for k in ("title", "path", "panelId", "purpose", "features", "states", "interactions",
-                                       "flows", "shared_rules", "uncertainties", "evidence", "evidence_refs",
-                                       "design_notes", "document") if k in page},
+        "page": page_context | observations,
         "product_brief": analysis.get("product_brief", ""),
         "instructions": analysis.get("instructions", ""),
         "design_system": analysis.get("design_system", {}),

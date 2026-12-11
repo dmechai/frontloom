@@ -1,4 +1,7 @@
+import asyncio
 import base64
+from threading import Event
+from hashlib import sha256
 import io
 import time
 import json
@@ -515,6 +518,87 @@ class WorkspaceTests(unittest.TestCase):
                     response = client.post(f"/api/projects/{project_id}/design-directions", json={"page_id": "home", "language": "en"})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(len(response.json()["directions"]), 3)
+
+    def test_page_brief_compacts_large_inventory_and_persists_in_one_model_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = b'<main>Connect a project</main>'
+            (root / 'index.html').write_bytes(source)
+            reference = {'path': 'index.html', 'sha256': sha256(source).hexdigest()}
+            observations = [f'全站界面的其他样式观察 {i} ' + '细节' * 55 for i in range(150)]
+            relevant = '连接项目：提供目录选择和权限检查。'
+            facts = {field: [*observations, relevant, relevant] for field in module.page_analysis.FACTS}
+            generated = '# 连接项目\n\n选择目录，检查权限。'
+            chat = AsyncMock(return_value=generated)
+            with (
+                patch.object(module.settings, 'allowed_project_roots', tmp),
+                patch.object(module.settings, 'data_dir', root / 'data'),
+                patch.object(module, 'chat', chat),
+                TestClient(module.app) as client,
+            ):
+                project_id = client.post('/api/projects', json={'path': tmp}).json()['id']
+                page = {'id': 'connect', 'title': '连接项目', 'path': '/', 'document': '已编辑的文档',
+                        'design_notes': '保留可见焦点', 'evidence_refs': [reference], **facts}
+                analysis = {'scope': 'full', 'inventory_confirmed': True, 'design_brief': '保留共享规则'}
+                module.store(project_id, {'analysis': analysis, 'pages': [page]})
+                response = client.post(f'/api/pages/{project_id}/connect/document',
+                                       json={'language': 'zh', 'style_notes': '保留键盘导航'})
+                self.assertEqual(response.status_code, 200, response.text)
+                chat.assert_awaited_once()
+                prompt = json.loads(chat.await_args.args[0][1]['content'])
+                self.assertEqual(prompt['page']['document'], page['document'])
+                self.assertEqual(prompt['page']['design_notes'], page['design_notes'])
+                self.assertEqual(prompt['page']['evidence_refs'], [reference])
+                self.assertEqual(prompt['shared_design_brief'], analysis['design_brief'])
+                self.assertEqual(prompt['user_style_direction']['refinement_ideas'], '保留键盘导航')
+                for field in facts:
+                    self.assertEqual(prompt['page'][field].count(relevant), 1)
+                    self.assertLess(len(prompt['page'][field]), len(facts[field]))
+                saved = client.get(f'/api/projects/{project_id}').json()['pages'][0]
+                self.assertEqual(saved['document'], generated)
+                self.assertEqual(response.json()['document'], saved['document'])
+                self.assertEqual(response.json()['brief_revision'], saved['brief_revision'])
+                self.assertEqual(saved['features'], page['features'])
+
+    def test_slow_page_brief_returns_a_scoped_job_and_saves_after_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Event()
+
+            async def chat(*args):
+                if not await asyncio.to_thread(release.wait, 5):
+                    raise AssertionError('The test did not release the pending model call')
+                return '# 后台生成的简报'
+
+            mock_chat = AsyncMock(side_effect=chat)
+            with (
+                patch.object(module.settings, 'data_dir', Path(tmp)),
+                patch.object(module, 'chat', mock_chat),
+                patch.object(module, 'PAGE_BRIEF_INLINE_SECONDS', 0),
+                patch.object(module, 'page_brief_jobs', {}),
+                TestClient(module.app) as client,
+            ):
+                project = client.post('/api/projects/scratch', json={'title': '首页', 'purpose': '展示产品入口'}).json()
+                project_id = project['id']
+                page_id = project['pages'][0]['id']
+                url = f'/api/pages/{project_id}/{page_id}/document'
+                started = client.post(url)
+                self.assertEqual(started.status_code, 202)
+                job_id = started.json()['job_id']
+                status_url = f'{url}/jobs/{job_id}'
+                self.assertEqual(client.get(status_url).status_code, 202)
+                self.assertEqual(client.post(url).json()['job_id'], job_id)
+                with TestClient(module.app) as other:
+                    self.assertEqual(other.get(status_url).status_code, 404)
+                self.assertEqual(client.get(f'/api/projects/{project_id}').json()['pages'][0]['document'], '')
+                release.set()
+                deadline = time.monotonic() + 3
+                while (finished := client.get(status_url)).status_code == 202 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(finished.status_code, 200, finished.text)
+                saved = client.get(f'/api/projects/{project_id}').json()['pages'][0]
+                self.assertEqual(saved['document'], '# 后台生成的简报')
+                self.assertEqual(finished.json()['document'], saved['document'])
+                mock_chat.assert_awaited_once()
 
     def test_brief_canvas_import_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:

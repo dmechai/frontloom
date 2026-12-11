@@ -1890,6 +1890,16 @@ function renderPageBriefBatch() {
   }
   results.hidden = !entries.length;
 }
+async function requestPageBrief(projectId, pageId) {
+  const url = `/pages/${enc(projectId)}/${enc(pageId)}/document`;
+  let result = await api(url, json('POST', {language}), 'text');
+  while (result.job_id) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    result = await api(`${url}/jobs/${enc(result.job_id)}`, {cache: 'no-store'});
+  }
+  return result;
+}
+
 async function draftSpecBatch(failedOnly, control) {
   renderPageBriefBatch();
   if (control.disabled || control.hidden) return;
@@ -1917,7 +1927,7 @@ async function draftSpecBatch(failedOnly, control) {
         pageBriefBatchProgress = tr(`正在起草 ${pageBriefBatchCompleted + 1}/${pageBriefBatchTotal}：${page.title}`, `Drafting ${pageBriefBatchCompleted + 1}/${pageBriefBatchTotal}: ${page.title}`);
         renderAvailability();
         try {
-          const result = await api(`/pages/${enc(owner.id)}/${enc(page.id)}/document`, json('POST', {language}), 'text');
+          const result = await requestPageBrief(owner.id, page.id);
           if (!result.document?.trim()) throw new Error(tr('服务未返回非空简报', 'The service returned no brief'));
           Object.assign(current, result, {selected: current.selected});
           inventoryBriefErrors.delete(briefKey(owner.id, page.id));
@@ -2322,7 +2332,7 @@ function briefEditor(page) {
     renderAvailability();
     try {
       const url = `/pages/${enc(id)}/${enc(page.id)}`;
-      const result = asDraft ? await api(`${url}/document`, json('POST', {language}), 'text')
+      const result = asDraft ? await requestPageBrief(id, page.id)
         : await api(url, json('PATCH', {document: submitted}));
       const pending = briefDrafts.get(key);
       if (asDraft || pending === submitted || pending === result.document) briefDrafts.delete(key);
