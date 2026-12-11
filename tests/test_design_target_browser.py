@@ -19,7 +19,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 @unittest.skipUnless(CHROME, "需要本机 Chrome/Chromium 执行浏览器回归")
-class DesignTargetBrowserTests(unittest.TestCase):
+class WorkspaceBrowserTests(unittest.TestCase):
     def test_briefs_handoff_keeps_target_card_and_generation_confirmation_in_sync(self):
         bootstrap = """
 <script>
@@ -34,7 +34,7 @@ window.fetch = async input => {
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   const result = document.createElement('pre');
-  result.id = 'design-target-browser-result';
+  result.id = 'frontloom-browser-result';
   document.body.append(result);
   const waitFor = async (test, attempts = 150) => {
     while (attempts-- > 0) {
@@ -95,7 +95,66 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script>
 """
-        with tempfile.TemporaryDirectory(prefix="frontloom-design-target-") as temp:
+        self.run_browser_check(bootstrap, browser_check)
+
+    def test_failed_inventory_rows_survive_project_reload(self):
+        browser_check = """
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+  const result = document.createElement('pre');
+  result.id = 'frontloom-browser-result';
+  document.body.append(result);
+  try {
+    const routes = [['/', '首页'], ['/about', '关于'], ['/news', '动态'], ['/contact', '联系']];
+    const failed = routes.map(([path, title], index) => ({path, title, inventory_position: index + 1}));
+    const saved = {
+      id: 'inventory-test', name: '盘点回归', analysis: {}, artifacts: [],
+      pages: failed.map(({path, title}, index) => ({id: String(index), title, path, analysis_status: 'failed'})),
+      inventory_job: {status: 'incomplete', failed_count: 4, detail: '深度分析未能完成'},
+      inventory_failed_candidates: failed,
+    };
+    const check = () => {
+      const list = $('inventoryIncompleteCandidates');
+      if ($('inventoryResultState').textContent !== '部分完成' || list.hidden || list.children.length !== 4) {
+        throw new Error('Failed pages were not shown in the partial result.');
+      }
+      routes.forEach(([path, title], index) => {
+        const expected = `第 ${index + 1} 页『${title}』（${path}）源码分析失败，可能影响该页面的流程梳理和出图覆盖。`;
+        if (list.children[index].textContent !== expected) throw new Error(`Missing row: ${expected}`);
+      });
+      if (!$('analysisProgressText').textContent.includes('深度分析未能完成')) {
+        throw new Error('The general status message was lost.');
+      }
+    };
+    openProject({...saved, inventory_job: {...saved.inventory_job, progress: {failed: 4}}});
+    check();
+    // Render the saved API response after losing the job's in-memory progress.
+    analysisOutcome = undefined;
+    openProject(JSON.parse(JSON.stringify(saved)));
+    check();
+    // Projects analyzed before the fix only carry the failure flags on their pages.
+    const {inventory_failed_candidates, ...legacy} = saved;
+    openProject(legacy);
+    check();
+    result.textContent = 'PASS';
+  } catch (error) {
+    result.textContent = `FAIL: ${error.stack || error}`;
+  }
+});
+</script>
+"""
+        bootstrap = """
+<script>
+window.fetch = async input => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  return new Response(JSON.stringify(path === '/api/projects' ? [] : {}), {status: 200});
+};
+</script>
+"""
+        self.run_browser_check(bootstrap, browser_check)
+
+    def run_browser_check(self, bootstrap, browser_check):
+        with tempfile.TemporaryDirectory(prefix="frontloom-browser-") as temp:
             web_root = Path(temp)
             (web_root / "static").symlink_to(STATIC, target_is_directory=True)
             html = (STATIC / "index.html").read_text(encoding="utf-8")
@@ -116,7 +175,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     f"http://127.0.0.1:{server.server_port}/",
                 ], capture_output=True, text=True, timeout=30)
                 self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
-                self.assertIn('id="design-target-browser-result">PASS</pre>', completed.stdout,
+                self.assertIn('id="frontloom-browser-result">PASS</pre>', completed.stdout,
                               completed.stdout[-6000:] + completed.stderr[-3000:])
             finally:
                 server.shutdown()

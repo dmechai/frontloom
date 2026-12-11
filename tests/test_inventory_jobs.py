@@ -180,6 +180,8 @@ def test_mixed_inventory_keeps_failed_candidate_and_existing_brief_visible(tmp_p
         assert failed_page['analysis_error'] == '分析失败，可重新盘点或取消选择'
         assert failed_page['document'] == '# Saved requirements'
         assert failed_page['design_notes'] == 'Keep this note'
+        assert saved['inventory_failed_candidates'] == [
+            {'inventory_position': 2, 'title': 'Broken route', 'path': '/broken', 'stable_key': 'broken'}]
         frontend = (Path(service.__file__).parent / 'static' / 'app.js').read_text(encoding='utf-8')
         assert "page.analysis_status === 'incomplete' || page.analysis_status === 'failed'" in frontend
         assert '可重新盘点，或取消选择以忽略此页面。' in frontend
@@ -200,32 +202,48 @@ def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_p
         'priority': 'manual', 'confidence': 'user-defined', 'selected': True,
         'document': '# 手工文档', 'design_notes': '保留这条设计备注',
     }]}})
-    candidate = {'title': 'Home', 'path': '/', 'route': '/', 'panelId': '', 'stable_key': 'home', 'sources': ['index.html']}
+    routes = [('/', 'Home'), ('/about', 'About'), ('/news', 'News'), ('/contact', 'Contact')]
+    candidates = []
+    expected = []
+    for position, (path, title) in enumerate(routes, 1):
+        key = title.lower()
+        source = f'{key}.html'
+        (root / source).write_text('<link rel="stylesheet" href="shared.css"><main>candidate</main>')
+        candidates.append({'title': title, 'path': path, 'route': path, 'panelId': '',
+                           'stable_key': key, 'sources': [source]})
+        expected.append({'inventory_position': position, 'title': title, 'path': path, 'stable_key': key})
 
     async def discover(*args, **kwargs):
-        return [candidate], 0
-
-    async def fail(*args, **kwargs):
-        raise RuntimeError('model unavailable')
+        return candidates, 0
 
     monkeypatch.setattr(service.page_analysis, 'discover', discover)
-    monkeypatch.setattr(service.page_analysis, 'analyze_page', fail)
 
     async def exercise():
         payload = service.AnalyzeInput(project_id=pid, scope='full')
         await service.start_analysis_job(payload, SimpleNamespace(headers={}))
-        job = service.analysis_jobs[service.workspace_data(), pid]
-        result = await job
-        saved = service.get_project(pid)
+        owner = (service.workspace_data(), pid)
+        result = await service.analysis_jobs[owner]
         assert result['status'] == 'incomplete'
+        assert '深度分析未能完成' in result['detail']
+        assert result['failed_count'] == 4
+        assert result['progress']['failed_candidates'] == expected
+        saved = service.get_project(pid)
         manual = next(page for page in saved['pages'] if page['id'] == 'manual-page')
-        discovered = next(page for page in saved['pages'] if page['title'] == 'Home')
-        assert len(saved['pages']) == 2
+        discovered = [page for page in saved['pages'] if page['id'] != 'manual-page']
         assert manual['document'] == '# 手工文档'
         assert manual['design_notes'] == '保留这条设计备注'
-        assert discovered['analysis_status'] == 'failed'
+        assert len(discovered) == 4
+        assert all(page['analysis_status'] == 'failed' and page['id'] for page in discovered)
         assert saved['inventory_job']['status'] == 'incomplete'
-        service.analysis_jobs.pop((service.workspace_data(), pid))
+        assert saved['inventory_failed_candidates'] == expected
+
+        # A fresh project read must use the persisted gaps even without the job or its progress.
+        service.analysis_jobs.pop(owner)
+        service.analysis_progress.pop(owner)
+        reopened = service.get_project(pid)
+        assert reopened['inventory_job']['status'] == 'incomplete'
+        assert reopened['inventory_job']['failed_count'] == 4
+        assert reopened['inventory_failed_candidates'] == expected
 
     asyncio.run(exercise())
 

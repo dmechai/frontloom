@@ -1752,8 +1752,17 @@ function renderInventoryStatus() {
     const ranges = missing.map(item => `${item.path} [${item.range[0]}, ${item.range[1]})`).join('、');
     return node('li', candidate.analysis_error || `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
   });
+  // Older inventory runs saved failed statuses on the selectable pages only.
+  const failedCandidates = project?.inventory_failed_candidates ?? (state === 'incomplete' && failedCount
+    ? pages.filter(page => page.analysis_status === 'failed') : []);
+  const failedRows = failedCandidates.map((candidate, index) => {
+    const position = candidate.inventory_position || index + 1;
+    return node('li', tr(
+      `第 ${position} 页『${candidate.title}』（${candidate.path}）源码分析失败，可能影响该页面的流程梳理和出图覆盖。`,
+      `Page ${position} “${candidate.title}” (${candidate.path}) could not be analyzed. This may affect workflow analysis and design image coverage for this page.`));
+  });
   const phaseGapRows = (project?.inventory_gaps || []).map(gap => node('li', gap.detail || tr('盘点阶段未能完成。', 'An inventory stage did not complete.')));
-  incompleteRows.push(...phaseGapRows);
+  incompleteRows.push(...failedRows, ...phaseGapRows);
   incompleteList.replaceChildren(...incompleteRows);
   incompleteList.hidden = incompleteRows.length === 0;
   $('inventorySummaryPanel').dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';

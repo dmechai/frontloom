@@ -1250,7 +1250,7 @@ async def logged_inventory(payload, request, row):
                    log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
     try:
         store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target},
-                    "inventory_incomplete_candidates": []})
+                    "inventory_incomplete_candidates": [], "inventory_failed_candidates": []})
         index = await scan_structure(pid, root)
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
@@ -1300,7 +1300,7 @@ async def logged_inventory(payload, request, row):
         progress = analysis_progress[(workspace_data(), pid)]
         source_cache = page_analysis.SourceCache(directory)
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
-                        incomplete=0, incomplete_candidates=[], eta_seconds=None, started=0,
+                        incomplete=0, incomplete_candidates=[], failed_candidates=[], eta_seconds=None, started=0,
                         candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
         for position, page in enumerate(chosen, 1):
             page["focus"] = bool(target)
@@ -1366,6 +1366,12 @@ async def logged_inventory(payload, request, row):
                 progress["failed"] += 1
                 progress["completed"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "failed"
+                progress["failed_candidates"].append({
+                    "inventory_position": position + 1,
+                    "title": page["title"],
+                    "path": page["path"],
+                    "stable_key": page["stable_key"],
+                })
                 return None
         tasks = [asyncio.create_task(tracked(i, page)) for i, page in enumerate(chosen)]
         try:
@@ -1387,35 +1393,28 @@ async def logged_inventory(payload, request, row):
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         progress["stage"] = "summarizing"
-        if incomplete_candidates and not analyzed:
-            names = {name for item in incomplete_candidates for name in item.get("evidence", [])}
+        failed_candidates = sorted(progress["failed_candidates"], key=lambda item: item["inventory_position"])
+        progress["failed_candidates"] = failed_candidates
+        failed_keys = {item["stable_key"] for item in failed_candidates}
+        if not analyzed:
+            names = ({name for item in incomplete_candidates for name in item.get("evidence", [])}
+                     if incomplete_candidates else {name for page in chosen for name in page.get("sources", [])})
             await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            failed_keys = {key for key, status in progress.get("candidate_status", {}).items() if status == "failed"}
             selectable = merge_discovered_pages(chosen, project.get("pages", []), incomplete_candidates, failed_keys)
             discovered_count = len(chosen)
-            detail = (f"已发现 {discovered_count} 个可选页面；其中 {len(incomplete_candidates)} 个分析不完整，"
-                      f"另有 {progress['failed']} 个分析失败。仍可继续选择页面。")
+            if incomplete_candidates:
+                detail = (f"已发现 {discovered_count} 个可选页面；其中 {len(incomplete_candidates)} 个分析不完整，"
+                          f"另有 {len(failed_candidates)} 个分析失败。仍可继续选择页面。")
+            else:
+                detail = f"已发现 {discovered_count} 个可选页面，但深度分析未能完成。可以先选择页面，稍后再补充分析。"
             store(pid, {"pages": selectable, "inventory_incomplete_candidates": incomplete_candidates,
+                        "inventory_failed_candidates": failed_candidates, "inventory_gaps": [],
                         "source_read_status": {"state": "incomplete", "detail": detail,
                                              "scope": payload.scope, "target": target,
-                                             "failed_count": progress["failed"]}})
+                                             "failed_count": len(failed_candidates)}})
             progress.update(status="incomplete", stage="complete_with_gaps", eta_seconds=0)
             return {"status": "incomplete", "detail": detail, "progress": progress,
-                    "incomplete_count": len(selectable), "failed_count": progress["failed"]}
-        if not analyzed:
-            names = {name for page in chosen for name in page.get("sources", [])}
-            await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            failed_keys = {key for key, status in progress.get("candidate_status", {}).items() if status == "failed"}
-            selectable = merge_discovered_pages(chosen, project.get("pages", []), failed_keys=failed_keys)
-            discovered_count = len(chosen)
-            detail = f"已发现 {discovered_count} 个可选页面，但深度分析未能完成。可以先选择页面，稍后再补充分析。"
-            store(pid, {"pages": selectable, "inventory_incomplete_candidates": incomplete_candidates,
-                        "source_read_status": {"state": "incomplete", "detail": detail,
-                                             "scope": payload.scope, "target": target,
-                                             "failed_count": progress["failed"]}})
-            progress.update(status="incomplete", stage="complete_with_gaps", eta_seconds=0)
-            return {"status": "incomplete", "detail": detail, "progress": progress,
-                    "incomplete_count": len(selectable), "failed_count": progress["failed"]}
+                    "incomplete_count": len(incomplete_candidates), "failed_count": len(failed_candidates)}
         def summary_progress(**fields):
             progress.update(fields)
         summarize_kwargs = {}
@@ -1452,7 +1451,6 @@ async def logged_inventory(payload, request, row):
                                     "document_stale": bool(previous.get("document") and
                                                            previous.get("source_fingerprint") != p["source_fingerprint"])}
             existing[page_id] = scoped[p["path"]] = item
-        failed_keys = {key for key, status in progress.get("candidate_status", {}).items() if status == "failed"}
         incomplete_keys = {item.get("stable_key") for item in incomplete_candidates}
         analyzed_keys = {item.get("stable_key") for item in analyzed}
         unavailable_keys = (incomplete_keys | failed_keys) - analyzed_keys
@@ -1536,7 +1534,7 @@ async def logged_inventory(payload, request, row):
                     inventory_gaps=phase_gaps)
         store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
                     "inventory_incomplete_candidates": incomplete_candidates,
-                    "inventory_gaps": phase_gaps,
+                    "inventory_failed_candidates": failed_candidates, "inventory_gaps": phase_gaps,
                     "source_read_status": {"state": state, "detail": detail,
                                            "scope": payload.scope, "target": target,
                                            "failed_count": progress["failed"]}})
