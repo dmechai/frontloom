@@ -217,9 +217,10 @@ async def repair_blank_titles(run, index, proposed, local, language):
 
 
 DISCOVERY_BATCH_TIMEOUT_SECONDS = 60
+DISCOVERY_CONCURRENCY = 5
 
 
-async def discover(run, index, task, on_batch=None):
+async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY):
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
               "利用路由、导航挂载、标题与主区域，不把普通弹框作为页面。同一路由下独立面板分别返回，逐字照抄 panelId；"
@@ -247,27 +248,41 @@ async def discover(run, index, task, on_batch=None):
     # the selectable inventory; model discovery and source analysis enrich it later.
     if on_batch:
         on_batch(reconcile(index, [], local, log=run.log))
-    for batch in batches(records(), fits, max_items=2):
-        try:
-            async with asyncio.timeout(DISCOVERY_BATCH_TIMEOUT_SECONDS):
-                result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
-            if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
-                raise HTTPException(502, "结构盘点没有返回 pages 列表。")
-            successful_batches += 1
-            batch_pages = result["pages"]
-            proposed.extend(batch_pages)
-            run.log(stage="page_discovery", batch_completed=True, batch_candidate_count=len(batch_pages),
-                    candidate_count=len(proposed))
-        except TimeoutError:
+
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def discover_batch(batch):
+        async with semaphore:
+            try:
+                async with asyncio.timeout(DISCOVERY_BATCH_TIMEOUT_SECONDS):
+                    result = parse_json(await run.call("structure", STRUCTURE_LIMIT, render(batch)))
+                if not isinstance(result, dict) or not isinstance(result.get("pages"), list):
+                    raise HTTPException(502, "结构盘点没有返回 pages 列表。")
+                return result["pages"]
+            except TimeoutError:
+                return TimeoutError
+            except HTTPException as exc:
+                # A failed stream is isolated; other protocol/validation errors stay fatal.
+                if "模型生成中断" not in str(exc.detail):
+                    raise
+                return exc
+
+    # Start every structure batch together, while limiting in-flight model calls.
+    results = await asyncio.gather(*(discover_batch(batch) for batch in batches(records(), fits, max_items=2)))
+    for result in results:
+        if result is TimeoutError:
             discovery_failures.append(f"候选识别批次超过 {DISCOVERY_BATCH_TIMEOUT_SECONDS} 秒。")
             run.log(stage="page_discovery", batch_failed=True, error="discovery batch timeout",
                     timeout_seconds=DISCOVERY_BATCH_TIMEOUT_SECONDS)
-        except HTTPException as exc:
-            # A failed stream is isolated; other protocol/validation errors stay fatal.
-            if "模型生成中断" not in str(exc.detail):
-                raise
-            discovery_failures.append(exc.detail)
-            run.log(stage="page_discovery", batch_failed=True, error=exc.detail)
+            continue
+        if isinstance(result, HTTPException):
+            discovery_failures.append(result.detail)
+            run.log(stage="page_discovery", batch_failed=True, error=result.detail)
+            continue
+        successful_batches += 1
+        proposed.extend(result)
+        run.log(stage="page_discovery", batch_completed=True, batch_candidate_count=len(result),
+                candidate_count=len(proposed))
     if not proposed and discovery_failures:
         if successful_batches == 0:
             raise HTTPException(502, "候选识别请求均中断，未能生成可用候选；请重试。")

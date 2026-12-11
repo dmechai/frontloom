@@ -772,3 +772,61 @@ def test_document_part_number_includes_merge():
     asyncio.run(markdown(run, 'document', 'write', {'existing': '章节\n' * 12000}))
     assert run.count >= 3
     assert events == [event for part in range(1, run.count + 1) for event in (part, 'send')]
+
+
+def test_discovery_batches_run_concurrently_with_configured_limit(tmp_path):
+    for number in range(20):
+        (tmp_path / f'page-{number}.html').write_text(f'<title>页面 {number}</title><main>内容</main>')
+
+    active = peak = 0
+    started = 0
+
+    async def send(msg):
+        nonlocal active, peak, started
+        active += 1
+        started += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        body = json.loads(msg[1]['content'])
+        active -= 1
+        return json.dumps({'pages': [
+            {'path': f"/{row['source']}", 'title': row['source'], 'sources': [row['source']]}
+            for row in body['structure']
+        ]})
+
+    pages, repaired = asyncio.run(analysis.discover(
+        ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}, concurrency=3))
+
+    assert started > 3
+    assert 1 < peak <= 3
+    assert repaired == 0
+    assert pages
+
+
+def test_discovery_timeout_isolated_from_other_batches(tmp_path, monkeypatch):
+    for number in range(10):
+        (tmp_path / f'page-{number}.html').write_text(f'<title>页面 {number}</title><main>内容</main>')
+    monkeypatch.setattr(analysis, 'DISCOVERY_BATCH_TIMEOUT_SECONDS', 0.01)
+    events = []
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        body = json.loads(msg[1]['content'])
+        if calls == 1:
+            await asyncio.sleep(0.05)
+        return json.dumps({'pages': [
+            {'path': f"/{row['source']}", 'title': row['source'], 'sources': [row['source']]}
+            for row in body['structure']
+        ]})
+
+    run = ModelRun('p', 'test', send)
+    run.log = lambda **fields: events.append(fields)
+    pages, repaired = asyncio.run(analysis.discover(run, Index.scan(tmp_path), {'language': '中文'}))
+
+    assert calls > 1
+    assert repaired == 0
+    assert pages
+    assert any(event.get('error') == 'discovery batch timeout' for event in events)
+    assert any(event.get('batch_completed') for event in events)

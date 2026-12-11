@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     allow_browser_channel: bool = False
     enable_run_logs: bool = True
     allow_private_relay: bool = False
+    discovery_concurrency: int = 5
 
     @property
     def roots(self) -> list[Path]:
@@ -1269,7 +1270,10 @@ async def logged_inventory(payload, request, row):
             if row is not None:
                 row.update(paths=[str((directory / "candidates.json").relative_to(workspace_data()))],
                            response={"proposed_candidate_count": len(proposed)})
-        pages, repaired_titles = await page_analysis.discover(run, index, task, on_batch=save_discovery_batch)
+        pages, repaired_titles = await page_analysis.discover(
+            run, index, task, on_batch=save_discovery_batch,
+            concurrency=settings.discovery_concurrency,
+        )
         directory = source_directory(pid)
         with run_logs.measure('write_ms'):
             save_json(directory / 'candidates.json', pages)
