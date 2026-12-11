@@ -2625,7 +2625,7 @@ def page_implementation_context(
 
 
 # An HTTP read timeout only limits inactivity. Bound the total model wait per page.
-IMPLEMENTATION_PAGE_TIMEOUT_SECONDS = 240
+IMPLEMENTATION_PAGE_TIMEOUT_SECONDS = 480
 
 
 @app.post("/api/implementation/{project_id}/plan")
