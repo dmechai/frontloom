@@ -1,6 +1,10 @@
 import asyncio
+import json
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from frontloom import app as service
 
@@ -67,7 +71,8 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
             assert (await job)['status'] == 'ready'
             assert peak == service.INVENTORY_CONCURRENCY
             assert len(deadlines) == 11
-            assert all(0 < deadline - asyncio.get_running_loop().time() <= 180 for deadline in deadlines)
+            assert len(set(deadlines)) == 1
+            assert 180 < deadlines[0] - asyncio.get_running_loop().time() <= 280
             reopened = service.get_project(pid)
             assert reopened['analysis']['repaired_title_count'] == 2
             assert len(reopened['pages']) == 11
@@ -76,6 +81,67 @@ def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
         finally:
             release.set()
             service.analysis_jobs.pop((service.workspace_data(), pid))
+
+
+@pytest.mark.parametrize('first_call_times_out', [False, True])
+def test_inventory_verifies_21_pages_sharing_57_chunks(tmp_path, monkeypatch, first_call_times_out):
+    pid = 'shared-source-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('x' * 57)
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    candidates = [dict(title=str(i), path=f'/#{i}', route='/', stable_key=str(i), panelId='',
+                       sources=['index.html']) for i in range(21)]
+    chunks = [{'path': 'index.html', 'ref': str(i), 'range': [i, i + 1], 'lines': [1, 1],
+               'content': 'x'} for i in range(57)]
+    calls = Counter()
+    monkeypatch.setattr(service.page_analysis, 'chunks_for', lambda *_: iter(chunks))
+
+    async def discover(*args, **kwargs):
+        return candidates, 0
+
+    async def chat(msg, request):
+        chunk, = json.loads(msg[1]['content'])['chunks']
+        calls[chunk['ref']] += 1
+        await asyncio.sleep(0)
+        if first_call_times_out and chunk['ref'] == '0' and calls['0'] == 1:
+            raise service.HTTPException(504, '中继超时')
+        return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'verified'}]})
+
+    async def summarize(run, pages, *args, **kwargs):
+        assert len(pages) == 21
+        assert all(len(page['evidence_refs']) == 57 for page in pages)
+        return {}
+
+    async def plan(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(service.page_analysis, 'discover', discover)
+    monkeypatch.setattr(service.page_analysis, 'summarize', summarize)
+    monkeypatch.setattr(service.page_analysis, 'image_plan', plan)
+    monkeypatch.setattr(service, 'chat', chat)
+
+    async def exercise():
+        owner = (service.workspace_data(), pid)
+        monkeypatch.setattr(service, 'INVENTORY_REQUEST_LIMIT', asyncio.Semaphore(8))
+        await service.start_analysis_job(service.AnalyzeInput(project_id=pid, scope='full'), SimpleNamespace(headers={}))
+        try:
+            result = await asyncio.wait_for(service.analysis_jobs[owner], 5)
+            assert result['status'] == 'ready', result
+            expected_calls = {chunk['ref']: 1 for chunk in chunks}
+            if first_call_times_out:
+                expected_calls['0'] = 2
+            assert calls == expected_calls
+            saved = service.get_project(pid)['pages']
+            assert len(saved) == 21
+            assert all(page['confidence'] == 'source-verified' for page in saved)
+        finally:
+            service.analysis_jobs.pop(owner)
+            service.analysis_progress.pop(owner)
+
+    asyncio.run(exercise())
 
 
 def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tmp_path, monkeypatch):

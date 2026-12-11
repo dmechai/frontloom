@@ -1315,13 +1315,10 @@ async def logged_inventory(payload, request, row):
                 progress["active"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "running"
                 try:
-                    candidate_deadline = min(
-                        inventory_deadline,
-                        asyncio.get_running_loop().time() + page_analysis.SOURCE_CANDIDATE_TIMEOUT_SECONDS,
-                    )
+                    # 页面等到整轮源码预算结束。每个共享片还有自己的执行时限。
                     result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
                                                                source_cache, INVENTORY_REQUEST_LIMIT,
-                                                               deadline=candidate_deadline)
+                                                               deadline=inventory_deadline)
                 finally:
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started
@@ -1391,6 +1388,8 @@ async def logged_inventory(payload, request, row):
                     child.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        finally:
+            await source_cache.aclose()
         progress["stage"] = "summarizing"
         failed_candidates = sorted(progress["failed_candidates"], key=lambda item: item["inventory_position"])
         progress["failed_candidates"] = failed_candidates

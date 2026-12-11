@@ -17,7 +17,7 @@ IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next"
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 3
+VERSION = 4
 
 
 def source_paths(root, *, exclude=None, probe=False):
@@ -101,6 +101,8 @@ class Markup(HTMLParser):
         self.stack = []
         self.headings, self.panels, self.links, self.refs = [], {}, [], []
         self.ids, self.handlers, self.inline = [], [], []
+        self.panel_scopes = {}
+        self.ref_scopes = defaultdict(set)
         self.title = ""
         self.main = False
 
@@ -112,23 +114,29 @@ class Markup(HTMLParser):
                            (tag in {"section", "main", "article", "div"} and identifier.lower().endswith("panel"))) else "")
         if identifier:
             self.ids.append(identifier)
+        scope = next((p for _, p, _ in self.stack if p), panel)
         if panel:
             self.panels.setdefault(panel, a.get("aria-label", ""))
+            self.panel_scopes[panel] = scope
         if tag == "main" or a.get("role") == "main":
             self.main = True
         href = a.get("href", "") or a.get("to", "") or a.get("routerlink", "")
         if tag in {"a", "router-link", "link", "navlink"} and href and not external(href):
             if tag == "link" and ("stylesheet" in a.get("rel", "") or PurePosixPath(href.split("?")[0]).suffix in STYLE):
-                self.refs.append(href)
+                self.add_ref(href, scope)
             elif tag != "link" or "to" in a:
                 self.links.append(href)
         if tag == "script" and a.get("src") and not external(a["src"]):
-            self.refs.append(a["src"])
+            self.add_ref(a["src"], scope)
         for attr, value in attrs:
             if attr.startswith("on") and value:
                 self.handlers.extend(re.findall(r"\b([\w$]+)\s*\(", value))
         if tag not in self.void:
             self.stack.append((tag, panel, a.get("role", "")))
+
+    def add_ref(self, ref, scope):
+        self.refs.append(ref)
+        self.ref_scopes[ref].add(scope)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -194,6 +202,7 @@ def structure(name, text):
     info = {"length": len(text)}
     refs, mounts, links = [], [], []
     embedded = ""
+    parser = None
     if suffix in {".html", ".jsx", ".tsx", ".vue", ".svelte"}:
         parser = Markup()
         # JSX 中的泛型不是 HTML；只分析看起来像标记的输入。
@@ -204,8 +213,6 @@ def structure(name, text):
             pass
         info.update(title=parser.title, main=parser.main, headings=distinct(parser.headings),
                     panels=parser.panels, ids=distinct(parser.ids), handlers=distinct(parser.handlers))
-        refs.extend(parser.refs)
-        links.extend(parser.links)
         embedded = "\n".join(parser.inline)
     if suffix in SCRIPT or embedded:
         js = text if suffix in SCRIPT else embedded
@@ -227,6 +234,13 @@ def structure(name, text):
             if tpl:
                 refs.append(tpl[1])
                 mounts.append((m[1], tpl[1]))
+    if parser is not None:
+        # 只有在标记中明确归属面板、且没有全局引用的字面引用才缩小范围。
+        info["ref_scopes"] = {ref: sorted(scopes) for ref, scopes in parser.ref_scopes.items()
+                              if "" not in scopes and ref not in refs}
+        info["panel_scopes"] = parser.panel_scopes
+        refs = parser.refs + refs
+        links = parser.links + links
     info.update(raw_refs=distinct(v for v in refs if not external(v)), mounts=mounts,
                 navigation=distinct(v for v in links if v and not external(v)))
     return {k: v for k, v in info.items() if v or k == "length"}
@@ -279,16 +293,23 @@ class Index:
         idx = cls(files, aliases, root_mount=root.name)
         for name, info in files.items():
             deps, gaps, routes = [], [], {}
+            ref_scopes = info.pop("ref_scopes", {})
+            dep_scopes = defaultdict(set)
             for ref in info.pop("raw_refs", []):
                 targets, gap = idx.resolve(name, ref)
                 deps.extend(targets)
+                for target in targets:
+                    dep_scopes[target].update(ref_scopes.get(ref, [""]))
                 if gap:
-                    gaps.append(gap)
+                    gaps.append(gap | ({"scopes": ref_scopes[ref]} if ref in ref_scopes else {}))
             for path, ref in info.pop("mounts", []):
                 targets, _ = idx.resolve(name, ref) if ref else ([], None)
                 routes.setdefault(route(path), []).extend(targets)
             if deps:
                 info["deps"] = distinct(deps)
+                scoped = {dep: sorted(scopes) for dep, scopes in dep_scopes.items() if "" not in scopes}
+                if scoped:
+                    info["dep_scopes"] = scoped
             if gaps:
                 info["gaps"] = gaps
             if routes:
@@ -401,9 +422,13 @@ class Index:
             if not info.get("sha256"):
                 gaps.append({"path": n, "reason": info.get("error", "必需文件不在准入清单中")})
                 continue
-            gaps.extend({"path": n, **g} for g in info.get("gaps", []))
+            scope = info.get("panel_scopes", {}).get(page.get("panelId"))
+            for gap in info.get("gaps", []):
+                if not scope or not gap.get("scopes") or scope in gap["scopes"]:
+                    gaps.append({"path": n, **{k: v for k, v in gap.items() if k != "scopes"}})
+            dep_scopes = info.get("dep_scopes", {})
             for dep in info.get("deps", []):
-                if dep not in foreign:
+                if dep not in foreign and (not scope or dep not in dep_scopes or scope in dep_scopes[dep]):
                     queue.append((dep, "引用：" + n))
             # 向上找挂载本页的入口；不沿共用库反向走到无关兄弟页。
             if n in roots or why.startswith("导航挂载"):

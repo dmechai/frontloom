@@ -298,6 +298,36 @@ def test_source_root_is_static_mount(tmp_path):
     assert [gap['ref'] for gap in info['gaps']] == ['/static-old/app.js']
 
 
+def test_panel_requires_only_its_own_literal_assets_and_shared_assets(tmp_path):
+    (tmp_path / 'index.html').write_text('''
+        <link rel="stylesheet" href="shared.css">
+        <section id="onePanel">
+            <link rel="stylesheet" href="one.css">
+        </section>
+        <section id="twoPanel">
+            <script src="vendor/two.js"></script>
+            <link rel="stylesheet" href="missing.css">
+            <script src="https://example.com/external.js"></script>
+        </section>
+    ''')
+    (tmp_path / 'vendor').mkdir()
+    (tmp_path / 'vendor/two.js').write_text("import './nested.js';")
+    (tmp_path / 'vendor/nested.js').touch()
+    for path in ('shared.css', 'one.css'):
+        (tmp_path / path).touch()
+    index = Index.scan(tmp_path)
+    one, two = index.entries()
+    reasons, gaps = index.selection(one, [one, two])
+    assert set(reasons) == {'index.html', 'shared.css', 'one.css'}
+    assert gaps == []
+    reasons, gaps = index.selection(two, [one, two])
+    assert set(reasons) == {'index.html', 'shared.css', 'vendor/two.js', 'vendor/nested.js'}
+    assert [gap['ref'] for gap in gaps] == ['missing.css']
+    all_reasons, all_gaps = index.selection(one | {'panelId': ''}, [one, two])
+    assert set(all_reasons) == set(reasons) | {'one.css'}
+    assert all_gaps == gaps
+
+
 def test_nested_static_dependency_and_saved_evidence(tmp_path):
     static = tmp_path / 'frontend' / 'static'
     vendor = static / 'vendor' / 'canvas.js'
@@ -485,30 +515,36 @@ def test_candidate_deadline_returns_partial_facts_as_incomplete(tmp_path, monkey
         {'ref': '0:5:10', 'path': 'index.html', 'range': [5, 10], 'lines': [1, 1], 'content': '56789'},
     ]
     monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
-    cancelled = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
 
     async def send(msg):
         body = json.loads(msg[1]['content'])
         chunk = body['chunks'][0]
+        calls.append(chunk['ref'])
         if chunk['ref'] == '0:5:10':
-            try:
-                await asyncio.Event().wait()
-            finally:
-                cancelled.set()
+            await release.wait()
         return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'verified first half',
                                              'features': ['retained']}]})
 
     async def exercise():
         attempt = analysis.Attempt(tmp_path / 'cache', 'deadline-task')
         deadline = asyncio.get_running_loop().time() + 0.05
+        cache = analysis.SourceCache(tmp_path / 'cache')
+        run = ModelRun('p', 'test', send)
+        limiter = asyncio.Semaphore(1)
+        task = {'language': '中文'}
         result = await analysis.analyze_page(
-            ModelRun('p', 'test', send), index, root, page, [page], {'language': '中文'}, attempt,
-            analysis.SourceCache(tmp_path / 'cache'), asyncio.Semaphore(1), deadline=deadline)
+            run, index, root, page, [page], task, attempt, cache, limiter, deadline=deadline)
         assert result['analysis_status'] == 'incomplete'
         assert result['features'] == ['retained']
         assert result['source_coverage']['files']['index.html']['read'] == [[0, 5]]
         assert result['source_coverage']['files']['index.html']['missing'] == [[5, 10]]
-        assert cancelled.is_set()
+        release.set()
+        later = page | {'stable_key': 'later-candidate', 'path': '/#later'}
+        resumed = await analysis.analyze_page(run, index, root, later, [page, later], task, attempt, cache, limiter)
+        assert resumed['confidence'] == 'source-verified'
+        assert calls == ['0:0:5', '0:5:10']
 
     asyncio.run(exercise())
 
@@ -802,6 +838,68 @@ def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
             'path': 'index.html', 'ref': chunk['ref'], 'range': chunk['range']
         } for result in results)
         assert calls == 1
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_retries_only_unverified_split_ranges(tmp_path, monkeypatch):
+    cache = analysis.SourceCache(tmp_path)
+    chunk = {'ref': 'first', 'path': 'index.html', 'range': [0, 600],
+             'lines': [1, 1], 'content': 'x' * 600}
+    calls = []
+
+    async def read(run, msg, page, requested, *, deadline):
+        part, = requested
+        calls.append(part['range'])
+        if part['range'] == [0, 600]:
+            error = HTTPException(504, 'split allowed')
+            error.allow_timeout_split = True
+            raise error
+        if part['range'] == [300, 600] and calls.count([300, 600]) == 1:
+            raise HTTPException(504, 'timed out')
+        return {part['ref']: {'features': [str(part['range'])]}}
+
+    monkeypatch.setattr(analysis, 'read_source_batch', read)
+
+    async def exercise():
+        run = ModelRun('p', 'test', None)
+        limiter = asyncio.Semaphore(2)
+        with pytest.raises(HTTPException) as caught:
+            await cache.analyze(run, [chunk], {}, limiter)
+        assert [part['range'] for part in caught.value.partial_chunks] == [[0, 300]]
+        assert [part['range'] for part in caught.value.failed_dependencies] == [[300, 600]]
+        assert cache._load(cache._key(chunk, {})) is None
+        later = chunk | {'ref': 'later'}
+        result = await cache.analyze(run, [later], {}, limiter)
+        assert result == {'later': {'features': ['[0, 300]', '[300, 600]']}}
+        assert calls == [[0, 600], [0, 300], [300, 600], [300, 600]]
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_closes_pending_reads_after_waiter_timeout(tmp_path):
+    cache = analysis.SourceCache(tmp_path)
+    chunk = {'ref': 'chunk', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+
+    async def exercise():
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def send(_):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        limiter = asyncio.Semaphore(1)
+        run = ModelRun('p', 'test', send)
+        deadline = asyncio.get_running_loop().time() + 0.05
+        with pytest.raises(HTTPException, match='页面等待共享源码片超时'):
+            await cache.analyze(run, [chunk], {}, limiter, deadline=deadline)
+        assert entered.is_set() and not cancelled.is_set()
+        await cache.aclose()
+        assert cancelled.is_set() and not cache.inflight
+        assert not limiter.locked()
 
     asyncio.run(exercise())
 
