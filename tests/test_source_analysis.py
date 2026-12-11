@@ -214,27 +214,71 @@ def test_summary_retries_only_the_invalid_batch_or_merge():
     assert batches_sent[3:] == [[{'summary': '甲页'}, {'summary': '乙页'}]] * 3
 
 
-def test_invalid_summary_still_fails_after_two_retries():
+def test_summary_batches_run_three_concurrently_and_merge_in_input_order(monkeypatch):
+    original_batches = analysis.batches
+
+    def controlled_batches(items, fits, max_items=None):
+        rows = list(items)
+        if rows and all('summary' in row for row in rows):
+            return iter([rows])
+        if max_items is None:
+            return iter([[row] for row in rows])
+        return original_batches(rows, fits, max_items)
+
+    monkeypatch.setattr(analysis, 'batches', controlled_batches)
+    pages = [{'stable_key': str(i), 'title': f'Page {i}', 'path': f'/{i}', 'purpose': 'verified'}
+             for i in range(3)]
+    active = peak = 0
+    module_completion = []
+    merge_inputs = []
+    progress = []
+
+    async def send(msg):
+        nonlocal active, peak
+        body = json.loads(msg[1]['content'])
+        modules = body['modules']
+        if 'summary' in modules[0]:
+            merge_inputs.extend(item['summary'] for item in modules)
+            return '{"summary":"merged"}'
+        active += 1
+        peak = max(peak, active)
+        path = modules[0]['path']
+        await asyncio.sleep({'/0': 0.03, '/1': 0.02, '/2': 0.001}[path])
+        module_completion.append(path)
+        active -= 1
+        return json.dumps({'summary': path})
+
+    result = asyncio.run(analysis.summarize(ModelRun('p', 'test', send), pages, {}, '',
+                                             progress=lambda **state: progress.append(state)))
+    assert peak == 3
+    assert module_completion == ['/2', '/1', '/0']
+    assert merge_inputs == ['/0', '/1', '/2']
+    assert result['summary'] == 'merged'
+    assert any(state.get('summary_total') == 3 for state in progress)
+    assert any(state.get('stage') == 'merging' for state in progress)
+
+
+
     replies = iter(['{}', '{"summary":{"text":"不是字符串"}}', '{"summary":"  "}'])
 
     async def send(msg):
         return next(replies)
 
     run = ModelRun('p', 'test', send)
-    with pytest.raises(HTTPException, match='跨页汇总没有给出有效摘要') as exc:
-        asyncio.run(analysis.summarize(run, [{'path': '/'}], {}, ''))
-    assert exc.value.status_code == 502
+    result = asyncio.run(analysis.summarize(run, [{'path': '/'}], {}, ''))
+    assert result['summary'] == ''
+    assert result['_summary_gap']['kind'] == 'batches'
+    assert result['_summary_gap']['failed_batches'] == [{'batch': 1, 'paths': ['/']}]
     assert run.count == 3
 
 
-def test_summary_does_not_retry_relay_errors():
+def test_summary_records_relay_errors_without_retrying_them():
     async def send(msg):
         raise HTTPException(524, '中继超时')
 
     run = ModelRun('p', 'test', send)
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(analysis.summarize(run, [{'path': '/'}], {}, ''))
-    assert exc.value.status_code == 524
+    result = asyncio.run(analysis.summarize(run, [{'path': '/'}], {}, ''))
+    assert result['_summary_gap']['failed_batches'] == [{'batch': 1, 'paths': ['/']}]
     assert run.count == 1
 
 
@@ -492,7 +536,24 @@ def test_read_source_batch_cancels_request_at_timeout(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_source_cache_total_deadline_bounds_split_wait_and_cancels_leaf(tmp_path, monkeypatch):
+def test_read_source_batch_rereads_local_timeout_once_then_accepts_success(monkeypatch):
+    monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.005)
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await asyncio.sleep(0.02)
+        return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'verified'}]})
+
+    result = asyncio.run(analysis.read_source_batch(ModelRun('p', 'test', send), [], 'index.html', [chunk]))
+    assert result[chunk['ref']]['purpose'] == 'verified'
+    assert calls == 2
+
+
+def test_source_cache_total_deadline_bounds_reread_wait_and_cancels_leaf(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.01)
     monkeypatch.setattr(analysis, 'SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS', 0.025)
     cancellations = 0
@@ -516,8 +577,8 @@ def test_source_cache_total_deadline_bounds_split_wait_and_cancels_leaf(tmp_path
         assert asyncio.get_running_loop().time() - started < 0.2
 
     asyncio.run(exercise())
-    assert cancellations == 3
-    assert any(event.get('event') == 'source_chunk_split' for event in events)
+    assert cancellations == 2
+    assert not any(event.get('event') == 'source_chunk_split' for event in events)
 
 
 def test_source_cache_deadline_bounds_waiting_for_request_capacity(tmp_path, monkeypatch):
@@ -539,7 +600,21 @@ def test_source_cache_deadline_bounds_waiting_for_request_capacity(tmp_path, mon
     asyncio.run(exercise())
 
 
-def test_read_source_batch_fails_after_one_timeout(monkeypatch):
+def test_read_source_batch_does_not_retry_relay_connection_failures():
+    calls = 0
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        raise HTTPException(504, '连接模型中继失败')
+
+    with pytest.raises(HTTPException, match='连接模型中继失败'):
+        asyncio.run(analysis.read_source_batch(ModelRun('p', 'test', send), [], 'index.html', [chunk]))
+    assert calls == 1
+
+
+def test_read_source_batch_retries_once_after_timeout(monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
     calls = 0
     chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
@@ -550,13 +625,13 @@ def test_read_source_batch_fails_after_one_timeout(monkeypatch):
         await asyncio.sleep(0.02)
         return '{}'
 
-    with pytest.raises(HTTPException, match='源码片请求超过 0.001 秒') as caught:
+    with pytest.raises(HTTPException, match='补读一次后仍失败') as caught:
         asyncio.run(analysis.read_source_batch(ModelRun('p', 'test', send), [], 'index.html', [chunk]))
     assert caught.value.status_code == 504
-    assert calls == 1
+    assert calls == 2
 
 
-def test_source_cache_splits_timed_out_chunk_and_merges_facts(tmp_path, monkeypatch):
+def test_source_cache_does_not_split_after_the_single_timeout_reread(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
     cache = analysis.SourceCache(tmp_path)
     task = {'language': '中文'}
@@ -566,24 +641,19 @@ def test_source_cache_splits_timed_out_chunk_and_merges_facts(tmp_path, monkeypa
     async def send(msg):
         nonlocal calls
         calls += 1
-        body = json.loads(msg[1]['content'])
-        part = body['chunks'][0]
-        if len(part['content']) > 1600:
-            await asyncio.sleep(0.02)
-        return json.dumps({'observations': [{'ref': part['ref'], 'purpose': 'verified'}]})
+        await asyncio.sleep(0.02)
+        return '{}'
 
     async def exercise():
         run = ModelRun('p', 'test', send)
         first, second = await asyncio.gather(
             cache.analyze(run, [chunk], task, asyncio.Semaphore(8)),
             cache.analyze(run, [chunk], task, asyncio.Semaphore(8)),
+            return_exceptions=True,
         )
-        assert first == second
-        assert first[chunk['ref']]['purpose'] == 'verified'
-        assert calls == 7
-        again = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
-        assert again == first
-        assert calls == 7
+        assert isinstance(first, HTTPException) and isinstance(second, HTTPException)
+        assert '补读一次后仍失败' in first.detail
+        assert calls == 2
 
     asyncio.run(exercise())
 
@@ -621,30 +691,22 @@ def test_analyze_page_continues_after_failed_batch_to_cover_shared_files(tmp_pat
     assert len(result['evidence_refs']) == 9
 
 
-def test_source_cache_propagates_successful_split_siblings_with_missing_leaf(tmp_path, monkeypatch):
-    monkeypatch.setattr(analysis.SourceCache, 'MAX_TIMEOUT_SPLIT_DEPTH', 2)
+def test_source_cache_does_not_recursively_split_an_unbudgeted_timeout(tmp_path, monkeypatch):
     cache = analysis.SourceCache(tmp_path)
     task = {'language': '中文'}
     chunk = {'ref': '0:0:1024', 'path': 'index.html', 'range': [0, 1024],
              'lines': [1, 1], 'content': 'x' * 1024}
 
     async def read(run, msg, page, requested, *, deadline=None):
-        part = requested[0]
-        start, end = part['range']
-        if (start, end) in {(0, 1024), (512, 1024), (768, 1024)}:
-            raise HTTPException(504, '源码片请求超过 60 秒，按中继中断处理。')
-        return {part['ref']: {'purpose': f'verified-{start}', 'features': [str(start)]}}
+        raise HTTPException(504, '源码片请求超过 60 秒，重试预算已用尽。')
 
     monkeypatch.setattr(analysis, 'read_source_batch', read)
 
     async def exercise():
-        run = ModelRun('p', 'test', lambda _: None)
         with pytest.raises(HTTPException) as caught:
-            await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
-        error = caught.value
-        assert [(item['range'], item['facts']['features']) for item in error.partial_chunks] == [
-            ([0, 512], ['0']), ([512, 768], ['512'])]
-        assert [item['range'] for item in error.failed_dependencies] == [[768, 1024]]
+            await cache.analyze(ModelRun('p', 'test', lambda _: None), [chunk], task, asyncio.Semaphore(8))
+        assert caught.value.partial_chunks == []
+        assert [item['range'] for item in caught.value.failed_dependencies] == [[0, 1024]]
 
     asyncio.run(exercise())
 
@@ -673,7 +735,7 @@ def test_source_cache_deadline_returns_cached_descendant_facts(tmp_path):
     asyncio.run(exercise())
 
 
-def test_source_cache_splits_previous_1602_char_leaf_and_merges_parent(tmp_path, monkeypatch):
+def test_source_cache_does_not_recursively_split_timeout_after_reread(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
     cache = analysis.SourceCache(tmp_path)
     chunk = {'ref': '0:28870:32574', 'path': 'frontloom/static/app.js',
@@ -683,26 +745,18 @@ def test_source_cache_splits_previous_1602_char_leaf_and_merges_parent(tmp_path,
     async def send(msg):
         nonlocal calls
         calls += 1
-        part = json.loads(msg[1]['content'])['chunks'][0]
-        if len(part['content']) > 810:
-            await asyncio.sleep(0.02)
-        return json.dumps({'observations': [{'ref': part['ref'],
-                                             'purpose': f"verified-{part['range'][0]}"}]})
+        await asyncio.sleep(0.02)
+        return '{}'
 
     async def exercise():
-        run = ModelRun('p', 'test', send)
-        task = {'language': '中文'}
-        result = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8), split_depth=2)
-        assert result[chunk['ref']]['purpose'] == 'verified-30972；verified-31773'
-        assert calls == 3
-        cached = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
-        assert cached == result
-        assert calls == 3
+        with pytest.raises(HTTPException, match='补读一次后仍失败'):
+            await cache.analyze(ModelRun('p', 'test', send), [chunk], {'language': '中文'}, asyncio.Semaphore(8))
+        assert calls == 2
 
     asyncio.run(exercise())
 
 
-def test_source_cache_splits_825_char_timeout_leaf_and_merges_parent(tmp_path, monkeypatch):
+def test_source_cache_does_not_split_previous_timeout_leaf_after_reread(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
     cache = analysis.SourceCache(tmp_path)
     chunk = {'ref': '0:43257:47595.split1b.split2b', 'path': 'frontloom/static/index.html',
@@ -712,21 +766,13 @@ def test_source_cache_splits_825_char_timeout_leaf_and_merges_parent(tmp_path, m
     async def send(msg):
         nonlocal calls
         calls += 1
-        part = json.loads(msg[1]['content'])['chunks'][0]
-        if len(part['content']) > 420:
-            await asyncio.sleep(0.02)
-        return json.dumps({'observations': [{'ref': part['ref'],
-                                             'purpose': f"verified-{part['range'][0]}"}]})
+        await asyncio.sleep(0.02)
+        return '{}'
 
     async def exercise():
-        run = ModelRun('p', 'test', send)
-        task = {'language': '中文'}
-        result = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8), split_depth=2)
-        assert result[chunk['ref']]['purpose'] == 'verified-46770；verified-47182'
-        assert calls == 3
-        cached = await cache.analyze(run, [chunk], task, asyncio.Semaphore(8))
-        assert cached == result
-        assert calls == 3
+        with pytest.raises(HTTPException, match='补读一次后仍失败'):
+            await cache.analyze(ModelRun('p', 'test', send), [chunk], {'language': '中文'}, asyncio.Semaphore(8))
+        assert calls == 2
 
     asyncio.run(exercise())
 

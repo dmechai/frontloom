@@ -500,8 +500,10 @@ class SourceCache:
                             async with limiter:
                                 observed = await read_source_batch(run, single, chunk["path"], [chunk], deadline=deadline)
                     except HTTPException as exc:
+                        # Timeout resend is owned by read_source_batch; recursive splits must not add sends.
                         children = (self._split(chunk, split_depth)
-                                    if "源码片请求超过" in exc.detail and split_depth < self.MAX_TIMEOUT_SPLIT_DEPTH
+                                    if getattr(exc, "allow_timeout_split", False) and
+                                    split_depth < self.MAX_TIMEOUT_SPLIT_DEPTH
                                     else [])
                         if children:
                             run.log(event="source_chunk_split", stage="page_source", path=chunk["path"],
@@ -565,24 +567,37 @@ class SourceCache:
 
 
 SOURCE_REQUEST_TIMEOUT_SECONDS = 60
-SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 120
+SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 150
 SOURCE_CANDIDATE_TIMEOUT_SECONDS = 180
 
 
 async def read_source_batch(run, msg, page, chunks, *, deadline=None):
     json_retries = 0
+    timeout_retries = 0
     while True:
         try:
             request_started = asyncio.get_running_loop().time()
             request_timeout_seconds = float(SOURCE_REQUEST_TIMEOUT_SECONDS)
+            deadline_limited = False
             if deadline is not None:
-                request_timeout_seconds = min(request_timeout_seconds, max(0.0, deadline - request_started))
+                remaining = max(0.0, deadline - request_started)
+                deadline_limited = remaining <= request_timeout_seconds
+                request_timeout_seconds = min(request_timeout_seconds, remaining)
             async with asyncio.timeout_at(request_started + request_timeout_seconds):
                 text = await run.call("page_source", SOURCE_LIMIT, msg, page)
         except TimeoutError as exc:
+            can_retry = (not deadline_limited and timeout_retries == 0 and
+                         (deadline is None or asyncio.get_running_loop().time() < deadline))
             run.log(stage="page_source", page=page, timeout_seconds=round(request_timeout_seconds, 3),
-                    timeout_retry=0, chunk_ids=[chunk.get("ref") for chunk in chunks])
-            raise HTTPException(504, f"源码片请求超过 {request_timeout_seconds:g} 秒，按中继中断处理。") from exc
+                    timeout_retry=timeout_retries, timeout_retrying=can_retry,
+                    chunk_ids=[chunk.get("ref") for chunk in chunks])
+            if can_retry:
+                timeout_retries += 1
+                continue
+            reason = ("补读一次后仍失败" if timeout_retries else "剩余源码预算不足，未能补读")
+            error = HTTPException(504, f"源码片请求超过 {request_timeout_seconds:g} 秒，{reason}，按中继中断处理。")
+            error.local_timeout_retry_used = True
+            raise error from exc
         try:
             answer = parse_json(text)
         except HTTPException:
@@ -749,6 +764,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                     "files": {name: {"read": record["read"], "missing": record["missing"]}
                               for name, record in coverage["files"].items()},
                     "missing_ranges": missing_ranges,
+                    "failed_dependencies": failed_chunks,
                 }
                 item = {**page,
                         **{key: distinct(v for report in reports for v in report["facts"].get(key, []))
@@ -870,27 +886,37 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
     failed = 0
     batch_semaphore = asyncio.Semaphore(3)
 
-    async def summarize_batch(position, batch):
+    async def summarize_batch(position, batch, queued_at):
         nonlocal completed, failed
         async with batch_semaphore:
+            queue_ms = round((time.monotonic() - queued_at) * 1000)
+            started = time.monotonic()
             try:
                 result = await one(batch)
-            except Exception:
+            except Exception as exc:
                 failed += 1
                 completed += 1
+                run.log(stage="site_summary", batch_number=position + 1, batch_total=len(summary_batches),
+                        batch_failed=True, error_type=type(exc).__name__,
+                        paths=[row.get("path") for row in batch if row.get("path")],
+                        elapsed_ms=round((time.monotonic() - started) * 1000), queue_ms=queue_ms)
                 if progress:
                     progress(stage="summarizing", summary_completed=completed, summary_total=len(summary_batches), summary_failed=failed)
                 raise
             completed += 1
+            run.log(stage="site_summary", batch_number=position + 1, batch_total=len(summary_batches),
+                    batch_failed=False, paths=[row.get("path") for row in batch if row.get("path")],
+                    elapsed_ms=round((time.monotonic() - started) * 1000), queue_ms=queue_ms)
             if progress:
                 progress(stage="summarizing", summary_completed=completed, summary_total=len(summary_batches), summary_failed=failed)
             return position, result
 
     async def limited(position, batch):
+        queued_at = time.monotonic()
         if request_limiter is None:
-            return await summarize_batch(position, batch)
+            return await summarize_batch(position, batch, queued_at)
         async with request_limiter:
-            return await summarize_batch(position, batch)
+            return await summarize_batch(position, batch, queued_at)
 
     if progress:
         progress(stage="summarizing", summary_completed=0, summary_total=len(summary_batches), summary_failed=0)
@@ -903,11 +929,29 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
         position, result = item
         results_by_position[position] = result
     results = [results_by_position[i] for i in sorted(results_by_position)]
+    completed_summaries = [
+        {"batch": position + 1,
+         "paths": [row.get("path") for row in summary_batches[position] if row.get("path")],
+         "summary": result.get("summary", "")}
+        for position, result in sorted(results_by_position.items()) if result.get("summary")
+    ]
     if not results:
-        if failures:
-            raise failures[0]
-        raise HTTPException(502, "所有摘要批次均未能完成。")
+        failed_batches = [{"batch": i + 1, "paths": [row.get("path") for row in batch if row.get("path")]}
+                          for i, (batch, item) in enumerate(zip(summary_batches, gathered))
+                          if isinstance(item, BaseException)]
+        return {"summary": "", "image_plan": [], "_summary_gap": {
+            "kind": "batches", "failed_batches": failed_batches, "total": len(summary_batches)}}
+    batch_gap = None
+    if failures:
+        failed_batches = [{"batch": i + 1, "paths": [row.get("path") for row in summary_batches[i] if row.get("path")]}
+                          for i, item in enumerate(gathered) if isinstance(item, BaseException)]
+        batch_gap = {"kind": "batches", "failed_batches": failed_batches, "total": len(summary_batches)}
     if len(results) == 1:
+        if progress:
+            progress(stage="merging", merge_round=0, merge_skipped=True)
+        if batch_gap:
+            results[0]["_summary_gap"] = batch_gap
+            results[0]["_summary_batches"] = completed_summaries
         return results[0]
     if progress:
         progress(stage="merging", merge_round=0 if len(results) <= 1 else 1)
@@ -918,24 +962,40 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
         notes = [{"summary": r["summary"]} for r in results]
         groups = list(batches(notes, fits))
         if len(groups) >= len(results):
-            raise HTTPException(422, "分组摘要无法在预算内归并，请缩小分析范围。")
-        results = [await one(group) for group in groups]
+            return {"summary": "", "image_plan": [], "_summary_gap": {
+                "kind": "merge", "round": merge_round, "error_type": "cannot_reduce_batches"},
+                "_summary_batches": completed_summaries}
+        try:
+            results = [await one(group) for group in groups]
+        except Exception as exc:
+            return {"summary": "", "image_plan": [], "_summary_gap": {
+                "kind": "merge", "round": merge_round, "error_type": type(exc).__name__},
+                "_summary_batches": completed_summaries}
         if progress:
             progress(stage="merging", merge_round=merge_round)
         merge_round += 1
     result = results[0]
     result["journeys"] = list({dump(j): j for j in [*journeys, *result.get("journeys", [])]}.values())
+    if batch_gap:
+        result["_summary_gap"] = batch_gap
+        result["_summary_batches"] = completed_summaries
     return result
 
 
-async def image_plan(run, raw, scoped, normalize, guide, language):
+async def image_plan(run, raw, scoped, normalize, guide, language, progress=None):
     plan = normalize(raw, scoped)
     if plan is not None or not scoped:
+        if progress:
+            progress(stage="image_plan", image_plan_status="validated", image_plan_completed=0, image_plan_total=0)
         return plan or []
     render = lambda rows: messages(guide + f" 用 {language} 返回 JSON 数组，只使用给定 path。", {"modules": rows})
     rows = [{"path": path, "title": p["title"]} for path, p in scoped.items()]
     corrected = []
-    for group in batches(rows, lambda g: size(render(g)) <= STRUCTURE_LIMIT):
+    groups = list(batches(rows, lambda g: size(render(g)) <= STRUCTURE_LIMIT))
+    completed_groups = 0
+    if progress:
+        progress(stage="image_plan", image_plan_status="correcting", image_plan_completed=0, image_plan_total=len(groups))
+    for group in groups:
         raw = await run.call("image_plan", STRUCTURE_LIMIT, render(group))
         try:
             items = normalize(parse_json(raw), {r["path"]: scoped[r["path"]] for r in group})
@@ -944,4 +1004,7 @@ async def image_plan(run, raw, scoped, normalize, guide, language):
         if items is None:
             return None  # 沿用既有清单校验失败状态，不能静默漏掉模块。
         corrected.extend(items)
+        completed_groups += 1
+        if progress:
+            progress(stage="image_plan", image_plan_status="correcting", image_plan_completed=completed_groups, image_plan_total=len(groups))
     return corrected

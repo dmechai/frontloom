@@ -97,7 +97,9 @@ def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tm
             'evidence': ['index.html'], 'evidence_refs': [{'path': 'index.html', 'range': [0, 8]}],
             'source_coverage': {'complete': False, 'files': {'index.html': {
                 'read': [[0, 8]], 'missing': [[8, 16]]}},
-                'missing_ranges': [{'path': 'index.html', 'range': [8, 16]}]},
+                'missing_ranges': [{'path': 'index.html', 'range': [8, 16]}],
+                'failed_dependencies': [{'path': 'index.html', 'range': [8, 16],
+                                         'detail': '源码片请求超过 60 秒，补读一次后仍失败，按中继中断处理。'}]},
         }
 
     async def no_summary(*args):
@@ -116,8 +118,12 @@ def test_incomplete_candidates_are_persisted_separately_from_selectable_pages(tm
         assert result['incomplete_count'] == 1
         saved = service.get_project(pid)
         assert saved['inventory_job']['status'] == 'incomplete'
-        assert saved['inventory_incomplete_candidates'][0]['analysis_status'] == 'incomplete'
-        assert saved['inventory_incomplete_candidates'][0]['source_coverage']['missing_ranges'] == [
+        saved_candidate = saved['inventory_incomplete_candidates'][0]
+        assert saved_candidate['analysis_status'] == 'incomplete'
+        assert saved_candidate['analysis_error'] == (
+            '第 1 页『Home』（`/`）补读一次后仍未能完成分析，可能影响该页面的流程梳理和出图覆盖。'
+            '已核验的源码事实已保留。')
+        assert saved_candidate['source_coverage']['missing_ranges'] == [
             {'path': 'index.html', 'range': [8, 16]}]
         assert len(saved['pages']) == 1
         assert saved['pages'][0]['id'] and saved['pages'][0]['selected'] is False
@@ -220,5 +226,57 @@ def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_p
         assert discovered['analysis_status'] == 'failed'
         assert saved['inventory_job']['status'] == 'incomplete'
         service.analysis_jobs.pop((service.workspace_data(), pid))
+
+    asyncio.run(exercise())
+
+
+def test_summary_and_image_plan_gaps_survive_refresh_status(tmp_path, monkeypatch):
+    pid = 'phase-gap-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>verified</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    candidate = {'title': 'Home', 'path': '/', 'route': '/', 'panelId': '',
+                 'stable_key': 'home', 'sources': ['index.html']}
+
+    async def discover(*args, **kwargs):
+        return [candidate], 0
+
+    async def analyze(run, index, root, page, *args, **kwargs):
+        return page | {'analysis_status': 'ready', 'evidence': ['index.html'], 'evidence_refs': [],
+                       'source_fingerprint': index.files['index.html']['sha256'], 'recommended': True}
+
+    async def summarize(*args):
+        return {'summary': '', 'image_plan': [],
+                '_summary_gap': {'kind': 'batches', 'failed_batches': [{'batch': 2, 'paths': ['/broken']}], 'total': 2},
+                '_summary_batches': [{'batch': 1, 'paths': ['/'], 'summary': '已完成的分批摘要'}]}
+
+    async def fail_plan(*args):
+        raise RuntimeError('plan relay disconnected')
+
+    monkeypatch.setattr(service.page_analysis, 'discover', discover)
+    monkeypatch.setattr(service.page_analysis, 'analyze_page', analyze)
+    monkeypatch.setattr(service.page_analysis, 'summarize', summarize)
+    monkeypatch.setattr(service.page_analysis, 'image_plan', fail_plan)
+
+    async def exercise():
+        await service.start_analysis_job(service.AnalyzeInput(project_id=pid, scope='full'), SimpleNamespace(headers={}))
+        result = await service.analysis_jobs[service.workspace_data(), pid]
+        assert result['status'] == 'incomplete'
+        service.analysis_jobs.pop((service.workspace_data(), pid))
+        refreshed = service.get_project(pid)
+        assert refreshed['inventory_job']['status'] == 'incomplete'
+        assert '摘要批次未能完成：第 2 批（/broken）' in refreshed['inventory_job']['detail']
+        assert '出图计划补正未能完成' in refreshed['inventory_job']['detail']
+        assert [gap['kind'] for gap in refreshed['inventory_gaps']] == ['summary', 'image_plan']
+        assert refreshed['inventory_gaps'][0]['failed_batches'] == [{'batch': 2, 'paths': ['/broken']}]
+        assert refreshed['inventory_gaps'][1]['error_type'] == 'RuntimeError'
+        assert refreshed['analysis']['summary'] == ''
+        assert refreshed['analysis']['summary_fragments'] == [
+            {'batch': 1, 'paths': ['/'], 'summary': '已完成的分批摘要'}]
+        assert refreshed['analysis']['image_plan'] is None
+        assert refreshed['pages'][0]['analysis_status'] == 'ready'
 
     asyncio.run(exercise())

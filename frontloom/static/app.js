@@ -1616,10 +1616,14 @@ function renderWorkspace() {
     ? tr(`本次局部设计目标：${project.analysis.target_page || ''}`, `Focused redesign target: ${project.analysis.target_page || ''}`)
     : project.analysis?.scope === 'full' ? tr('本次分析范围：整个前端', 'Analysis scope: full frontend') : '';
   const summary = project.analysis?.summary || '';
+  const fragments = Array.isArray(project.analysis?.summary_fragments) ? project.analysis.summary_fragments
+    .map(fragment => `${tr(`第 ${fragment.batch} 批摘要${fragment.paths?.length ? `（${fragment.paths.join('、')}）` : ''}`, `Summary batch ${fragment.batch}${fragment.paths?.length ? ` (${fragment.paths.join(', ')})` : ''}`)}：${fragment.summary}`)
+    .join('\n') : '';
+  const fragmentNote = fragments ? tr(`部分摘要（仅覆盖成功批次）：\n${fragments}`, `Partial summaries (successful batches only):\n${fragments}`) : '';
   const designRecommendation = project.analysis?.scope === 'full' && project.analysis?.design_recommendation ? tr(`系统首轮设计建议：${project.analysis.design_recommendation}`, `System recommendation for the first design pass: ${project.analysis.design_recommendation}`) : '';
   const repaired = project.analysis?.repaired_title_count;
   const titleNote = Number.isInteger(repaired) && repaired > 0 ? tr(`已自动补全 ${repaired} 个候选标题。`, `Automatically filled in ${repaired} candidate ${repaired === 1 ? 'title' : 'titles'}.`) : '';
-  $('analysisSummary').textContent = [scopeNote, titleNote, designRecommendation, productBrief ? tr(`全局产品说明:\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, journeyDetails ? tr(`跨内容单元流程:\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
+  $('analysisSummary').textContent = [scopeNote, titleNote, designRecommendation, productBrief ? tr(`全局产品说明:\n${productBrief}`, `Product-wide brief:\n${productBrief}`) : '', summary, fragmentNote, journeyDetails ? tr(`跨内容单元流程:\n${journeyDetails}`, `Cross-page journeys:\n${journeyDetails}`) : ''].filter(Boolean).join('\n\n');
   renderInventoryStatus();
   renderSharedDesignBrief();
   $('designLocked').classList.add('hidden');
@@ -1677,14 +1681,18 @@ function renderInventoryStatus() {
     : progress.stage === 'summarizing'
       ? tr(` · 正在生成摘要 · 已处理 ${progress.summary_completed || 0}/${progress.summary_total || 0} 批${progress.summary_failed ? `（其中 ${progress.summary_failed} 批未完成）` : ''}`, ` · Generating summaries · ${progress.summary_completed || 0}/${progress.summary_total || 0} batches handled${progress.summary_failed ? ` (${progress.summary_failed} incomplete)` : ''}`)
       : progress.stage === 'merging'
-        ? tr(` · 正在归并摘要 · 第 ${progress.merge_round || 1} 轮`, ` · Merging summaries · round ${progress.merge_round || 1}`)
+        ? progress.merge_skipped ? tr(' · 无需归并', ' · No merge needed') : tr(` · 正在归并摘要 · 第 ${progress.merge_round || 1} 轮`, ` · Merging summaries · round ${progress.merge_round || 1}`)
         : progress.stage === 'image_plan'
-          ? tr(' · 正在校验出图计划', ' · Checking image plan')
+          ? progress.image_plan_status === 'validated'
+            ? tr(' · 出图计划已通过校验，无需补正', ' · Image plan validated; no correction needed')
+            : progress.image_plan_status === 'correcting'
+              ? tr(` · 正在补正出图计划 · 已核验 ${progress.image_plan_completed || 0}/${progress.image_plan_total || 0} 组`, ` · Correcting image plan · ${progress.image_plan_completed || 0}/${progress.image_plan_total || 0} groups checked`)
+              : tr(' · 正在校验出图计划', ' · Checking image plan')
           : progress.stage === 'page_analysis'
       ? tr(` · 已处理 ${progress.completed || 0}/${progress.total || 0} 个候选（不完整 ${progress.incomplete || 0}，失败 ${progress.failed || 0}） · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates handled (${progress.incomplete || 0} incomplete, ${progress.failed || 0} failed) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
       : '';
   const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? (['summarizing', 'merging', 'image_plan'].includes(progress?.stage) ? `${scope}${runningDetail}` : tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`))
-    : state === 'incomplete' ? tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`)
+    : state === 'incomplete' ? (task?.detail || project?.inventory_job?.detail || tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`))
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
@@ -1742,8 +1750,10 @@ function renderInventoryStatus() {
     const readCount = Object.values(files).reduce((total, file) => total + (file.read || []).length, 0);
     const missing = candidate.source_coverage?.missing_ranges || [];
     const ranges = missing.map(item => `${item.path} [${item.range[0]}, ${item.range[1]})`).join('、');
-    return node('li', `${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
+    return node('li', candidate.analysis_error || `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
   });
+  const phaseGapRows = (project?.inventory_gaps || []).map(gap => node('li', gap.detail || tr('盘点阶段未能完成。', 'An inventory stage did not complete.')));
+  incompleteRows.push(...phaseGapRows);
   incompleteList.replaceChildren(...incompleteRows);
   incompleteList.hidden = incompleteRows.length === 0;
   $('inventorySummaryPanel').dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';

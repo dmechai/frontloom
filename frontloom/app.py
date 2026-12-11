@@ -1118,7 +1118,8 @@ def merge_discovered_pages(candidates, previous, analysis_results=(), failed_key
                     page[field] = saved[field] if field != "confidence" else discovered.get("confidence", saved[field])
         failed = stable_key in failed_keys
         page.update(analysis_status="failed" if failed else "incomplete",
-                    analysis_error="分析失败，可重新盘点或取消选择" if failed else "分析未完成")
+                    analysis_error=result.get("analysis_error") or
+                    ("分析失败，可重新盘点或取消选择" if failed else "分析未完成"))
         merged.append(page)
         matched_ids.add(page["id"])
     merged.extend(page for page in previous if page.get("id") not in matched_ids)
@@ -1189,7 +1190,7 @@ def inventory_status(project_id, project):
         return {"status": "cancelled", "detail": saved.get("detail") or "盘点已中断；已完成项已保留，可重新运行。"}
     if saved.get("state") == "incomplete":
         candidates = project.get("inventory_incomplete_candidates", [])
-        if candidates or saved.get("failed_count", 0):
+        if candidates or saved.get("failed_count", 0) or project.get("inventory_gaps"):
             return {"status": "incomplete", "detail": saved.get("detail"),
                     "incomplete_count": len(candidates), "failed_count": saved.get("failed_count", 0),
                     "progress": analysis_progress.get(owner, {})}
@@ -1301,8 +1302,9 @@ async def logged_inventory(payload, request, row):
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
                         incomplete=0, incomplete_candidates=[], eta_seconds=None, started=0,
                         candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
-        for page in chosen:
+        for position, page in enumerate(chosen, 1):
             page["focus"] = bool(target)
+            page["inventory_position"] = position
         semaphore = asyncio.Semaphore(INVENTORY_CONCURRENCY)
         durations = []
         async def analyze_one(position, page):
@@ -1329,9 +1331,23 @@ async def logged_inventory(payload, request, row):
             progress["candidate_status"][page.get("stable_key", str(position))] = "incomplete" if incomplete else "ready"
             if incomplete:
                 progress["incomplete"] += 1
+                failed_dependencies = result.get("source_coverage", {}).get("failed_dependencies", [])
+                timed_out = next((item for item in failed_dependencies
+                                  if "补读一次后仍失败" in item.get("detail", "")), None)
+                if timed_out:
+                    verified = bool(result.get("evidence_refs"))
+                    result["analysis_error"] = (
+                        f"第 {position + 1} 页『{result.get('title', page.get('title', '未命名页面'))}』"
+                        f"（`{result.get('path', page.get('path', '/'))}`）补读一次后仍未能完成分析，"
+                        "可能影响该页面的流程梳理和出图覆盖。"
+                        + ("已核验的源码事实已保留。" if verified else "")
+                    )
                 progress["incomplete_candidates"].append({
+                    "inventory_position": position + 1,
                     "title": result.get("title", page.get("title", "")),
                     "path": result.get("path", page.get("path", "")),
+                    "analysis_error": result.get("analysis_error"),
+                    "stable_key": result.get("stable_key"),
                     "partial_observation_count": len(result.get("evidence_refs", [])),
                     "missing_ranges": result.get("source_coverage", {}).get("missing_ranges", []),
                 })
@@ -1405,7 +1421,19 @@ async def logged_inventory(payload, request, row):
         summarize_kwargs = {}
         if "progress" in inspect.signature(page_analysis.summarize).parameters:
             summarize_kwargs = {"progress": summary_progress, "request_limiter": INVENTORY_REQUEST_LIMIT}
-        data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE, **summarize_kwargs)
+        try:
+            data = await page_analysis.summarize(run, analyzed, task, PLAN_GUIDE, **summarize_kwargs)
+        except Exception as exc:
+            data = {"summary": "", "image_plan": []}
+            summary_gap = {"kind": "merge", "error_type": type(exc).__name__}
+            summary_fragments = []
+        else:
+            summary_gap = data.pop("_summary_gap", None)
+            summary_fragments = data.pop("_summary_batches", [])
+        if summary_gap:
+            progress["summary_gap"] = summary_gap
+            if summary_fragments:
+                data["summary_fragments"] = [fragment for fragment in summary_fragments if fragment.get("summary")]
         recommended = [p for p in analyzed if p.get("recommended")][:10] or analyzed[:4]
         for p in analyzed:
             p["recommended"] = p in recommended
@@ -1431,9 +1459,23 @@ async def logged_inventory(payload, request, row):
         for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates, failed_keys):
             if partial_page.get("stable_key") in unavailable_keys:
                 existing[partial_page["id"]] = partial_page
-        if analyzed:
+        image_plan_gap = None
+        if analyzed and summary_gap and summary_gap.get("kind") == "merge":
+            plan = None
+        elif analyzed and summary_gap and summary_gap.get("kind") == "batches" and not summary_fragments:
+            plan = None
+            image_plan_gap = {"kind": "image_plan", "reason": "summary_unavailable"}
+        elif analyzed:
             progress.update(stage="image_plan")
-            plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan, PLAN_GUIDE, language)
+            try:
+                image_kwargs = {"progress": summary_progress} if "progress" in inspect.signature(page_analysis.image_plan).parameters else {}
+                plan = await page_analysis.image_plan(run, data.get("image_plan"), scoped, normalize_image_plan,
+                                                      PLAN_GUIDE, language, **image_kwargs)
+            except Exception as exc:
+                plan = None
+                image_plan_gap = {"kind": "image_plan", "error_type": type(exc).__name__}
+            if plan is None and image_plan_gap is None:
+                image_plan_gap = {"kind": "image_plan", "reason": "coverage_validation_failed"}
         else:
             plan = []
         names = {n for p in [*analyzed, *incomplete_candidates] for n in p["evidence"]}
@@ -1450,13 +1492,36 @@ async def logged_inventory(payload, request, row):
         if pid in plan_jobs or any(current.get(k) != project.get(k) for k in ("pages", "analysis")):
             raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
         prior = project.get("analysis") or {}
-        has_gaps = bool(incomplete_candidates or progress["failed"] or not analyzed)
+        phase_gaps = []
+        if summary_gap:
+            failed_batches = summary_gap.get("failed_batches", [])
+            missing = "、".join(
+                f"第 {batch['batch']} 批" + (f"（{'、'.join(batch.get('paths', []))}）" if batch.get("paths") else "")
+                for batch in failed_batches
+            )
+            summary_detail = (
+                "摘要归并未能完成，已保留核验通过的页面和分批摘要。出图计划未生成。"
+                if summary_gap.get("kind") == "merge" else
+                f"摘要批次未能完成{('：' + missing) if missing else ''}；摘要仅覆盖已成功批次。"
+            )
+            phase_gaps.append({"kind": "summary", "detail": summary_detail,
+                               "failed_batches": failed_batches,
+                               "error_type": summary_gap.get("error_type"),
+                               "round": summary_gap.get("round")})
+        if image_plan_gap:
+            message = ("摘要没有有效批次，出图计划未生成。" if image_plan_gap.get("reason") == "summary_unavailable"
+                       else "出图计划补正未能完成，已保留核验通过的页面和摘要。当前计划暂不可用于出图。")
+            phase_gaps.append({"kind": "image_plan", "detail": message,
+                               "reason": image_plan_gap.get("reason"),
+                               "error_type": image_plan_gap.get("error_type")})
+        has_gaps = bool(incomplete_candidates or progress["failed"] or not analyzed or phase_gaps)
         state = "incomplete" if has_gaps else "ready"
         detail_parts = []
         if incomplete_candidates:
             detail_parts.append(f"已返回 {len(incomplete_candidates)} 个不完整候选，缺失源码区间见候选列表。")
         if progress["failed"]:
             detail_parts.append(f"另有 {progress['failed']} 个候选分析失败。")
+        detail_parts.extend(gap["detail"] for gap in phase_gaps)
         detail = "".join(detail_parts) or None
         data.update(scope=payload.scope, target_page=target, instructions=payload.instructions,
                     pages=analyzed, incomplete_candidates=incomplete_candidates, inventory_confirmed=False,
@@ -1467,19 +1532,20 @@ async def logged_inventory(payload, request, row):
                     design_brief=prior.get("design_brief", ""), design_brief_fingerprint=prior.get("design_brief_fingerprint"),
                     source_coverage={"complete": not has_gaps, "files": len(names),
                                      "pages": len(analyzed), "incomplete_pages": len(incomplete_candidates),
-                                     "failed_candidates": progress["failed"]})
+                                     "failed_candidates": progress["failed"]},
+                    inventory_gaps=phase_gaps)
         store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
                     "inventory_incomplete_candidates": incomplete_candidates,
+                    "inventory_gaps": phase_gaps,
                     "source_read_status": {"state": state, "detail": detail,
                                            "scope": payload.scope, "target": target,
                                            "failed_count": progress["failed"]}})
         progress.update(status=state, stage="complete_with_gaps" if has_gaps else "complete", eta_seconds=0)
         if not has_gaps:
             attempt.done()
-        return data if not has_gaps else {"status": "incomplete", "detail": detail,
-                                          "progress": progress,
-                                          "incomplete_count": len(incomplete_candidates),
-                                          "failed_count": progress["failed"]}
+        return data if not has_gaps else data | {
+            "status": "incomplete", "detail": detail, "progress": progress,
+            "incomplete_count": len(incomplete_candidates), "failed_count": progress["failed"]}
     except asyncio.CancelledError:
         analysis_progress.get(owner, {}).update(status="cancelled", stage="cancelled")
         store(pid, {"source_read_status": {"state": "cancelled", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
