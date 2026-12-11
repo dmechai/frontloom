@@ -1195,7 +1195,7 @@ def inventory_status(project_id, project):
                     "incomplete_count": len(candidates), "failed_count": saved.get("failed_count", 0),
                     "progress": analysis_progress.get(owner, {})}
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
-    if saved.get("state") == "running":
+    if saved.get("state") in ("running", "failed"):
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or
             project.get("analysis", {}).get("scope") else "idle"}
@@ -1249,8 +1249,7 @@ async def logged_inventory(payload, request, row):
     run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request),
                    log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
     try:
-        store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target},
-                    "inventory_incomplete_candidates": [], "inventory_failed_candidates": []})
+        store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
         index = await scan_structure(pid, root)
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
@@ -1550,12 +1549,12 @@ async def logged_inventory(payload, request, row):
         return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
     except HTTPException as exc:
         analysis_progress.get(owner, {}).update(status="failed", stage="failed")
-        store(pid, {"source_read_status": {"state": "incomplete", "detail": str(exc.detail)}})
+        store(pid, {"source_read_status": {"state": "failed", "detail": str(exc.detail)}})
         raise
     except Exception as exc:
         run.log(stage="failed", error_type=type(exc).__name__)
         detail = f"页面分析服务内部错误：{type(exc).__name__}。既有盘点和编辑未替换。"
-        store(pid, {"source_read_status": {"state": "incomplete", "detail": detail}})
+        store(pid, {"source_read_status": {"state": "failed", "detail": detail}})
         raise HTTPException(502, detail) from exc
     finally:
         run.finish()

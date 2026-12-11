@@ -113,17 +113,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       inventory_job: {status: 'incomplete', failed_count: 4, detail: '深度分析未能完成'},
       inventory_failed_candidates: failed,
     };
-    const check = () => {
+    const checkRows = () => {
       const list = $('inventoryIncompleteCandidates');
-      if ($('inventoryResultState').textContent !== '部分完成' || list.hidden || list.children.length !== 4) {
-        throw new Error('Failed pages were not shown in the partial result.');
+      if (list.hidden || list.children.length !== 4) {
+        throw new Error('Failed pages were not shown.');
       }
       routes.forEach(([path, title], index) => {
         const expected = `第 ${index + 1} 页『${title}』（${path}）源码分析失败，可能影响该页面的流程梳理和出图覆盖。`;
         if (list.children[index].textContent !== expected) throw new Error(`Missing row: ${expected}`);
       });
-      if (!$('analysisProgressText').textContent.includes('深度分析未能完成')) {
-        throw new Error('The general status message was lost.');
+    };
+    const check = () => {
+      checkRows();
+      if ($('inventoryResultState').textContent !== '部分完成' ||
+          !$('analysisProgressText').textContent.includes('深度分析未能完成')) {
+        throw new Error('The partial result status was lost.');
       }
     };
     openProject({...saved, inventory_job: {...saved.inventory_job, progress: {failed: 4}}});
@@ -136,6 +140,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     const {inventory_failed_candidates, ...legacy} = saved;
     openProject(legacy);
     check();
+    // A failed retry returns the old gaps alongside the new error on reload.
+    analysisOutcome = undefined;
+    openProject({...saved, inventory_job: {status: 'failed', detail: '候选识别失败。'}});
+    checkRows();
+    if (!$('briefsAnalysisError').textContent.includes('候选识别失败。')) {
+      throw new Error('The retry error was not shown alongside the saved gaps.');
+    }
     result.textContent = 'PASS';
   } catch (error) {
     result.textContent = `FAIL: ${error.stack || error}`;

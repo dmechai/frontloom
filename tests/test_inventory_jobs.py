@@ -248,6 +248,49 @@ def test_discovered_candidates_remain_selectable_when_every_analysis_fails(tmp_p
     asyncio.run(exercise())
 
 
+def test_retry_discovery_failure_preserves_previous_page_gaps_on_reload(tmp_path, monkeypatch):
+    pid = 'failed-retry-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>candidate</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    failed = [{'inventory_position': 1, 'title': 'Home', 'path': '/', 'stable_key': 'home'}]
+    incomplete = [{'inventory_position': 2, 'title': 'About', 'path': '/about', 'stable_key': 'about'}]
+    service.save_projects({pid: {
+        'path': str(root), 'pages': [],
+        'source_read_status': {'state': 'incomplete', 'failed_count': 1},
+        'inventory_failed_candidates': failed,
+        'inventory_incomplete_candidates': incomplete,
+    }})
+    error_detail = '候选识别失败，请重试。'
+    during_retry = {}
+
+    async def discover(*args, **kwargs):
+        during_retry.update(service.get_project(pid))
+        raise service.HTTPException(502, error_detail)
+
+    monkeypatch.setattr(service.page_analysis, 'discover', discover)
+
+    async def exercise():
+        owner = (service.workspace_data(), pid)
+        payload = service.AnalyzeInput(project_id=pid, scope='full')
+        await service.start_analysis_job(payload, SimpleNamespace(headers={}))
+        result = await service.analysis_jobs[owner]
+        service.analysis_jobs.pop(owner)
+        service.analysis_progress.pop(owner)
+        assert result == {'status': 'failed', 'detail': error_detail}
+        assert during_retry['inventory_job']['status'] == 'running'
+        assert during_retry['inventory_failed_candidates'] == failed
+        assert during_retry['inventory_incomplete_candidates'] == incomplete
+        reopened = service.get_project(pid)
+        assert reopened['inventory_job'] == {'status': 'failed', 'detail': error_detail}
+        assert reopened['inventory_failed_candidates'] == failed
+        assert reopened['inventory_incomplete_candidates'] == incomplete
+
+    asyncio.run(exercise())
+
+
 def test_summary_and_image_plan_gaps_survive_refresh_status(tmp_path, monkeypatch):
     pid = 'phase-gap-project'
     root = tmp_path / 'source'
