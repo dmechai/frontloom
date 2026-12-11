@@ -696,7 +696,7 @@ class WorkspaceTests(unittest.TestCase):
                 module.store(project, {"analysis": {"design_brief": "Shared design system for all pages."}})
                 plan_url = f"/api/implementation/{project}/plan"
                 apply_url = f"/api/implementation/{project}/apply"
-                self.assertEqual(client.post(plan_url).status_code, 403)
+                self.assertEqual(client.post(apply_url, json={"token": "unused"}).status_code, 403)
                 self.assertEqual(client.post("/api/projects", json={"path": tmp, "writable": True}).status_code, 200)
                 self.assertTrue(client.get("/api/projects").json()[0]["writable"])
                 page = client.post("/api/pages", json={"project_id": project, "title": "Home"}).json()["id"]
@@ -786,7 +786,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(css_source.read_text(), css_original.replace("--brand: #123456;", "--brand: #abcdef;"))
                 self.assertEqual(client.post(apply_url, json={"token": proposal["token"]}).status_code, 409)
 
-    def test_implementation_plan_initial_eta_handles_missing_progress_record(self):
+    def test_readonly_project_can_generate_proposal_but_cannot_write_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source_root = root / "source"
@@ -807,15 +807,16 @@ class WorkspaceTests(unittest.TestCase):
             reply = AsyncMock()
             with (
                 patch.object(module.settings, "allowed_project_roots", str(source_root)),
-                patch.object(module.settings, "writable_project_roots", str(source_root)),
+                patch.object(module.settings, "writable_project_roots", ""),
                 patch.object(module.settings, "data_dir", root / "data"),
                 patch.object(module, "implementation_progress", progress),
                 patch.object(module, "channel", return_value=("https://relay.example/v1", "test-key", "test-model", "responses")),
                 patch.object(module, "chat_with_channel", new=reply),
                 TestClient(module.app) as client,
             ):
-                project = client.post("/api/projects", json={"path": str(source_root), "writable": True}).json()["id"]
+                project = client.post("/api/projects", json={"path": str(source_root)}).json()["id"]
                 page_id = client.post("/api/pages", json={"project_id": project, "title": "Home", "path": "/"}).json()["id"]
+                implementation_url = f"/api/implementation/{project}"
                 response_payload = json.loads(response)
                 response_payload["coverage"]["page_id"] = page_id
                 reply.return_value = json.dumps(response_payload)
@@ -827,13 +828,29 @@ class WorkspaceTests(unittest.TestCase):
                 imported = client.post(f"/api/designs/import/{project}/{page_id}", content=image.getvalue(),
                                        headers={"Content-Type": "image/png"})
                 self.assertEqual(imported.status_code, 200, imported.text)
+                self.assertEqual(client.post(f"{implementation_url}/jobs").status_code, 409)
                 approved = client.post(f"/api/artifacts/{project}/{imported.json()['id']}/approve")
                 self.assertEqual(approved.status_code, 200, approved.text)
                 # A fresh progress map reproduces the first request, before any ETA record exists.
-                result = client.post(f"/api/implementation/{project}/plan")
+                result = client.post(f"{implementation_url}/plan")
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertIn("After", result.json()["diff"])
                 self.assertEqual(len(progress), 1)
+
+                started = client.post(f"{implementation_url}/jobs")
+                self.assertEqual(started.status_code, 202, started.text)
+                for _ in range(100):
+                    status = client.get(f"{implementation_url}/jobs").json()
+                    if status["status"] != "running":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(status["status"], "ready", status)
+                self.assertIn("After", status["proposal"]["diff"])
+                self.assertEqual(client.post(f"{implementation_url}/apply", json={"token": status["proposal"]["token"]}).status_code, 403)
+                self.assertEqual(client.post(f"{implementation_url}/restore").status_code, 403)
+                self.assertEqual(source.read_text(), "<main>Before</main>\n")
+                with patch.object(module.settings, "allowed_project_roots", str(root / "other")):
+                    self.assertEqual(client.post(f"{implementation_url}/jobs").status_code, 400)
 
     def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1191,6 +1208,10 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(created.status_code, 200, created.text)
                 project_id = created.json()["id"]
                 self.assertEqual(client.get(f"/api/projects/{project_id}").json()["source"]["indexed_files"], 0)
+                with patch.object(module.settings, "allowed_project_roots", str(Path.cwd())):
+                    no_source = client.post(f"/api/implementation/{project_id}/jobs")
+                self.assertEqual(no_source.status_code, 422, no_source.text)
+                self.assertIn("readable source", no_source.json()["detail"])
                 page_id = created.json()["pages"][0]["id"]
                 drafted = client.post(f"/api/pages/{project_id}/{page_id}/document")
                 self.assertEqual(drafted.status_code, 200, drafted.text)

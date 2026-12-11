@@ -2202,10 +2202,12 @@ def unresolved_implementation_conflicts(project: dict[str, Any], coverage: list[
     return list(pending.values())
 
 
-def implementation_project(project_id: str) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
+def implementation_project(project_id: str, *, require_write: bool = True) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
     project = project_record(project_id)
-    root = project_path(project_id)
-    if not project.get("writable") or not writable_root(root):
+    if not project.get("path"):
+        raise HTTPException(422, "Connect a project with readable source before generating a code proposal.")
+    root = permitted_path(project["path"])
+    if require_write and (not project.get("writable") or not writable_root(root)):
         raise HTTPException(403, "Reconnect the project with write permission from a writable mount.")
     pages = [page for page in project["pages"] if page.get("selected")]
     approved = {item["page_id"]: item for item in project["artifacts"] if review_is_current(project, item)}
@@ -2596,7 +2598,7 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
 
 
 async def logged_implementation_plan(project_id, text_channel, row):
-    project, root, designs = implementation_project(project_id)
+    project, root, designs = implementation_project(project_id, require_write=False)
     names, _ = inventory(root)
     pages = [page for page in project["pages"] if page.get("selected")]
     source = implementation_sources(root, names, pages)
@@ -2859,7 +2861,7 @@ implementation_jobs: dict[tuple[Path, str, str], asyncio.Task] = {}
 
 @app.post("/api/implementation/{project_id}/jobs", status_code=202)
 async def start_implementation_job(project_id: str, request: Request) -> dict[str, str]:
-    project, _, _ = implementation_project(project_id)
+    project, _, _ = implementation_project(project_id, require_write=False)
     key = implementation_job_key(project_id)
     plan_key = implementation_plan_file(project_id)
     previous = implementation_jobs.get(key)
