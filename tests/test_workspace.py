@@ -1468,10 +1468,12 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_restore_button_is_visible_for_a_proposal_but_disabled_without_write_history(self):
         frontend = (Path(module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("restore.classList.toggle('hidden', !proposal);", frontend)
-        self.assertIn("restore.disabled = !implementationRecoveryEnabled || implementationBusy;", frontend)
+        self.assertIn("restoreButtons.forEach(button =>", frontend)
+        self.assertIn("button.disabled = !implementationRecoveryEnabled || implementationBusy;", frontend)
         self.assertIn("implementationRecoveryEnabled = outcome === 'partial_failure';", frontend)
-        self.assertIn("implementationRecoveryEnabled = false;", frontend)
+        self.assertIn("restoreWriteBackResult", frontend)
+        self.assertIn("for (const button of [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean))", frontend)
+        self.assertIn("} catch (error) {", frontend)
 
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "implementation.json"

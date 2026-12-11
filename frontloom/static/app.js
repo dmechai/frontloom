@@ -4518,9 +4518,11 @@ function renderHandoff() {
   implementationText('implementationTargets', selected.length ? selected.map(page => page.path ? `${page.title} · ${page.path}` : page.title).join(tr('、', ', ')) : project?.analysis?.target_page || '—');
   implementationText('handoffIntro', project ? tr(`已确认 ${approved}/${selected.length} 个所选内容单元。方案使用已确认设计稿、功能文档和相关源码片段。生成不会写入项目。`, `${approved}/${selected.length} selected content units approved. The proposal uses approved designs, briefs, and relevant source excerpts. Generating does not write to the project.`) : tr('连接项目并确认所选内容单元的设计稿后，即可在此交接审阅。', 'Connect a project and approve the selected designs to start handoff.'));
   const inputs = $('implementationInputTags');
-  const restore = $('restoreWriteBack');
-  restore.classList.toggle('hidden', !proposal);
-  restore.disabled = !implementationRecoveryEnabled || implementationBusy;
+  const restoreButtons = [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean);
+  restoreButtons.forEach(button => {
+    button.classList.toggle('hidden', !proposal);
+    button.disabled = !implementationRecoveryEnabled || implementationBusy;
+  });
   const basis = proposal ? proposal.inputs?.approved : implementationInputs().approved;
   const labels = (basis || []).map(([title, version]) => tr(`${title} · 第 ${version} 版`, `${title} · Version ${version}`));
   inputs.replaceChildren(...labels.map(label => node('li', label)));
@@ -5229,8 +5231,10 @@ async function withImplementationProgress(message, action, operation = 'generate
         : outcome === 'partial_failure' ? tr('部分写回失败，请检查受影响的文件。', 'Partial write failure: check the affected files.')
           : tr('写回未完成', 'Write did not complete'));
       implementationRecoveryEnabled = outcome === 'partial_failure';
-      $('restoreWriteBack').classList.toggle('hidden', !implementation);
-      $('restoreWriteBack').disabled = !implementationRecoveryEnabled;
+      [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean).forEach(button => {
+        button.classList.toggle('hidden', !implementation);
+        button.disabled = !implementationRecoveryEnabled;
+      });
     } else if (operation === 'generate' && outcome === 'cancelled') {
       progress.classList.remove('hidden');
       meter.hidden = true;
@@ -5246,17 +5250,17 @@ async function withImplementationProgress(message, action, operation = 'generate
   }
 }
 
-$('restoreWriteBack').onclick = async () => {
+for (const button of [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean)) button.onclick = async () => {
   if (!project || !await frontloomConfirm(tr('将恢复写回前保存的文件版本。确认继续？', 'Restore the saved pre-write versions of the affected files?'))) return;
-  const button = $('restoreWriteBack');
-  button.disabled = true;
+  const buttons = [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean);
+  buttons.forEach(item => { item.disabled = true; });
   try {
     await api(`/implementation/${enc(project.id)}/restore`, {method: 'POST'});
-    button.classList.add('hidden');
+    buttons.forEach(item => { item.classList.add('hidden'); });
     notice($('implementationFeedback'), tr('已恢复到写回前。', 'Files restored to their pre-write versions.'));
   } catch (error) {
     notice($('implementationFeedback'), error.message || tr('恢复失败，请联系管理员。', 'Restore failed. Contact the administrator.'));
-  } finally { button.disabled = false; }
+  } finally { buttons.forEach(item => { item.disabled = false; }); }
 };
 
 function implementationJobStatus(id) {
@@ -5326,7 +5330,7 @@ async function restoreImplementation(id, manual = false) {
       implementationFile = 0;
     }
     implementationGenerationIssue = undefined;
-
+  } catch (error) {
     if (project !== owner) return;
     if (!manual && [403, 404].includes(error.status)) return;
     const kind = implementationFailureKind(error);
