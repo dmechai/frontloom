@@ -515,7 +515,7 @@ class WorkspaceTests(unittest.TestCase):
                     return edited_response
 
                 upstream.__aenter__.return_value.request.side_effect = edit
-                with patch.object(module.settings, "model_api_key", "test-only"), patch.object(module.httpx, "AsyncClient", return_value=upstream):
+                with patch.object(module.settings, "model_api_key", "test-only"), patch.object(module.settings, "image_model_api_key", "test-only"), patch.object(module.httpx, "AsyncClient", return_value=upstream):
                     revision_result = client.post("/api/designs/generate", json=revised_request)
                 self.assertEqual(revision_result.status_code, 200)
                 revision = revision_result.json()
