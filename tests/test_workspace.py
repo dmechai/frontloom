@@ -852,6 +852,57 @@ class WorkspaceTests(unittest.TestCase):
                 with patch.object(module.settings, "allowed_project_roots", str(root / "other")):
                     self.assertEqual(client.post(f"{implementation_url}/jobs").status_code, 400)
 
+    def test_implementation_job_stuck_at_model_request_can_time_out_and_be_cancelled(self):
+        async def stalled_relay(*args, **kwargs):
+            await module.asyncio.Event().wait()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project_id = "0123456789ab"
+            source = root / "index.html"
+            source.write_text("<main>Before</main>")
+            image = root / "data" / "projects" / project_id / "design.png"
+            image.parent.mkdir(parents=True)
+            Image.new("RGB", (8, 8)).save(image)
+            project = {"pages": [{"id": "home", "title": "Home", "path": "/", "selected": True}]}
+            designs = [{"id": "design", "page_id": "home", "filename": image.name}]
+            relay = AsyncMock(side_effect=stalled_relay)
+            jobs_url = f"/api/implementation/{project_id}/jobs"
+            with (
+                patch.object(module.settings, "data_dir", root / "data"),
+                patch.object(module.settings, "isolate_browser_workspaces", False),
+                patch.object(module, "project_record", return_value=project),
+                patch.object(module, "implementation_project", return_value=(project, root, designs)),
+                patch.object(module, "implementation_jobs", {}),
+                patch.object(module, "implementation_progress", {}),
+                patch.object(module, "channel", return_value=("https://relay.example/v1", "test-key", "test-model", "openai")),
+                patch.object(module, "send_relay", relay),
+                TestClient(module.app) as client,
+            ):
+                with patch.object(module, "IMPLEMENTATION_PAGE_TIMEOUT_SECONDS", 0.05):
+                    self.assertEqual(client.post(jobs_url).status_code, 202)
+                    for _ in range(100):
+                        status = client.get(jobs_url).json()
+                        if status["status"] != "running":
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(status["status"], "failed", status)
+                    self.assertIn("响应超时", status["detail"])
+                    relay.assert_awaited_once()
+
+                self.assertEqual(client.post(jobs_url).status_code, 202)
+                for _ in range(100):
+                    status = client.get(jobs_url).json()
+                    if status.get("stage") == "model_request":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(status.get("stage"), "model_request", status)
+                cancelled = client.post(f"{jobs_url}/cancel")
+                self.assertEqual(cancelled.status_code, 200, cancelled.text)
+                self.assertEqual(cancelled.json(), {"status": "cancelled", "completed": 0, "total": 1})
+                self.assertEqual(client.get(jobs_url).json()["status"], "cancelled")
+                self.assertEqual(source.read_text(), "<main>Before</main>")
+
     def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

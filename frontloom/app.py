@@ -400,7 +400,7 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
 
 async def send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs):
     if validate_destination or settings.isolate_browser_workspaces:
-        addresses = relay_addresses(url)
+        addresses = await asyncio.to_thread(relay_addresses, url)
         origin = httpx.URL(url)
         url = str(origin.copy_with(host=addresses[0]))
         # Use the validated address for the connection and the original hostname for TLS and HTTP.
@@ -2587,6 +2587,10 @@ def page_implementation_context(
     return context
 
 
+# An HTTP read timeout only limits inactivity. Bound the total model wait per page.
+IMPLEMENTATION_PAGE_TIMEOUT_SECONDS = 240
+
+
 @app.post("/api/implementation/{project_id}/plan")
 async def plan_implementation(project_id: str, request: Request) -> dict[str, Any]:
     return await generate_implementation_plan(project_id, channel(request, "text"))
@@ -2722,10 +2726,16 @@ async def logged_implementation_plan(project_id, text_channel, row):
         page_changes = None
         page_coverage = None
         page_edits = None
+        model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
         for attempt in range(4):
             with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
                           page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
-                result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                try:
+                    async with asyncio.timeout_at(model_deadline):
+                        result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                except TimeoutError as exc:
+                    implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))
+                    raise HTTPException(504, f"页面「{page['title']}」的文本模型响应超时。请重试，或在模型设置中换用响应更快的模型。") from exc
                 if unit is not None:
                     unit['response'] = result
                 try:
@@ -2909,7 +2919,7 @@ async def run_implementation_job(project_id: str, text_channel: ChannelConfig) -
 
 
 @app.post("/api/implementation/{project_id}/jobs/cancel")
-async def cancel_implementation_job(project_id: str) -> dict[str, str]:
+async def cancel_implementation_job(project_id: str) -> dict[str, str | int]:
     project_record(project_id)
     key = implementation_plan_file(project_id)
     task = implementation_jobs.get(implementation_job_key(project_id))
