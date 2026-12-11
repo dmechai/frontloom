@@ -378,27 +378,30 @@ def gemini_url(base: str, model: str) -> str:
     return f"{versioned_base(base, 'v1beta')}/models/{model_id}:generateContent"
 
 
-async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, check_status: bool = True, raw_transport_errors: bool = False, **kwargs: Any) -> httpx.Response:
+async def relay_request(method: str, url: str, timeout: int, *, validate_destination: bool = False, check_status: bool = True, raw_transport_errors: bool = False, stream_protocol: str | None = None, **kwargs: Any) -> httpx.Response:
     parent = run_logs.active.get()
     if parent is not None and method == 'POST':
         prompt = kwargs.get('json', kwargs.get('data'))
         with run_span(parent['task_type'], parent['project_id'], 'relay', model=parent['model'],
                       page_id=parent.get('page_id'), prompt=prompt) as row:
             with run_logs.measure('model_ms'):
-                response = await send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs)
-            row.update(response=response.text, http_status=response.status_code)
+                response = await send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs, stream_protocol)
+            text = response.extensions.get('frontloom_streamed_text')
+            if text is None and response.is_stream_consumed:
+                text = response.text
+            row.update(response=text, http_status=response.status_code)
             if not response.is_success:
                 row['error'] = f'HTTP {response.status_code}'
             if check_status:
                 check_relay_response(response)
             return response
-    response = await send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs)
+    response = await send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs, stream_protocol)
     if check_status:
         check_relay_response(response)
     return response
 
 
-async def send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs):
+async def send_relay(method, url, timeout, validate_destination, raw_transport_errors, kwargs, stream_protocol=None):
     if validate_destination or settings.isolate_browser_workspaces:
         addresses = await asyncio.to_thread(relay_addresses, url)
         origin = httpx.URL(url)
@@ -408,7 +411,22 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
         kwargs["extensions"] = {"sni_hostname": origin.raw_host.decode("ascii")}
     try:
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            response = await client.request(method, url, **kwargs)
+            if stream_protocol is None:
+                return await client.request(method, url, **kwargs)
+            kwargs["headers"] = {**kwargs.get("headers", {}), "Accept": "text/event-stream, application/json"}
+            async with client.stream(method, url, **kwargs) as response:
+                if response.is_success and "text/event-stream" in response.headers.get("content-type", "").lower():
+                    implementation_log("model_stream_opened", http_status=response.status_code)
+                    parser = RelayEventText(stream_protocol)
+                    async for line in response.aiter_lines():
+                        parser.feed(line)
+                        if parser.finished:
+                            break
+                    response.extensions["frontloom_streamed_text"] = parser.text()
+                elif response.status_code not in {502, 503, 504, 524}:
+                    # Keep JSON responses and protocol-fallback error details readable.
+                    await response.aread()
+                return response
     except httpx.TimeoutException as exc:
         if raw_transport_errors:
             raise
@@ -417,7 +435,6 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
         if raw_transport_errors:
             raise
         raise HTTPException(504, "模型中继连接失败，请检查网络和服务状态。") from exc
-    return response
 
 
 def check_relay_response(response: httpx.Response) -> None:
@@ -483,22 +500,25 @@ class RelayStreamInterrupted(HTTPException):
         super().__init__(502, f"上游中继中断了模型生成：{detail}")
 
 
-def streamed_text(response: httpx.Response, protocol: str) -> str:
-    chunks = []
-    finished = False
-    for line in response.iter_lines():
+class RelayEventText:
+    def __init__(self, protocol: str):
+        self.protocol = protocol
+        self.chunks: list[str] = []
+        self.finished = False
+
+    def feed(self, line: str) -> None:
         if not line.startswith("data:"):
-            continue
+            return
         data = line[5:].strip()
         if data == "[DONE]":
-            finished = True
-            continue
+            self.finished = True
+            return
         if not data:
-            continue
+            return
         try:
             event = json.loads(data)
         except json.JSONDecodeError as exc:
-            if any(chunks):
+            if any(self.chunks):
                 raise RelayStreamInterrupted("收到部分内容后，事件数据不完整。") from exc
             raise
         event_error = event.get("error")
@@ -510,35 +530,45 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
             suffix = f" ({code})" if code else ""
             raise RelayStreamInterrupted(f"{(detail or 'unknown upstream error')[:500]}{suffix}")
         if event.get("type") in {"response.completed", "message_stop"}:
-            finished = True
-        if protocol == "responses" and event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
+            self.finished = True
+        if self.protocol == "responses" and event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
             response_event = event.get("response", {})
-            implementation_end_reason.set(response_event.get("incomplete_details", {}).get("reason") or response_event.get("status") or event.get("type"))
+            implementation_end_reason.set((response_event.get("incomplete_details") or {}).get("reason") or response_event.get("status") or event.get("type"))
         if event.get("type") == "message_stop":
             implementation_end_reason.set(event.get("stop_reason"))
-        elif protocol == "anthropic" and event.get("type") == "message_delta":
+        elif self.protocol == "anthropic" and event.get("type") == "message_delta":
             implementation_end_reason.set(event.get("delta", {}).get("stop_reason"))
-        if protocol == "responses" and event.get("type") == "response.output_text.delta":
-            chunks.append(event["delta"])
-        elif protocol == "anthropic" and event.get("type") == "content_block_delta":
+        if self.protocol == "responses" and event.get("type") == "response.output_text.delta":
+            self.chunks.append(event["delta"])
+        elif self.protocol == "anthropic" and event.get("type") == "content_block_delta":
             delta = event["delta"]
             if delta.get("type") == "text_delta":
-                chunks.append(delta["text"])
-        elif protocol == "gemini":
+                self.chunks.append(delta["text"])
+        elif self.protocol == "gemini":
             for candidate in event.get("candidates", [])[:1]:
                 if candidate.get("finishReason"):
+                    self.finished = True
                     implementation_end_reason.set(candidate["finishReason"])
-                chunks.extend(part["text"] for part in candidate.get("content", {}).get("parts", [])
-                              if "text" in part and not part.get("thought"))
-        elif protocol == "openai":
+                self.chunks.extend(part["text"] for part in candidate.get("content", {}).get("parts", [])
+                                   if "text" in part and not part.get("thought"))
+        elif self.protocol == "openai":
             for choice in event.get("choices", [])[:1]:
                 if choice.get("finish_reason"):
-                    finished = True
+                    self.finished = True
                     implementation_end_reason.set(choice["finish_reason"])
-                chunks.append(choice.get("delta", {}).get("content") or "")
-    if protocol != "gemini" and any(chunks) and not finished:
-        raise RelayStreamInterrupted("收到部分内容后，数据流提前结束。")
-    return "".join(chunks)
+                self.chunks.append(choice.get("delta", {}).get("content") or "")
+
+    def text(self, *, require_completion: bool = True) -> str:
+        if require_completion and any(self.chunks) and not self.finished:
+            raise RelayStreamInterrupted("收到部分内容后，数据流提前结束。")
+        return "".join(self.chunks)
+
+
+def streamed_text(response: httpx.Response, protocol: str) -> str:
+    parser = RelayEventText(protocol)
+    for line in response.iter_lines():
+        parser.feed(line)
+    return parser.text(require_completion=protocol != "gemini")
 
 
 async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any], protocol: str) -> httpx.Response:
@@ -552,7 +582,9 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
                     if progress.get("task_id") == task_id:
                         progress.update({"stage": "model_request", "updated_at": now})
                 implementation_log("model_request_started", retry_count=attempt)
-            response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False, raw_transport_errors=True)
+            stream_protocol = protocol if implementation_page_context.get() else None
+            response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False,
+                                           raw_transport_errors=True, stream_protocol=stream_protocol)
             if implementation_task_context.get():
                 implementation_log("model_http_response", http_status=response.status_code, retry_count=attempt)
             if response.status_code in {502, 503, 504, 524}:
@@ -570,6 +602,8 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
             if implementation_task_context.get():
                 implementation_log("model_http_failure", retry_count=attempt, error_type=type(exc).__name__)
             raise HTTPException(504, f"网络连接错误：{exc.__class__.__name__}") from exc
+        except RelayStreamInterrupted:
+            raise
         except HTTPException as exc:
             if exc.status_code not in {502, 503, 504}:
                 raise
@@ -654,12 +688,15 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
                 payload = {"model": model, "input": responses_input, "stream": True}
                 response = await relay_chat_with_retries(url, headers, payload, response_protocol)
             check_relay_response(response)
-            if "text/event-stream" in response.headers.get("content-type", ""):
-                text = streamed_text(response, response_protocol)
-                if text.strip():
-                    if implementation_task_context.get():
-                        implementation_log("model_response", elapsed_ms=round((time.monotonic() - started) * 1000), input_bytes=input_bytes, output_bytes=len(text.encode("utf-8")), http_status=response.status_code, end_reason=implementation_end_reason.get() or "not_exposed_by_provider_stream", parse_result="text")
-                    return text
+            text = response.extensions.get("frontloom_streamed_text")
+            if text is not None or "text/event-stream" in response.headers.get("content-type", ""):
+                if text is None:
+                    text = streamed_text(response, response_protocol)
+                if not text.strip():
+                    raise HTTPException(502, "Text relay returned no usable text.")
+                if implementation_task_context.get():
+                    implementation_log("model_response", elapsed_ms=round((time.monotonic() - started) * 1000), input_bytes=input_bytes, output_bytes=len(text.encode("utf-8")), http_status=response.status_code, end_reason=implementation_end_reason.get() or "not_exposed_by_provider_stream", parse_result="text")
+                return text
             result = response.json()
             if response_protocol == "gemini":
                 parts = result["candidates"][0]["content"]["parts"]
@@ -669,7 +706,7 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
                 implementation_end_reason.set(result.get("stop_reason"))
                 text = "".join(part["text"] for part in result["content"] if part.get("type") == "text")
             elif response_protocol == "responses":
-                implementation_end_reason.set(result.get("incomplete_details", {}).get("reason") or result.get("status"))
+                implementation_end_reason.set((result.get("incomplete_details") or {}).get("reason") or result.get("status"))
                 text = "".join(part["text"] for item in result["output"] if item.get("type") == "message" for part in item["content"] if part.get("type") == "output_text")
             else:
                 implementation_end_reason.set(result["choices"][0].get("finish_reason"))

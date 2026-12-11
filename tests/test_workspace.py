@@ -266,6 +266,86 @@ class WorkspaceTests(unittest.TestCase):
         retries = [json.loads(record.getMessage()) for record in logs.records if '"model_stream_retry"' in record.getMessage()]
         self.assertEqual([(event["task_id"], event["retry_count"]) for event in retries], [("retry-id", 1)])
 
+    def test_writeback_consumes_live_events_and_closes_after_completion(self):
+        async def exercise():
+            class LiveStream(module.httpx.AsyncByteStream):
+                closed = False
+
+                async def __aiter__(self):
+                    yield b': heartbeat\n\ndata: {"type":"response.output_text.delta","delta":"com'
+                    yield b'plete"}\n\ndata: {"type":"response.completed","response":{"incomplete_details":null}}\n\n'
+                    raise AssertionError("The client waited for EOF after the completion event")
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = LiveStream()
+
+            async def relay(request):
+                self.assertEqual(request.headers["accept"], "text/event-stream, application/json")
+                self.assertIs(json.loads(request.content)["stream"], True)
+                self.assertTrue(request.url.path.endswith("/responses"))
+                return module.httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
+
+            client = module.httpx.AsyncClient(transport=module.httpx.MockTransport(relay))
+            token = module.implementation_page_context.set("page")
+            try:
+                with patch.object(module.httpx, "AsyncClient", return_value=client):
+                    result = await module.chat_with_channel([], ("https://relay.test", "key", "model", "responses"))
+            finally:
+                module.implementation_page_context.reset(token)
+            self.assertEqual(result, "complete")
+            self.assertTrue(stream.closed)
+
+        module.asyncio.run(exercise())
+
+    def test_writeback_live_stream_preserves_http_and_interruption_retries(self):
+        async def exercise():
+            class LiveStream(module.httpx.AsyncByteStream):
+                def __init__(self, body):
+                    self.body = body
+                    self.closed = False
+
+                async def __aiter__(self):
+                    yield self.body
+
+                async def aclose(self):
+                    self.closed = True
+
+            streams = [
+                LiveStream(b"Gateway timeout"),
+                LiveStream(b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'),
+                LiveStream(b'data: {"choices":[{"delta":{"content":"complete"}}]}\n\ndata: [DONE]\n\n'),
+            ]
+            responses = iter(zip((524, 200, 200), streams))
+
+            async def relay(request):
+                status, stream = next(responses)
+                return module.httpx.Response(status, headers={"Content-Type": "text/event-stream"}, stream=stream)
+
+            def new_client(**kwargs):
+                return client_type(transport=module.httpx.MockTransport(relay), **kwargs)
+
+            client_type = module.httpx.AsyncClient
+            token = module.implementation_page_context.set("page")
+            try:
+                with (
+                    tempfile.TemporaryDirectory() as tmp,
+                    patch.object(module.settings, "data_dir", Path(tmp)),
+                    patch.object(module.settings, "enable_run_logs", True),
+                    patch.object(module.httpx, "AsyncClient", side_effect=new_client),
+                    patch.object(module.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+                    module.run_span("代码生成", "stream-test", "page_attempt"),
+                ):
+                    result = await module.chat_with_channel([], ("https://relay.test", "key", "model", "openai"))
+                self.assertEqual([call.args[0] for call in sleep.await_args_list], [1.5, 1])
+            finally:
+                module.implementation_page_context.reset(token)
+            self.assertEqual(result, "complete")
+            self.assertTrue(all(stream.closed for stream in streams))
+
+        module.asyncio.run(exercise())
+
     def test_writeback_retry_limits_by_transport_phase(self):
         for failure, attempts in [(module.httpx.ReadError("reset"), 2), (module.httpx.ConnectError("DNS"), 1), (module.httpx.ConnectTimeout("timeout"), 1)]:
             with self.subTest(error=type(failure).__name__), patch.object(module.httpx.AsyncClient, "request", new_callable=AsyncMock, side_effect=failure) as request, patch.object(module.asyncio, "sleep", new_callable=AsyncMock) as sleep:
