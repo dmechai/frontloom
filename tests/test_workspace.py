@@ -560,14 +560,15 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(response.json()['brief_revision'], saved['brief_revision'])
                 self.assertEqual(saved['features'], page['features'])
 
-    def test_slow_page_brief_returns_a_scoped_job_and_saves_after_post(self):
+    def test_slow_regeneration_of_long_page_brief_preserves_original_and_saves_after_post(self):
         with tempfile.TemporaryDirectory() as tmp:
             release = Event()
+            original = '# 原简报\n\n' + ('用户保存的要求。\n' * 2600) + '末尾的手工编辑。'
 
             async def chat(*args):
                 if not await asyncio.to_thread(release.wait, 5):
                     raise AssertionError('The test did not release the pending model call')
-                return '# 后台生成的简报'
+                return '新增要求：显示保存失败状态。'
 
             mock_chat = AsyncMock(side_effect=chat)
             with (
@@ -580,7 +581,10 @@ class WorkspaceTests(unittest.TestCase):
                 project = client.post('/api/projects/scratch', json={'title': '首页', 'purpose': '展示产品入口'}).json()
                 project_id = project['id']
                 page_id = project['pages'][0]['id']
-                url = f'/api/pages/{project_id}/{page_id}/document'
+                page_url = f'/api/pages/{project_id}/{page_id}'
+                saved_before = client.patch(page_url, json={'document': original})
+                self.assertEqual(saved_before.status_code, 200, saved_before.text)
+                url = f'{page_url}/document'
                 started = client.post(url)
                 self.assertEqual(started.status_code, 202)
                 job_id = started.json()['job_id']
@@ -589,16 +593,27 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.post(url).json()['job_id'], job_id)
                 with TestClient(module.app) as other:
                     self.assertEqual(other.get(status_url).status_code, 404)
-                self.assertEqual(client.get(f'/api/projects/{project_id}').json()['pages'][0]['document'], '')
+                self.assertEqual(client.get(f'/api/projects/{project_id}').json()['pages'][0]['document'], original)
                 release.set()
                 deadline = time.monotonic() + 3
                 while (finished := client.get(status_url)).status_code == 202 and time.monotonic() < deadline:
                     time.sleep(0.01)
                 self.assertEqual(finished.status_code, 200, finished.text)
                 saved = client.get(f'/api/projects/{project_id}').json()['pages'][0]
-                self.assertEqual(saved['document'], '# 后台生成的简报')
+                self.assertEqual(saved['document'], original + '\n\n---\n\n## 本次简报更新\n\n新增要求：显示保存失败状态。')
+                self.assertNotEqual(saved['brief_revision'], saved_before.json()['brief_revision'])
                 self.assertEqual(finished.json()['document'], saved['document'])
+                self.assertEqual(finished.json()['brief_revision'], saved['brief_revision'])
                 mock_chat.assert_awaited_once()
+                prompt = mock_chat.await_args.args[0]
+                self.assertLessEqual(module.size(prompt), module.DOCUMENT_LIMIT)
+                self.assertEqual(json.loads(prompt[1]['content'])['page']['document_excerpt'], original[:1000])
+                self.assertNotIn('末尾的手工编辑', prompt[1]['content'])
+                logs = next((Path(tmp) / 'logs').glob('run-*.jsonl')).read_text().splitlines()
+                rows = [json.loads(line) for line in logs]
+                trace = next(row for row in rows if row.get('job_id') == job_id and row['event'] == 'finished')
+                self.assertIsNone(trace['error'])
+                self.assertGreater(trace['write_ms'], 0)
 
     def test_brief_canvas_import_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
