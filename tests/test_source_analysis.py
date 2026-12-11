@@ -447,6 +447,26 @@ def test_candidate_location(tmp_path, caplog, row, field, reason, source):
     assert '私密样例' not in caplog.text + exc.value.detail
 
 
+def test_reconcile_skips_only_source_proven_in_page_panels(tmp_path):
+    (tmp_path / "index.html").write_text(
+        '<main><h1>首页</h1><section id="briefsPagePanel">文档</section></main>')
+    (tmp_path / "other.html").write_text('<section id="independentPanel">独立</section>')
+    index = Index.scan(tmp_path)
+    local = [
+        {"route": "/", "title": "首页", "panelId": "", "sources": ["index.html"]},
+        {"route": "/", "title": "文档", "panelId": "briefsPagePanel", "sources": ["index.html"]},
+        {"route": "/other", "title": "其他页", "panelId": "", "sources": ["other.html"]},
+        {"route": "/other", "title": "可独立模块", "panelId": "independentPanel", "sources": ["other.html"]},
+    ]
+    skipped = []
+    pages = analysis.reconcile(index, [
+        {"route": "/#/orders", "title": "订单路由", "panelId": "", "sources": ["index.html"]},
+    ], local, skipped=skipped)
+    assert [page["path"] for page in pages] == ["/#/orders", "/", "/other", "/other#independentPanel"]
+    assert [item["path"] for item in skipped] == ["/#briefsPagePanel"]
+    assert "index.html" in skipped[0]["reason"]
+
+
 def test_candidate_route_boundary_and_fragment(tmp_path):
     (tmp_path / 'index.html').write_text('<main><section id="cartPanel"></section></main>')
     index = Index.scan(tmp_path)

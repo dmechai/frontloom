@@ -435,6 +435,17 @@ function renderInventoryOverview() {
   const unchecked = tr('未检查', 'Not checked');
   implementationText('inventoryReadState', source === 'readable' ? tr('可读', 'Readable') : source === 'unreadable' ? tr('不可读', 'Unreadable') : unchecked);
   implementationText('inventoryWriteState', typeof project?.writable === 'boolean' ? projectAccessLabel(project.writable) : unchecked);
+  const skipped = project?.inventory_skipped_panels || [];
+  const skippedDetails = $('inventorySkippedPanels');
+  skippedDetails.hidden = skipped.length === 0;
+  implementationText('inventorySkippedSummary', skipped.length
+    ? tr(`已跳过 ${skipped.length} 个页内面板（展开查看原因）`, `Skipped ${skipped.length} in-page panels (expand for details)`)
+    : '');
+  $('inventorySkippedList').replaceChildren(...skipped.map(item => {
+    const row = node('li', '');
+    row.append(node('span', `${item.title} · ${item.path}`), node('span', item.reason));
+    return row;
+  }));
   const list = $('inventoryDocumentList');
   const documents = selected.map(page => {
     const key = briefKey(project.id, page.id);
@@ -5209,9 +5220,10 @@ async function withImplementationProgress(message, action, operation = 'generate
     if (state && Number.isFinite(state.total) && state.total > 0 && Number.isFinite(state.completed) && state.completed >= 0 && state.completed <= state.total) {
       meter.max = state.total;
       meter.value = state.completed;
-      const page = state.page ? ` · ${state.page}` : '';
+      const active = Number.isFinite(state.active) ? state.active : 0;
+      const activeText = tr(` · 进行中 ${active} 页`, ` · ${active} in progress`);
       const eta = state.eta_seconds != null ? tr(` · 预计还需约 ${Math.ceil(state.eta_seconds / 60)} 分钟`, ` · about ${Math.ceil(state.eta_seconds / 60)} min remaining`) : tr(' · 正在估算剩余时间', ' · estimating remaining time');
-      implementationText('implementationProgressText', tr(`${message} 已完成 ${state.completed}/${state.total} 个页面/步骤${page}${eta}`, `${message} ${state.completed}/${state.total} pages/steps complete${page}${eta}`));
+      implementationText('implementationProgressText', tr(`${message} 已完成 ${state.completed}/${state.total} 页${activeText}${eta}`, `${message} ${state.completed}/${state.total} pages complete${activeText}${eta}`));
       updateImplementationPlanTask();
     }
   };
@@ -5402,7 +5414,7 @@ $('planGenerate').onclick = async () => {
   implementationText('implementationFeedback', '');
   try {
     const result = await withImplementationProgress(
-      tr('正在逐个内容单元生成并检查代码方案…', 'Generating and checking changes one content unit at a time…'),
+      tr('正在并发生成独立页面，并按顺序检查代码方案…', 'Generating independent pages concurrently, then checking proposals in order…'),
       async update => {
         try {
           await api(`/implementation/${enc(id)}/jobs`, {method: 'POST', signal: AbortSignal.timeout(15000)}, 'text');

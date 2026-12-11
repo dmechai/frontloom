@@ -78,7 +78,7 @@ def normalized_route(index, raw):
     return base + sep + fragment
 
 
-def reconcile(index, proposed, local, *, log=None):
+def reconcile(index, proposed, local, *, log=None, skipped=None):
     merged = {}
 
     def invalid(source, number, field, reason, status=502):
@@ -157,9 +157,39 @@ def reconcile(index, proposed, local, *, log=None):
 
     # 本地条目也用于核对模型候选，先校验再引用，合并时仍保持模型在前。
     local = [checked(row, "本地", n) for n, row in enumerate(local, 1)]
+
+    def page_interior_panel(row):
+        """只在同一索引源码同时证明了真实页面和页内面板时过滤。"""
+        raw = normalized_route(index, row["route"])
+        base, sep, fragment = raw.partition("#")
+        panel = row["panelId"] or fragment
+        if not panel or fragment.startswith("/"):
+            return None
+        for page in local:
+            if page["panelId"] or page["route"] != route(base):
+                continue
+            shared = set(row["sources"]) & set(page["sources"])
+            for name in shared:
+                info = index.files.get(name, {})
+                if panel in info.get("panels", {}) and info.get("panel_in_main", {}).get(panel) is True:
+                    return {"path": address(route(base), panel), "title": row["title"],
+                            "reason": f"{name} 同时包含主页面与该面板，源码将其标记为页内状态"}
+        return None
+
     for n, row in enumerate(proposed, 1):
-        add(checked(row, "模型汇总", n, local), "模型汇总", n)
+        checked_row = checked(row, "模型汇总", n, local)
+        omitted = page_interior_panel(checked_row)
+        if omitted:
+            if skipped is not None:
+                skipped.append(omitted)
+            continue
+        add(checked_row, "模型汇总", n)
     for n, row in enumerate(local, 1):
+        omitted = page_interior_panel(row)
+        if omitted:
+            if skipped is not None:
+                skipped.append(omitted)
+            continue
         add(row, "本地", n)
     return list(merged.values())
 
@@ -220,7 +250,7 @@ DISCOVERY_BATCH_TIMEOUT_SECONDS = 60
 DISCOVERY_CONCURRENCY = 5
 
 
-async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY):
+async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None):
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
               "利用路由、导航挂载、标题与主区域，不把普通弹框作为页面。同一路由下独立面板分别返回，逐字照抄 panelId；"
@@ -247,7 +277,11 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
     # Publish locally verified route/panel entries before any model call. This is
     # the selectable inventory; model discovery and source analysis enrich it later.
     if on_batch:
-        on_batch(reconcile(index, [], local, log=run.log))
+        initial_skipped = []
+        initial = reconcile(index, [], local, log=run.log, skipped=initial_skipped)
+        on_batch(initial)
+        if on_skipped:
+            on_skipped(initial_skipped)
 
     semaphore = asyncio.Semaphore(concurrency)
 
@@ -291,9 +325,12 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
         run.log(stage="page_discovery", fallback="local_index_entries",
                 local_candidate_count=len(local), failed_batches=len(discovery_failures))
     repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
-    candidates = reconcile(index, proposed, local, log=run.log)
+    skipped = []
+    candidates = reconcile(index, proposed, local, log=run.log, skipped=skipped)
     if on_batch:
         on_batch(candidates)
+    if on_skipped:
+        on_skipped(skipped)
     return candidates, repaired
 
 

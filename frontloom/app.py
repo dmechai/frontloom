@@ -1258,6 +1258,10 @@ async def logged_inventory(payload, request, row):
         analysis_progress[(workspace_data(), pid)]["stage"] = "page_discovery"
         preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
                       for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
+        skipped_panels = []
+        def save_skipped_panels(items):
+            skipped_panels[:] = items
+            store(pid, {"inventory_skipped_panels": items})
         def save_discovery_batch(proposed):
             directory = source_directory(pid)
             save_json(directory / "candidates.json", proposed)
@@ -1274,7 +1278,7 @@ async def logged_inventory(payload, request, row):
                            response={"proposed_candidate_count": len(proposed)})
         pages, repaired_titles = await page_analysis.discover(
             run, index, task, on_batch=save_discovery_batch,
-            concurrency=settings.discovery_concurrency,
+            concurrency=settings.discovery_concurrency, on_skipped=save_skipped_panels,
         )
         directory = source_directory(pid)
         with run_logs.measure('write_ms'):
@@ -1558,6 +1562,7 @@ async def logged_inventory(payload, request, row):
                                      "failed_candidates": progress["failed"]},
                     inventory_gaps=phase_gaps)
         store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
+                    "inventory_skipped_panels": skipped_panels,
                     "inventory_incomplete_candidates": incomplete_candidates,
                     "inventory_failed_candidates": failed_candidates, "inventory_gaps": phase_gaps,
                     "source_read_status": {"state": state, "detail": detail,
@@ -2764,6 +2769,28 @@ def page_implementation_context(
 
 # An HTTP read timeout only limits inactivity. Bound the total model wait per page.
 IMPLEMENTATION_PAGE_TIMEOUT_SECONDS = 480
+PLAN_GENERATION_CONCURRENCY = 2
+
+
+def plan_parallel_indices(paths_by_page):
+    usage = {}
+    for paths in paths_by_page:
+        for path in paths:
+            usage[path] = usage.get(path, 0) + 1
+    return [index for index, paths in enumerate(paths_by_page)
+            if not any(usage[path] > 1 for path in paths)]
+
+
+async def gather_plan_pages(awaitables):
+    tasks = [asyncio.create_task(awaitable) for awaitable in awaitables]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 @app.post("/api/implementation/{project_id}/plan")
@@ -2771,9 +2798,16 @@ async def plan_implementation(project_id: str, request: Request) -> dict[str, An
     return await generate_implementation_plan(project_id, channel(request, "text"))
 
 
+implementation_generation_locks: dict[tuple[Path, str], asyncio.Lock] = {}
+
+
 async def generate_implementation_plan(project_id: str, text_channel: ChannelConfig) -> dict[str, Any]:
-    with run_span('代码生成', project_id, 'plan', model=text_channel[2]) as row:
-        return await logged_implementation_plan(project_id, text_channel, row)
+    # Direct /plan and background jobs share one per-project proposal writer.
+    lock_key = (workspace_data(), project_id)
+    lock = implementation_generation_locks.setdefault(lock_key, asyncio.Lock())
+    async with lock:
+        with run_span('代码生成', project_id, 'plan', model=text_channel[2]) as row:
+            return await logged_implementation_plan(project_id, text_channel, row)
 
 
 async def logged_implementation_plan(project_id, text_channel, row):
@@ -2817,20 +2851,10 @@ async def logged_implementation_plan(project_id, text_channel, row):
     implementation_page_context.set(None)
     plan_started = time.monotonic()
     implementation_log("plan_started", input_bytes=sum(len(content.encode("utf-8")) for content in source.values()), page_count=len(pages), source_file_count=len(source))
-    for index, (page, design) in enumerate(zip(pages, designs), start=1):
-        implementation_page_context.set(page["id"])
+    async def generate_page_output(index, page, design, page_source, prior_coverage):
         page_started = time.monotonic()
-        previous_progress = implementation_progress.get(key, {})
-        durations = previous_progress.get("durations", [])
-        implementation_progress[key] = {
-            "status": "running", "completed": index - 1, "total": len(pages),
-            "page": page["title"], "stage": "generating", "task_id": task_id,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "eta_seconds": (sum(durations[-10:]) / min(10, len(durations)) * (len(pages) - index + 1)) if len(durations) >= 3 else None,
-            "durations": durations, "started_at": previous_progress.get("started_at", time.time()),
-        }
-        page_source = {name: staged[name] for name in paths_by_page[page["id"]]}
-        implementation_log("page_started", page_index=index, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in page_source.values()))
+        implementation_page_context.set(page["id"])
+        implementation_log("page_started", page_index=index + 1, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in page_source.values()))
         system = (
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
             "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
@@ -2887,7 +2911,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 "prior_pages_applied": [
                     {"page_id": entry["page_id"], "title": entry["title"], "component": entry["component"],
                      "summary": entry["summary"], "files": entry["files"]}
-                    for entry in coverage_report
+                    for entry in prior_coverage
                 ],
                 "available_source_files": sorted(page_source),
                 "shared_visual_contract": analysis.get("design_brief", ""),
@@ -2943,6 +2967,49 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 {"role": "user", "content": f"页面级方案未通过检查：{last_error}。只修复当前目标页，返回完整 JSON；必须包含正确 page_id、实际组件、页面专属改动说明、共享视觉规则一致性说明和精确文件清单。不要只添加全局主题或动态注入全局 CSS。"},
             ])
         assert page_changes is not None and page_coverage is not None and page_edits is not None
+        return page_changes, page_coverage, page_edits, attempt, time.monotonic() - page_started
+    progress_lock = asyncio.Lock()
+    active_pages = set()
+    generated = {}
+    progress_base = implementation_progress.get(key, {})
+    implementation_progress[key] = {
+        "status": "running", "completed": 0, "total": len(pages), "active": 0,
+        "active_pages": [], "stage": "generating", "task_id": task_id,
+        "updated_at": datetime.now(timezone.utc).isoformat(), "durations": progress_base.get("durations", []),
+        "started_at": progress_base.get("started_at", time.time()), "eta_seconds": None,
+    }
+
+    async def run_page(index, page, design, page_source, prior_coverage):
+        async with progress_lock:
+            active_pages.add(page["id"])
+            implementation_progress[key].update(active=len(active_pages), active_pages=[p["title"] for p in pages if p["id"] in active_pages])
+        try:
+            async with generation_semaphore:
+                result = await generate_page_output(index, page, design, page_source, prior_coverage)
+            return result
+        finally:
+            async with progress_lock:
+                active_pages.discard(page["id"])
+                implementation_progress[key].update(active=len(active_pages), active_pages=[p["title"] for p in pages if p["id"] in active_pages])
+
+    # Pages whose source contexts are unique can be drafted together. Any page
+    # touching a file used by another selected page remains in the ordered lane.
+    parallel_indices = plan_parallel_indices([paths_by_page[page["id"]] for page in pages])
+    generation_semaphore = asyncio.Semaphore(PLAN_GENERATION_CONCURRENCY)
+    parallel_results = await gather_plan_pages([
+        run_page(i, pages[i], designs[i],
+                 {name: source[name] for name in paths_by_page[pages[i]["id"]]}, [])
+        for i in parallel_indices
+    ])
+    generated.update(zip(parallel_indices, parallel_results))
+
+    for index, (page, design) in enumerate(zip(pages, designs)):
+        if index in generated:
+            page_changes, page_coverage, page_edits, attempt, elapsed_page = generated[index]
+        else:
+            page_source = {name: staged[name] for name in paths_by_page[page["id"]]}
+            page_changes, page_coverage, page_edits, attempt, elapsed_page = await run_page(
+                index, page, design, page_source, list(coverage_report))
         for edit in page_edits:
             name, old, new = edit["path"], edit["old"], edit["new"]
             if name not in full_sources:
@@ -2965,17 +3032,17 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "self_check_status": page_coverage.get("self_check_status", "needs_review"),
             "conflicts": page_coverage.get("conflicts", []),
         })
-        elapsed_page = time.monotonic() - page_started
+
+        implementation_page_context.set(None)
         prior_durations = implementation_progress[key].get("durations", [])
         prior_durations.append(elapsed_page)
-        implementation_progress[key] = {
-            "status": "running", "completed": index, "total": len(pages),
-            "page": page["title"], "stage": "complete", "durations": prior_durations[-10:],
-            "started_at": implementation_progress[key].get("started_at", time.time()),
-            "eta_seconds": (sum(prior_durations[-10:]) / min(10, len(prior_durations)) * (len(pages)-index)) if len(prior_durations) >= 3 else None,
-        }
-        implementation_log("page_completed", elapsed_ms=round((time.monotonic() - page_started) * 1000), retry_count=attempt, parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
-        implementation_page_context.set(None)
+        completed = index + 1
+        eta = (sum(prior_durations[-10:]) / min(10, len(prior_durations)) * (len(pages) - completed)) if len(prior_durations) >= 3 else None
+        implementation_progress[key].update(status="running", completed=completed, total=len(pages),
+            stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
+            updated_at=datetime.now(timezone.utc).isoformat())
+        implementation_log("page_completed", elapsed_ms=round(elapsed_page * 1000), retry_count=attempt,
+                           parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
 
     changes = {name: text for name, text in full_sources.items()
                if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]}
