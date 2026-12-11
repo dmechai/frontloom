@@ -13,26 +13,49 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 from uuid import uuid4
 
-IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "coverage", "__pycache__", ".cache"}
+IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "coverage", "__pycache__", ".cache", "vendor", "assets"}
+LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock", "Gemfile.lock"}
+# 本仓库的前端资源体积较大，且首行较短，盘点自身时跳过。
+FRONTLOOM_STATIC_BUNDLES = {"frontloom/static/app.js", "frontloom/static/style.css"}
+MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 4
+VERSION = 5
 
 
-def source_paths(root, *, exclude=None, probe=False):
+def source_paths(root, *, exclude=None, probe=False, excluded=None):
     for current, dirs, names in os.walk(root):
         base = Path(current)
+        if excluded is not None:
+            excluded.update((base / d).relative_to(root).as_posix() for d in dirs
+                            if d in IGNORE_DIRS and not (base / d).is_symlink())
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in IGNORE_DIRS
                          and not (base / d).is_symlink() and base / d != exclude)
         for name in sorted(names):
             path = base / name
-            if (name.startswith(".") or path.suffix.lower() not in CODE_EXTENSIONS
-                    or any(term in name.lower() for term in ("secret", "credential", ".env", "id_rsa"))
-                    or (probe and path.suffix.lower() in {".md", ".json"})
-                    or path.is_symlink() or not path.is_file()):
+            if (name.startswith(".") or path.is_symlink() or not path.is_file()
+                    or any(term in name.lower() for term in ("secret", "credential", ".env", "id_rsa"))):
                 continue
-            yield path.relative_to(root).as_posix()
+            relative = path.relative_to(root).as_posix()
+            if name in LOCK_FILES or relative in FRONTLOOM_STATIC_BUNDLES:
+                if excluded is not None:
+                    excluded.add(relative)
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in CODE_EXTENSIONS or (probe and suffix in {".md", ".json"}):
+                continue
+            try:
+                with path.open("rb") as source:
+                    first_line = source.readline(MAX_FIRST_LINE_BYTES + 2)
+                if len(first_line.removesuffix(b"\r\n").removesuffix(b"\n")) > MAX_FIRST_LINE_BYTES:
+                    if excluded is not None:
+                        excluded.add(relative)
+                    continue
+            except OSError:
+                # 保留索引对不可读取文件的现有报错行为。
+                pass
+            yield relative
 
 
 def read_bytes(root, name):
@@ -280,8 +303,8 @@ class Index:
 
     @classmethod
     def scan(cls, root, exclude=None):
-        files, aliases = {}, []
-        for name in source_paths(root, exclude=exclude):
+        files, aliases, excluded = {}, [], set()
+        for name in source_paths(root, exclude=exclude, excluded=excluded):
             try:
                 raw = read_bytes(root, name)
                 text = raw.decode("utf-8")
@@ -296,7 +319,7 @@ class Index:
             ref_scopes = info.pop("ref_scopes", {})
             dep_scopes = defaultdict(set)
             for ref in info.pop("raw_refs", []):
-                targets, gap = idx.resolve(name, ref)
+                targets, gap = idx.resolve(name, ref, excluded=excluded)
                 deps.extend(targets)
                 for target in targets:
                     dep_scopes[target].update(ref_scopes.get(ref, [""]))
@@ -316,7 +339,7 @@ class Index:
                 info["routes"] = routes
         return cls(files, aliases, root_mount=root.name)
 
-    def resolve(self, name, raw):
+    def resolve(self, name, raw, *, excluded=()):
         ref = unquote(raw.split("?")[0].split("#")[0])
         if not ref or external(ref):
             return [], None
@@ -348,6 +371,7 @@ class Index:
             matches = sorted(n for n in self.files if any(fnmatch.fnmatchcase(n, p) for p in bases))
             gap = None if len(matches) == 1 or ("*" in raw and "${" not in raw and ref != "*") else "动态依赖待确认"
             return matches, ({"ref": raw, "reason": gap or "没有命中动态引用", "candidates": matches} if gap or not matches else None)
+        skipped = False
         for p in bases:
             candidates = [p]
             if not ext:
@@ -356,6 +380,12 @@ class Index:
             for candidate in candidates:
                 if candidate in self.files:
                     return [candidate], None
+                if excluded and not skipped:
+                    skipped = candidate in excluded or any(parent.as_posix() in excluded
+                                                           for parent in PurePosixPath(candidate).parents)
+        # 有意跳过的资源不是页面源码缺口。
+        if skipped:
+            return [], None
         return [], ({"ref": raw, "reason": "缺失、不合规或无法解析的本地引用"} if local else None)
 
     def records(self):

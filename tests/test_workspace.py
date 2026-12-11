@@ -617,16 +617,16 @@ class WorkspaceTests(unittest.TestCase):
     def test_page_implementation_context_has_no_artificial_source_byte_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "frontloom/static/vendor").mkdir(parents=True)
+            (root / "frontend/static/scripts").mkdir(parents=True)
             files = {
-                "frontloom/static/app.js": "A" * 1_200_000,
-                "frontloom/static/index.html": "H" * 80_000,
-                "frontloom/static/style.css": "C" * 100_000,
-                "frontloom/static/vendor/canvas.js": "V" * 20_000,
+                "frontend/static/app.js": "A" * 1_200_000,
+                "frontend/static/index.html": "H" * 80_000,
+                "frontend/static/style.css": "C" * 100_000,
+                "frontend/static/scripts/canvas.js": "V" * 20_000,
             }
             for name, text in files.items():
                 (root / name).write_text(text)
-            page = {"id": "canvas", "path": "/#canvas", "evidence": ["frontloom/static/app.js：设计画布逻辑", "frontloom/static/vendor/canvas.js：画布交互"]}
+            page = {"id": "canvas", "path": "/#canvas", "evidence": ["frontend/static/app.js：设计画布逻辑", "frontend/static/scripts/canvas.js：画布交互"]}
             source = module.implementation_sources(root, list(files), [page])
             owners = module.implementation_source_owners(source, [page])
             context = module.page_implementation_context(source, page, owners)
@@ -634,7 +634,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(context, source)
             self.assertGreater(sum(len(text.encode()) for text in context.values()), 1_000_000)
             with self.assertRaises(module.HTTPException) as error:
-                module.page_implementation_context({"frontloom/static/app.js": files["frontloom/static/app.js"]}, page, owners)
+                module.page_implementation_context({"frontend/static/app.js": files["frontend/static/app.js"]}, page, owners)
             self.assertIn("unavailable in project inventory", error.exception.detail)
 
     def test_implementation_sources_include_every_selected_page_evidence_file(self):

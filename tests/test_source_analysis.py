@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from frontloom import page_analysis as analysis, run_logs
-from frontloom.source_index import Index
+from frontloom.source_index import Index, source_paths
 from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
 
 
@@ -59,13 +59,42 @@ def test_discovery_falls_back_to_local_entries_when_model_returns_empty_or_strea
     assert any(event.get('batch_completed') and event.get('batch_candidate_count') == 0 for event in events)
 
 
+@pytest.mark.parametrize('probe', [False, True])
+def test_source_paths_exclude_bundles_dependency_directories_and_lock_files(tmp_path, probe):
+    files = {
+        'static/index.html': b'<main>Home</main>\n',
+        'public/index.html': b'<main>Public</main>\n',
+        'static/app.js': b'function boot() {}\n',
+        'frontloom/static/app.js': b'// short first line\n',
+        'frontloom/static/style.css': b'/* short first line */\n',
+        'static/vendor/dependency.js': b'export {};\n',
+        'static/assets/dependency.css': b'body {}\n',
+        'static/minified.js': b'x' * 1001,
+        'static/minified.css': '字'.encode() * 334 + b'\n',
+        'static/boundary.js': b'x' * 1000 + b'\r\n' + b'y' * 2000,
+        'package-lock.json': b'{}\n',
+        'nested/yarn.lock': b'',
+        'nested/pnpm-lock.yaml': b'',
+        'nested/composer.lock': b'',
+        'nested/Gemfile.lock': b'',
+        'package.json': b'{}\n',
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    expected = {'public/index.html', 'static/index.html', 'static/app.js', 'static/boundary.js'}
+    assert set(source_paths(tmp_path, probe=probe)) == (expected if probe else expected | {'package.json'})
+
+
 def test_late_source_complete_and_gap(tmp_path):
     root = tmp_path / 'repo'
     root.mkdir()
     for i in range(155):
         (root / f'{i}.md').write_text('unrelated text')
     (root / 'index.html').write_text('<main><section id="cartPanel"></section><section id="buyPanel"></section></main><script src="./zz.js"></script>')
-    (root / 'zz.js').write_text('/*' + '填' * 16000 + '*/\nfunction lateInteraction() {}')
+    (root / 'zz.js').write_text('/*\n' + '填' * 16000 + '*/\nfunction lateInteraction() {}')
     task = dict(language='English', scope='single', target='cartPanel')
     chunks = []
 
@@ -285,13 +314,15 @@ def test_summary_records_relay_errors_without_retrying_them():
 def test_source_root_is_static_mount(tmp_path):
     root = tmp_path / 'static'
     (root / 'vendor').mkdir(parents=True)
-    deps = ['style.css', 'app.js', 'vendor/design-canvas.js']
-    for name in deps:
+    deps = ['style.css', 'app.js']
+    for name in [*deps, 'vendor/design-canvas.js']:
         (root / name).touch()
+    (root / 'generated.js').write_bytes(b'x' * 1001)
     (root / 'index.html').write_text(
         '<link rel="stylesheet" href="/static/style.css?v=45">'
         '<script src="/static/app.js"></script>'
         '<script src="/static/vendor/design-canvas.js?v=4"></script>'
+        '<script src="./generated.js"></script>'
         '<script src="/static-old/app.js"></script>')
     info = Index.scan(root).files['index.html']
     assert info['deps'] == deps
@@ -305,14 +336,14 @@ def test_panel_requires_only_its_own_literal_assets_and_shared_assets(tmp_path):
             <link rel="stylesheet" href="one.css">
         </section>
         <section id="twoPanel">
-            <script src="vendor/two.js"></script>
+            <script src="scripts/two.js"></script>
             <link rel="stylesheet" href="missing.css">
             <script src="https://example.com/external.js"></script>
         </section>
     ''')
-    (tmp_path / 'vendor').mkdir()
-    (tmp_path / 'vendor/two.js').write_text("import './nested.js';")
-    (tmp_path / 'vendor/nested.js').touch()
+    (tmp_path / 'scripts').mkdir()
+    (tmp_path / 'scripts/two.js').write_text("import './nested.js';")
+    (tmp_path / 'scripts/nested.js').touch()
     for path in ('shared.css', 'one.css'):
         (tmp_path / path).touch()
     index = Index.scan(tmp_path)
@@ -321,7 +352,7 @@ def test_panel_requires_only_its_own_literal_assets_and_shared_assets(tmp_path):
     assert set(reasons) == {'index.html', 'shared.css', 'one.css'}
     assert gaps == []
     reasons, gaps = index.selection(two, [one, two])
-    assert set(reasons) == {'index.html', 'shared.css', 'vendor/two.js', 'vendor/nested.js'}
+    assert set(reasons) == {'index.html', 'shared.css', 'scripts/two.js', 'scripts/nested.js'}
     assert [gap['ref'] for gap in gaps] == ['missing.css']
     all_reasons, all_gaps = index.selection(one | {'panelId': ''}, [one, two])
     assert set(all_reasons) == set(reasons) | {'one.css'}
@@ -330,17 +361,17 @@ def test_panel_requires_only_its_own_literal_assets_and_shared_assets(tmp_path):
 
 def test_nested_static_dependency_and_saved_evidence(tmp_path):
     static = tmp_path / 'frontend' / 'static'
-    vendor = static / 'vendor' / 'canvas.js'
-    vendor.parent.mkdir(parents=True)
-    vendor.write_text('function canvas() {}')
-    (static / 'index.html').write_text('<script src="/static/vendor/canvas.js?v=4"></script>')
+    canvas = static / 'scripts' / 'canvas.js'
+    canvas.parent.mkdir(parents=True)
+    canvas.write_text('function canvas() {}')
+    (static / 'index.html').write_text('<script src="/static/scripts/canvas.js?v=4"></script>')
     index = Index.scan(tmp_path)
-    assert index.files['frontend/static/index.html']['deps'] == ['frontend/static/vendor/canvas.js']
+    assert index.files['frontend/static/index.html']['deps'] == ['frontend/static/scripts/canvas.js']
     evidence = ['`frontend/static/index.html`：入口；`data/projects.json` 是保存记录。',
-                'frontend/static/vendor/canvas.js 第 3 节：画布。', '流程诊断：`#design` 是面板。',
+                'frontend/static/scripts/canvas.js 第 3 节：画布。', '流程诊断：`#design` 是面板。',
                 '`missing.js`：尚未恢复']
     page = analysis.resolve_saved(index, {'path': '/', 'evidence': evidence})
-    assert set(page['sources']) == {'frontend/static/index.html', 'frontend/static/vendor/canvas.js', 'missing.js'}
+    assert set(page['sources']) == {'frontend/static/index.html', 'frontend/static/scripts/canvas.js', 'missing.js'}
     assert any(g['path'] == 'missing.js' for g in index.selection(page, [page])[1])
 
 
