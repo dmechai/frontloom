@@ -3722,7 +3722,7 @@ body[data-workspace-stage='inventory'] #workspace #pagesPanel :is(input, textare
   border-color: #828980;
   border-radius: 7px;
 }
-#pagesPanel .scope-choice-cards button[aria-pressed='true'], #pagesPanel #inventoryFilters button[aria-pressed='true'] {
+#pagesPanel .scope-choice-cards button[aria-pressed='true'] {
   background: #eaf7e7;
   border-color: var(--fl-action);
   color: var(--fl-action);

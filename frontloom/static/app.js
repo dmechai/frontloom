@@ -343,7 +343,6 @@ function setAnalysisScope(scope) {
 }
 $('scopeFull').onclick = () => setAnalysisScope('full');
 $('scopeSingle').onclick = () => setAnalysisScope('single');
-let briefsSelectedOnly = false;
 let inventoryExpanded = false;
 const inventoryInitialLimit = 4;
 let briefsDocumentView = 'shared';
@@ -477,20 +476,9 @@ function renderInventoryOverview() {
 let briefsPreviewValue;
 function updateBriefsInventoryFilter() {
   const pages = project?.pages || [];
-  const selected = pages.filter(page => page.selected).length;
   const query = $('inventorySearch').value.trim().toLocaleLowerCase();
-  const allSelected = pages.length > 0 && selected === pages.length;
-  if (allSelected) {
-    if (document.activeElement === $('briefsSelectedPages')) $('briefsAllPages').focus();
-    briefsSelectedOnly = false;
-  }
-  $('inventoryFilters').hidden = !pages.length;
   $('inventorySearchField').hidden = !pages.length;
-  $('briefsSelectedPages').hidden = allSelected;
-  $('briefsAllPages').textContent = tr(`全部候选（${pages.length}）`, `All candidates (${pages.length})`);
-  $('briefsSelectedPages').textContent = tr(`仅看已选（${selected}）`, `Selected only (${selected})`);
-  $('briefsAllPages').setAttribute('aria-pressed', String(!briefsSelectedOnly));
-  $('briefsSelectedPages').setAttribute('aria-pressed', String(briefsSelectedOnly));
+
   const recommendedCount = pages.filter(page => page.id && page.recommended && !page.selected).length;
   const recommend = $('selectRecommendedPages');
   recommend.classList.toggle('hidden', !recommendedCount);
@@ -498,16 +486,14 @@ function updateBriefsInventoryFilter() {
   recommend.textContent = tr(`选入其余 ${recommendedCount} 个推荐项`, `Select ${recommendedCount} remaining recommendations`);
   let matches = 0;
   for (const row of $('pageList').querySelectorAll('.inventory-type')) {
-    const included = (!briefsSelectedOnly || row.dataset.selected === 'true') && (!query || row.dataset.search.includes(query));
+    const included = !query || row.dataset.search.includes(query);
     row.hidden = !included || (++matches > inventoryInitialLimit && !inventoryExpanded);
   }
   const empty = pages.length > 0 && matches === 0;
   $('pageList').classList.toggle('hidden', empty);
   $('inventoryColumnLabels').hidden = matches === 0;
   $('briefsFilteredEmpty').classList.toggle('hidden', !empty);
-  implementationText('briefsFilteredEmpty', !empty ? '' : briefsSelectedOnly && !selected
-    ? tr('尚未勾选代表模板。', 'No representative templates selected yet.')
-    : tr('没有符合当前筛选条件的候选。', 'No candidates match the current filters.'));
+  implementationText('briefsFilteredEmpty', !empty ? '' : tr('没有符合当前搜索条件的候选。', 'No candidates match the current search.'));
   $('inventoryClearFilter').hidden = !empty;
   implementationText('inventoryClearFilter', tr('查看全部候选', 'Show all candidates'));
   const more = $('inventoryMore');
@@ -524,14 +510,11 @@ $('inventoryMore').onclick = () => {
     rows[inventoryInitialLimit]?.querySelector('input:not(:disabled),button:not(:disabled)')?.focus();
   }
 };
-$('briefsAllPages').onclick = () => { briefsSelectedOnly = false; updateBriefsInventoryFilter(); };
-$('briefsSelectedPages').onclick = () => { briefsSelectedOnly = true; updateBriefsInventoryFilter(); };
 $('inventorySearch').oninput = () => { inventoryExpanded = false; updateBriefsInventoryFilter(); };
 $('inventoryClearFilter').onclick = () => {
-  briefsSelectedOnly = false;
   $('inventorySearch').value = '';
   updateBriefsInventoryFilter();
-  $('briefsAllPages').focus();
+  $('inventorySearch').focus();
 };
 $('selectRecommendedPages').onclick = async () => {
   if (!project || pageSelectionBusy) return;
@@ -1556,7 +1539,6 @@ function openProject(data) {
       $(toggle.getAttribute('aria-controls')).hidden = true;
       toggle.setAttribute('aria-expanded', 'false');
     }
-    briefsSelectedOnly = false;
     inventoryExpanded = false;
     $('inventorySearch').value = '';
     $('analysisScope').value = data.analysis?.scope === 'single' ? 'single' : 'full';
@@ -2188,7 +2170,7 @@ function renderPages() {
         for (const input of area.querySelectorAll('input[type="checkbox"]')) input.disabled = input.dataset.selectable !== 'true' || selectionLocked();
         renderAvailability();
         if (choice.isConnected && !choice.disabled && document.activeElement === document.body) {
-          (choice.closest('.inventory-type').hidden ? $('briefsSelectedPages') : choice).focus({preventScroll: true});
+          choice.focus({preventScroll: true});
         }
       }
     };

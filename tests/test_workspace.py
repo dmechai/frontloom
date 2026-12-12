@@ -27,6 +27,19 @@ def inventory_reply(messages, inventory, features):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_inventory_page_list_has_no_selected_only_filter(self):
+        static = Path(module.__file__).parent / "static"
+        markup = (static / "index.html").read_text()
+        script = (static / "app.js").read_text()
+        update_filter = script.split("function updateBriefsInventoryFilter() {", 1)[1].split("$('inventoryMore').onclick", 1)[0]
+
+        self.assertNotIn('id="briefsAllPages"', markup)
+        self.assertNotIn('id="briefsSelectedPages"', markup)
+        self.assertNotIn("briefsSelectedOnly", script)
+        self.assertIn("const included = !query || row.dataset.search.includes(query);", update_filter)
+        self.assertIn("$('selectRecommendedPages')", update_filter)
+        self.assertIn("$('inventoryMore')", update_filter)
+
     def test_image_model_environment_aliases_prefer_specific_names_and_fallback_to_legacy(self):
         with patch.dict(os.environ, {}, clear=True):
             os.environ.update({
