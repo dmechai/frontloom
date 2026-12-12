@@ -2023,7 +2023,9 @@ function renderPages() {
     const identity = node('div', '', 'inventory-identity');
     identity.append(title);
     if (page.path) identity.append(node('code', page.path, 'briefs-route'));
-    identity.append(node('span', tr('✓ 已入选', '✓ Selected'), 'inventory-choice-state inventory-only'));
+    const choiceState = node('span', tr('✓ 已入选', '✓ Selected'), 'inventory-choice-state inventory-only');
+    choiceState.hidden = !page.selected;
+    identity.append(choiceState);
     type.append(identity);
     if (project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考内容单元', 'Reference page'), 'briefs-page-role'));
     const recommendation = node('div', '', 'inventory-recommendation');
@@ -2156,6 +2158,7 @@ function renderPages() {
           liveChoice.checked = current.selected;
           const liveRow = liveChoice.closest('.inventory-type');
           liveRow.dataset.selected = String(current.selected);
+          liveRow.querySelector('.inventory-choice-state').hidden = !current.selected;
           const role = liveRow.querySelector('.briefs-page-role');
           if (role) role.textContent = current.selected ? tr('设计目标', 'Design target') : tr('参考内容单元', 'Reference page');
         }
@@ -2174,6 +2177,7 @@ function renderPages() {
           if (liveChoice) {
             liveChoice.checked = Boolean(previousSelection);
             liveChoice.closest('.inventory-type').dataset.selected = String(Boolean(previousSelection));
+            liveChoice.closest('.inventory-type').querySelector('.inventory-choice-state').hidden = !previousSelection;
           }
           updateBriefsSelection();
         }
