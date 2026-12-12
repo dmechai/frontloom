@@ -88,7 +88,8 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
     pid = 'slow-inventory'
     root = tmp_path / 'source'
     root.mkdir()
-    (root / 'index.html').write_text('<title>Home</title><main>Verified page</main>')
+    (root / 'index.html').write_text(
+        '<title>Home</title><main>Verified page<section id="summaryPanel">Summary</section></main>')
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
     monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
     monkeypatch.setattr(service, 'INVENTORY_TOTAL_BUDGET_SECONDS', 1)
@@ -119,6 +120,10 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
         try:
             await asyncio.wait_for(source_started.wait(), 0.5)
             before = service.get_project(pid)
+            assert [p['path'] for p in before['pages']] == ['/']
+            skipped, = before['inventory_skipped_panels']
+            assert skipped['path'] == '/#summaryPanel'
+            assert 'index.html' in skipped['reason']
             finish_source.set()
             await asyncio.wait_for(model_waiting.wait(), 0.5)
             running = await service.analysis_job_status(pid)
@@ -136,6 +141,7 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
             result = await asyncio.wait_for(job, 2)
             assert result['status'] == 'incomplete'
             saved = service.get_project(pid)
+            assert saved['inventory_skipped_panels'] == [skipped]
             assert saved['pages'][0]['evidence'] == page['evidence']
             assert saved['pages'][0]['selected'] is True
             gap, = [gap for gap in saved['inventory_gaps'] if gap['kind'] == blocked_stage]

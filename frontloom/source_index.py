@@ -21,7 +21,7 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 6
+VERSION = 7
 
 
 def source_paths(root, *, exclude=None, probe=False, excluded=None):
@@ -142,8 +142,8 @@ class Markup(HTMLParser):
         if panel:
             self.panels.setdefault(panel, a.get("aria-label", ""))
             self.panel_scopes[panel] = scope
-            self.panel_in_main[panel] = self.panel_in_main.get(panel, False) or (
-                tag == "main" or a.get("role") == "main" or
+            self.panel_in_main[panel] = self.panel_in_main.get(panel, True) and (
+                tag != "main" and a.get("role") != "main" and
                 any(parent == "main" or role == "main" for parent, _, role in self.stack))
         if tag == "main" or a.get("role") == "main":
             self.main = True
@@ -399,14 +399,26 @@ class Index:
             yield {"source": name, "file_route": file_route(name), **{k: info[k] for k in
                    ("title", "main", "headings", "panels", "routes", "navigation", "deps", "error", "sha256") if k in info}}
 
+    @staticmethod
+    def interior_panel(info, panel):
+        if not info.get("panel_in_main", {}).get(panel):
+            return False
+        # 顶层面板有明确的同文档导航入口时，保留为独立模块；嵌套面板的链接可以只是定位。
+        return (info.get("panel_scopes", {}).get(panel) != panel or
+                not any(link.partition("#")[2] == panel for link in info.get("navigation", [])))
+
     def entries(self):
         """必须对账的路由入口或独立面板。普通子标题只作结构证据。"""
         entries = []
         for name, info in self.files.items():
             own = file_route(name)
             routes = sorted(self.mounts.get(name, ())) or ([own] if own else [])
+            panels = info.get("panels") or {"": ""}
+            # 有标题及主内容区的文档提供主路由证据，即使本地索引也发现了页内面板。
+            if info.get("title") and any(self.interior_panel(info, panel) for panel in panels):
+                panels = {"": info["title"], **panels}
             for path in routes:
-                for panel, title in (info.get("panels") or {"": ""}).items():
+                for panel, title in panels.items():
                     title = title or info.get("title") or next(iter(info.get("headings", [])), "") or panel or PurePosixPath(name).stem
                     entries.append({"route": path, "panelId": panel, "title": title, "sources": [name]})
         return entries

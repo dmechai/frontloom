@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -447,24 +448,53 @@ def test_candidate_location(tmp_path, caplog, row, field, reason, source):
     assert '私密样例' not in caplog.text + exc.value.detail
 
 
-def test_reconcile_skips_only_source_proven_in_page_panels(tmp_path):
-    (tmp_path / "index.html").write_text(
-        '<main><h1>首页</h1><section id="briefsPagePanel">文档</section></main>')
-    (tmp_path / "other.html").write_text('<section id="independentPanel">独立</section>')
+def test_discovery_skips_verified_panels_from_real_scan(tmp_path):
+    (tmp_path / 'index.html').write_text('''
+        <title>首页</title>
+        <a href="#independentPanel">模块</a><a href="#tab">定位</a><a href="#inventory">盘点</a>
+        <main><h1>首页</h1>
+            <section id="groupPanel"><div id="tab" role="tabpanel">页内标签</div></section>
+            <section id="independentPanel">独立模块</section>
+        </main>
+        <section id="unknownPanel">归属未知</section>
+    ''')
+    (tmp_path / 'standalone.html').write_text('<title>独立页</title><main id="standalonePanel">独立页</main>')
     index = Index.scan(tmp_path)
-    local = [
-        {"route": "/", "title": "首页", "panelId": "", "sources": ["index.html"]},
-        {"route": "/", "title": "文档", "panelId": "briefsPagePanel", "sources": ["index.html"]},
-        {"route": "/other", "title": "其他页", "panelId": "", "sources": ["other.html"]},
-        {"route": "/other", "title": "可独立模块", "panelId": "independentPanel", "sources": ["other.html"]},
-    ]
+    previews, reports = [], []
+
+    async def send(messages):
+        if any(row['source'] == 'index.html' for row in json.loads(messages[1]['content'])['structure']):
+            assert [item['path'] for item in reports[0]] == ['/#groupPanel', '/#tab']
+            return json.dumps({'pages': [
+                {'path': '/index.html#tab', 'title': '模型重新提名，无需重复计数'},
+                {'path': '/#/orders', 'title': '订单路由', 'sources': ['index.html']},
+                {'route': '/#inventory', 'panelId': 'groupPanel', 'title': '盘点', 'sources': ['index.html']},
+                {'path': '/#inventory#tab', 'title': '重复的标签', 'sources': ['index.html']},
+                {'path': '/#unverified#tab', 'title': '归属未知的路由', 'sources': ['index.html']},
+            ]})
+        return '{"pages": []}'
+
+    pages, _ = asyncio.run(analysis.discover(
+        ModelRun('p', 'inventory_full', send), index, {'language': '中文'},
+        on_batch=previews.append, on_skipped=reports.append,
+    ))
+    kept = {'/', '/#independentPanel', '/#unknownPanel', '/standalone.html#standalonePanel'}
+    assert {page['path'] for page in previews[0]} == kept
+    assert {page['path'] for page in pages} == kept | {'/#/orders', '/#inventory', '/#unverified#tab'}
+    assert len(reports) == 2
+    assert {item['path'] for item in reports[1]} == {'/#groupPanel', '/#tab', '/#inventory#groupPanel', '/#inventory#tab'}
+    assert len(reports[1]) == 4
+    assert all('index.html' in item['reason'] for item in reports[1])
+
+
+def test_frontloom_shell_produces_skipped_panels_in_local_preview(tmp_path):
+    source = Path(__file__).resolve().parents[1] / 'frontloom' / 'static' / 'index.html'
+    (tmp_path / 'index.html').write_bytes(source.read_bytes())
+    index = Index.scan(tmp_path)
     skipped = []
-    pages = analysis.reconcile(index, [
-        {"route": "/#/orders", "title": "订单路由", "panelId": "", "sources": ["index.html"]},
-    ], local, skipped=skipped)
-    assert [page["path"] for page in pages] == ["/#/orders", "/", "/other", "/other#independentPanel"]
-    assert [item["path"] for item in skipped] == ["/#briefsPagePanel"]
-    assert "index.html" in skipped[0]["reason"]
+    pages = analysis.reconcile(index, [], index.entries(), skipped=skipped)
+    assert '/' in {page['path'] for page in pages}
+    assert {item['path'] for item in skipped} >= {'/#briefsPagePanel', '/#canvasPanel', '/#implementationSkippedPanel'}
 
 
 def test_candidate_route_boundary_and_fragment(tmp_path):

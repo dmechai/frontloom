@@ -131,12 +131,12 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     def add(row, source, number):
         path = normalized_route(index, row["route"])
         title, panel = row["title"], row["panelId"]
-        if panel and path.endswith("#" + panel):
+        if panel and not path.partition("#")[2].startswith("/") and path.endswith("#" + panel):
             path = route(path[:-(len(panel)+1)])
         # 只接受在 HTML/组件中出现过的真实标识；不要修正大小写或把翻译当成 id。
         seeds = set(row["sources"])
         for e in local:
-            if e["route"] == path and (not panel or panel == e["panelId"]):
+            if normalized_route(index, e["route"]) == path and (not panel or panel == e["panelId"]):
                 seeds.update(e["sources"])
         if panel and not any(panel in index.files[p].get("ids", []) or panel in index.files[p].get("panels", {}) for p in seeds):
             raise invalid(source, number, "panelId", "在候选源码中无法核对该面板", 422)
@@ -158,40 +158,43 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     # 本地条目也用于核对模型候选，先校验再引用，合并时仍保持模型在前。
     local = [checked(row, "本地", n) for n, row in enumerate(local, 1)]
 
-    def page_interior_panel(row):
-        """只在同一索引源码同时证明了真实页面和页内面板时过滤。"""
-        raw = normalized_route(index, row["route"])
-        base, sep, fragment = raw.partition("#")
-        panel = row["panelId"] or fragment
-        if not panel or fragment.startswith("/"):
-            return None
-        for page in local:
-            if page["panelId"] or page["route"] != route(base):
-                continue
-            shared = set(row["sources"]) & set(page["sources"])
-            for name in shared:
-                info = index.files.get(name, {})
-                if panel in info.get("panels", {}) and info.get("panel_in_main", {}).get(panel) is True:
-                    return {"path": address(route(base), panel), "title": row["title"],
-                            "reason": f"{name} 同时包含主页面与该面板，源码将其标记为页内状态"}
-        return None
-
     for n, row in enumerate(proposed, 1):
-        checked_row = checked(row, "模型汇总", n, local)
-        omitted = page_interior_panel(checked_row)
-        if omitted:
-            if skipped is not None:
-                skipped.append(omitted)
-            continue
-        add(checked_row, "模型汇总", n)
+        add(checked(row, "模型汇总", n, local), "模型汇总", n)
     for n, row in enumerate(local, 1):
-        omitted = page_interior_panel(row)
-        if omitted:
-            if skipped is not None:
-                skipped.append(omitted)
-            continue
         add(row, "本地", n)
-    return list(merged.values())
+
+    # 必须有来自同一个索引文件的主路由和面板证据。模型补提名的同一面板
+    # 已在上面合并来源，此处只计一次。
+    roots = {}
+    for row in local:
+        if not row["panelId"]:
+            roots.setdefault(normalized_route(index, row["route"]), set()).update(row["sources"])
+    candidates = dict(merged)
+    for key, row in merged.items():
+        document, _, fragment = row["route"].partition("#")
+        if fragment.startswith("/"):
+            continue
+        parent, _, panel = row["path"].rpartition("#")
+        if not panel or (row["panelId"] and row["panelId"] != panel):
+            continue
+        definitions = [name for name in row["sources"] if panel in index.files[name].get("panels", {})
+                       or panel in index.files[name].get("ids", [])]
+        if not definitions or not all(name in roots.get(document, ()) and index.interior_panel(index.files[name], panel)
+                                      for name in definitions):
+            continue
+        # 模型有时在导航锚点后再附加一个面板 ID。只去掉已核实的页内后缀，保留导航目标。
+        if parent != document:
+            anchor = parent.partition("#")[2]
+            if not anchor or not all("#" + anchor in index.files[name].get("navigation", []) for name in definitions):
+                continue
+            parent_key = (parent, "")
+            candidates.setdefault(parent_key, row | {"stable_key": digest(parent_key)[:24], "path": parent,
+                                                     "route": parent, "panelId": ""})
+        del candidates[key]
+        if skipped is not None:
+            skipped.append({"path": row["path"], "title": row["title"],
+                            "reason": f"{definitions[0]} 中的该面板位于 {document} 的主内容区内"})
+    return list(candidates.values())
 
 
 async def repair_blank_titles(run, index, proposed, local, language):
