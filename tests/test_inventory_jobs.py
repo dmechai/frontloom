@@ -483,6 +483,76 @@ def test_retry_discovery_failure_preserves_previous_page_gaps_on_reload(tmp_path
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('failure', ['deadline', 'relay'])
+def test_inventory_finishes_from_complete_batches_when_merge_times_out(tmp_path, monkeypatch, failure):
+    pid = 'merge-timeout-project'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('''
+        <title>Home</title><main><h1>Home</h1><section id="infoPanel"></section></main>
+        <a href="#setup" data-inventory-route="Setup">Setup</a>
+        <a href="#project" data-inventory-alias-for="#setup">Project</a>
+    ''')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    monkeypatch.setattr(service.page_analysis, 'SUMMARY_MERGE_TIMEOUT_SECONDS', 0.05)
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    calls = Counter()
+    journey = {'title': 'Get started', 'steps': [{'page': '/#setup', 'action': 'Connect'}]}
+
+    async def analyze(run, index, root, page, *args, **kwargs):
+        return page | {'evidence': ['index.html'], 'evidence_refs': [], 'purpose': 'x' * 10000,
+                       'source_fingerprint': index.files['index.html']['sha256']}
+
+    async def chat(msg, request):
+        body = json.loads(msg[1]['content'])
+        if 'structure' in body:
+            return json.dumps({'pages': [{'path': '/#project', 'title': 'Project', 'sources': ['index.html']}]})
+        rows = body['modules']
+        if 'summary' in rows[0]:
+            calls['merge'] += 1
+            if failure == 'relay':
+                raise service.HTTPException(524, 'relay timed out')
+            await asyncio.Future()
+        assert 'purpose' in rows[0], 'must not request a model-based plan after merge timeout'
+        row, = rows
+        path = row['path']
+        calls[path] += 1
+        return json.dumps({'summary': f'Summary {path}', 'journeys': [journey],
+                           'design_system': {'mood': 'calm', 'palette': path},
+                           'image_plan': [{'title': 'Cover', 'paths': ['/'], 'reason': 'Batch plan'}]})
+
+    monkeypatch.setattr(service.page_analysis, 'analyze_page', analyze)
+    monkeypatch.setattr(service, 'chat', chat)
+
+    async def exercise():
+        owner = (service.workspace_data(), pid)
+        await service.start_analysis_job(service.AnalyzeInput(project_id=pid, scope='full'), SimpleNamespace(headers={}))
+        try:
+            result = await asyncio.wait_for(service.analysis_jobs[owner], 2)
+            assert result['status'] == 'ready'
+            assert service.analysis_progress[owner]['merge_fallback'] == 'completed_batches'
+        finally:
+            service.analysis_jobs.pop(owner)
+            service.analysis_progress.pop(owner)
+        saved = service.get_project(pid)
+        assert saved['inventory_job']['status'] == 'ready'
+        assert saved['inventory_gaps'] == []
+        assert [page['path'] for page in saved['pages']] == ['/#setup', '/']
+        assert all(page['analysis_status'] == 'ready' for page in saved['pages'])
+        assert [item['path'] for item in saved['inventory_skipped_panels']] == ['/#infoPanel']
+        assert [item['path'] for item in saved['inventory_skipped_routes']] == ['/#project']
+        analysis = saved['analysis']
+        assert analysis['summary'] == 'Summary /#setup\n\nSummary /'
+        assert analysis['journeys'] == [journey]
+        assert analysis['design_system'] == {'mood': 'calm'}
+        assert [item['title'] for item in analysis['image_plan']] == ['Setup', 'Cover']
+        assert [item['page_ids'] for item in analysis['image_plan']] == [[page['id']] for page in saved['pages']]
+        assert calls == {'/': 1, '/#setup': 1, 'merge': 1}
+
+    asyncio.run(exercise())
+
+
 def test_summary_and_image_plan_gaps_survive_refresh_status(tmp_path, monkeypatch):
     pid = 'phase-gap-project'
     root = tmp_path / 'source'

@@ -1093,6 +1093,18 @@ def normalize_image_plan(raw, scoped):
     return None if remaining else plan
 
 
+def fallback_image_plan(batch_plans, scoped, language):
+    raw = []
+    for paths, proposed in batch_plans:
+        batch_scope = {path: scoped[path] for path in paths if path in scoped}
+        if normalize_image_plan(proposed, batch_scope) is not None:
+            raw.extend(proposed)
+        else:
+            reason = "单独出图，确保覆盖该内容单元。" if language == "Simplified Chinese" else "Use a separate image to cover this content unit."
+            raw.extend({"title": page["title"], "paths": [path], "reason": reason} for path, page in batch_scope.items())
+    return normalize_image_plan(raw, scoped)
+
+
 def discovered_pages(candidates, previous):
     saved = {p.get("stable_key"): p for p in previous}
     return [p | {"id": saved.get(p["stable_key"], {}).get("id") or uuid4().hex[:10],
@@ -1258,10 +1270,11 @@ async def logged_inventory(payload, request, row):
         analysis_progress[(workspace_data(), pid)]["stage"] = "page_discovery"
         preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
                       for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
-        skipped_panels = []
-        def save_skipped_panels(items):
-            skipped_panels[:] = items
-            store(pid, {"inventory_skipped_panels": items})
+        skipped_candidates = {"inventory_skipped_panels": [], "inventory_skipped_routes": []}
+        def save_skipped_candidates(items):
+            skipped_candidates["inventory_skipped_panels"] = [item for item in items if item.get("kind") != "route_alias"]
+            skipped_candidates["inventory_skipped_routes"] = [item for item in items if item.get("kind") == "route_alias"]
+            store(pid, skipped_candidates)
         def save_discovery_batch(proposed):
             directory = source_directory(pid)
             save_json(directory / "candidates.json", proposed)
@@ -1278,7 +1291,7 @@ async def logged_inventory(payload, request, row):
                            response={"proposed_candidate_count": len(proposed)})
         pages, repaired_titles = await page_analysis.discover(
             run, index, task, on_batch=save_discovery_batch,
-            concurrency=settings.discovery_concurrency, on_skipped=save_skipped_panels,
+            concurrency=settings.discovery_concurrency, on_skipped=save_skipped_candidates,
         )
         directory = source_directory(pid)
         with run_logs.measure('write_ms'):
@@ -1493,7 +1506,13 @@ async def logged_inventory(payload, request, row):
             if summary_fragments:
                 data["summary_fragments"] = [fragment for fragment in summary_fragments if fragment.get("summary")]
         image_plan_gap = None
-        if analyzed and summary_gap and summary_gap.get("kind") == "merge":
+        batch_image_plans = data.pop("_batch_image_plans", None)
+        if batch_image_plans is not None:
+            plan = fallback_image_plan(batch_image_plans, scoped, language)
+            progress.update(stage="image_plan", image_plan_status="validated" if plan is not None else "failed")
+            if plan is None:
+                image_plan_gap = {"kind": "image_plan", "reason": "coverage_validation_failed"}
+        elif analyzed and summary_gap and summary_gap.get("kind") == "merge":
             plan = None
         elif analyzed and summary_gap and summary_gap.get("kind") == "batches" and not summary_fragments:
             plan = None
@@ -1562,7 +1581,7 @@ async def logged_inventory(payload, request, row):
                                      "failed_candidates": progress["failed"]},
                     inventory_gaps=phase_gaps)
         store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
-                    "inventory_skipped_panels": skipped_panels,
+                    **skipped_candidates,
                     "inventory_incomplete_candidates": incomplete_candidates,
                     "inventory_failed_candidates": failed_candidates, "inventory_gaps": phase_gaps,
                     "source_read_status": {"state": state, "detail": detail,

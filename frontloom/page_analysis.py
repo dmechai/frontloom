@@ -169,8 +169,29 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     for row in local:
         if not row["panelId"]:
             roots.setdefault(normalized_route(index, row["route"]), set()).update(row["sources"])
+    local_routes = {(normalized_route(index, row["route"]), name)
+                    for row in local if not row["panelId"] for name in row["sources"]}
+    local_paths = {path for path, _ in local_routes}
     candidates = dict(merged)
     for key, row in merged.items():
+        document, _, fragment = row["path"].partition("#")
+        anchor = "#" + fragment.partition("#")[0]
+        canonicals = {
+            document + canonical for name in row["sources"]
+            if (canonical := index.files[name].get("hash_aliases", {}).get(anchor))
+            and (document + canonical, name) in local_routes
+        }
+        if len(canonicals) == 1 and row["path"] not in local_paths:
+            canonical, = canonicals
+            del candidates[key]
+            reason = f"属于 {canonical} 的同阶段入口或子视图"
+            if skipped is not None:
+                skipped.append({"kind": "route_alias", "path": row["path"], "title": row["title"],
+                                "canonical_path": canonical, "reason": reason})
+            if log is not None:
+                log(stage="candidate_validation", skipped="route_alias", path=document + anchor,
+                    canonical_path=canonical, reason=reason)
+            continue
         document, _, fragment = row["route"].partition("#")
         if fragment.startswith("/") or (not row["panelId"] and row["route"] in roots):
             continue
@@ -256,7 +277,8 @@ DISCOVERY_CONCURRENCY = 5
 async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None):
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
-              "利用路由、导航挂载、标题与主区域，不把普通弹框作为页面。同一路由下独立面板分别返回，逐字照抄 panelId；"
+              "利用路由、导航挂载、标题与主区域，跳过 hash_aliases 标记的同阶段入口或子视图，不把普通弹框作为页面。"
+              "同一路由下独立面板分别返回，逐字照抄 panelId；"
               "没有已证实的面板用空串。只引用当前结构中已给出的相对路径；不得补写源码或虚构条目。"
               '只返回 JSON {"pages":[{"route":"/...","title":"...","panelId":"","sources":["相对路径"],'
               '"uncertainties":[],"focus":false,"recommended":false}]}。单页时标记所有可能匹配，不擅自消歧。')
@@ -866,6 +888,25 @@ def verify_versions(index, root, names):
         raise HTTPException(409, "以下必需源码在分析期间变化或已不可读，未替换既有结果。请重试：" + "、".join(changed))
 
 
+SUMMARY_MERGE_TIMEOUT_SECONDS = 45
+
+
+def summary_from_batches(results, fragments, journeys):
+    data = {}
+    for key in ("summary", "product_brief", "design_recommendation"):
+        values = [r[key].strip() for r in results if isinstance(r.get(key), str) and r[key].strip()]
+        data[key] = "\n\n".join(distinct(values))
+    data["journeys"] = list({dump(j): j for j in journeys}.values())
+    # 仅发布各批一致的设计值，避免把某一批的建议当作全站规则。
+    systems = [r.get("design_system") for r in results]
+    if all(isinstance(system, dict) for system in systems):
+        data["design_system"] = {key: value for key, value in systems[0].items()
+                                 if all(other.get(key) == value for other in systems[1:])}
+    data["_batch_image_plans"] = [(fragment["paths"], result.get("image_plan"))
+                                  for fragment, result in zip(fragments, results)]
+    return data
+
+
 async def summarize(run, pages, task, plan_guide, progress=None, request_limiter=None, *, deadline=None):
     system = ("根据已分析的模块，归纳跨页旅程、共享设计规则、证据和出图计划。"
               "不修改模块 path。可推断的设计值明确标为建议。以下规则仅用于 image_plan 字段：" + plan_guide +
@@ -1008,7 +1049,11 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
     if progress:
         progress(stage="merging", merge_round=0 if len(results) <= 1 else 1)
     # 用分组摘要跨越原来的批次边界，不再传源码。各组原始旅程保留，计划另行全量对账。
-    journeys = [j for r in results for j in r.get("journeys", [])]
+    journeys = [j for r in results if isinstance(r.get("journeys"), list) for j in r["journeys"] if isinstance(j, dict)]
+    initial_results = results
+    merge_deadline = asyncio.get_running_loop().time() + SUMMARY_MERGE_TIMEOUT_SECONDS
+    if deadline is not None:
+        merge_deadline = min(merge_deadline, deadline)
     merge_round = 1
     while len(results) > 1:
         notes = [{"summary": r["summary"]} for r in results]
@@ -1018,17 +1063,34 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
                 "kind": "merge", "round": merge_round, "error_type": "cannot_reduce_batches"},
                 "_summary_batches": completed_summaries}
         try:
-            async with asyncio.timeout_at(deadline):
-                results = [await one(group) for group in groups]
+            async with asyncio.timeout_at(merge_deadline):
+                if asyncio.get_running_loop().time() >= merge_deadline:
+                    raise TimeoutError
+                if request_limiter is None:
+                    results = [await one(group) for group in groups]
+                else:
+                    async with request_limiter:
+                        results = [await one(group) for group in groups]
         except Exception as exc:
+            timed_out = isinstance(exc, TimeoutError) or getattr(exc, "status_code", None) in (504, 524)
+            if timed_out and not batch_gap:
+                # 所有批次都已完成。归并超时时用已有材料收尾，无需重放模型请求。
+                run.log(stage="site_summary", merge_fallback="completed_batches", merge_round=merge_round,
+                        error_type=type(exc).__name__)
+                if progress:
+                    progress(stage="merging", merge_round=merge_round, merge_fallback="completed_batches")
+                return summary_from_batches(initial_results, completed_summaries, journeys)
             return {"summary": "", "image_plan": [], "_summary_gap": {
-                "kind": "merge", "round": merge_round, "error_type": type(exc).__name__},
+                **(batch_gap or {}), "kind": "merge", "round": merge_round, "error_type": type(exc).__name__},
                 "_summary_batches": completed_summaries}
         if progress:
             progress(stage="merging", merge_round=merge_round)
         merge_round += 1
     result = results[0]
-    result["journeys"] = list({dump(j): j for j in [*journeys, *result.get("journeys", [])]}.values())
+    merged_journeys = result.get("journeys")
+    if isinstance(merged_journeys, list):
+        journeys.extend(j for j in merged_journeys if isinstance(j, dict))
+    result["journeys"] = list({dump(j): j for j in journeys}.values())
     if batch_gap:
         result["_summary_gap"] = batch_gap
         result["_summary_batches"] = completed_summaries

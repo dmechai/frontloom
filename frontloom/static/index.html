@@ -242,8 +242,8 @@
   <aside class="briefs-sidebar" aria-labelledby="briefsSidebarTitle">
     <h3 id="briefsSidebarTitle" class="briefs-sr" data-en="Workspace stages">工作区阶段</h3>
     <nav aria-labelledby="briefsSidebarTitle">
-      <a href="#project"><span aria-hidden="true">⌂</span><span data-en="Project overview">项目概览</span></a>
-      <a href="#briefs" aria-current="location"><span aria-hidden="true">▦</span><span data-en="Content units and briefs">盘点与文档</span></a>
+      <a href="#project" data-inventory-alias-for="#setup"><span aria-hidden="true">⌂</span><span data-en="Project overview">项目概览</span></a>
+      <a href="#briefs" data-inventory-alias-for="#inventory" aria-current="location"><span aria-hidden="true">▦</span><span data-en="Content units and briefs">盘点与文档</span></a>
       <a href="#design"><span aria-hidden="true">◈</span><span data-en="Design review">设计画布</span></a>
       <a href="#implementation"><span aria-hidden="true">‹/›</span><span data-en="Implementation">实现与交付</span></a>
     </nav>
@@ -753,7 +753,7 @@
       <p id="planResultSummary"></p>
       <ul id="planResultBasis"></ul>
       <p id="planResultNote"></p>
-      <a class="quiet workspace-control" href="#implementationReview" data-en="View code diff">查看代码差异</a>
+      <a class="quiet workspace-control" href="#implementationReview" data-inventory-alias-for="#implementation" data-en="View code diff">查看代码差异</a>
       <button id="restoreWriteBackResult" class="quiet hidden" type="button" disabled data-en="Restore files to before write-back">恢复到写回前</button>
     </section>
   </div>

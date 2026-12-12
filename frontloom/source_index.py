@@ -21,7 +21,7 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 8
+VERSION = 9
 
 
 def source_paths(root, *, exclude=None, probe=False, excluded=None):
@@ -125,6 +125,7 @@ class Markup(HTMLParser):
         self.headings, self.panels, self.links, self.refs = [], {}, [], []
         self.ids, self.handlers, self.inline = [], [], []
         self.hash_routes = {}
+        self.hash_aliases = {}
         self.panel_scopes = {}
         self.panel_in_main = {}
         self.ref_scopes = defaultdict(set)
@@ -153,6 +154,10 @@ class Markup(HTMLParser):
             label = a.get("data-inventory-route", "").strip()
             if label or href.startswith("#/"):
                 self.hash_routes[href] = label or href[1:]
+            else:
+                canonical = a.get("data-inventory-alias-for", "").strip()
+                if canonical != href and re.fullmatch(r"#[\w/-]+", canonical):
+                    self.hash_aliases[href] = canonical
         if tag in {"a", "router-link", "link", "navlink"} and href and not external(href):
             if tag == "link" and ("stylesheet" in a.get("rel", "") or PurePosixPath(href.split("?")[0]).suffix in STYLE):
                 self.add_ref(href, scope)
@@ -273,6 +278,8 @@ def structure(name, text):
         info["panel_scopes"] = parser.panel_scopes
         info["panel_in_main"] = parser.panel_in_main
         info["hash_routes"] = parser.hash_routes
+        info["hash_aliases"] = {alias: canonical for alias, canonical in parser.hash_aliases.items()
+                                if canonical in parser.hash_routes and alias not in parser.hash_routes}
         refs = parser.refs + refs
         links = parser.links + links
     info.update(raw_refs=distinct(v for v in refs if not external(v)), mounts=mounts,
@@ -403,7 +410,7 @@ class Index:
         """第一步只序列化结构；ids、事件符号留给本地反向归属判断。"""
         for name, info in self.files.items():
             yield {"source": name, "file_route": file_route(name), **{k: info[k] for k in
-                   ("title", "main", "headings", "panels", "routes", "hash_routes", "navigation", "deps", "error", "sha256") if k in info}}
+                   ("title", "main", "headings", "panels", "routes", "hash_routes", "hash_aliases", "navigation", "deps", "error", "sha256") if k in info}}
 
     @staticmethod
     def interior_panel(info, panel):

@@ -435,11 +435,17 @@ function renderInventoryOverview() {
   const unchecked = tr('未检查', 'Not checked');
   implementationText('inventoryReadState', source === 'readable' ? tr('可读', 'Readable') : source === 'unreadable' ? tr('不可读', 'Unreadable') : unchecked);
   implementationText('inventoryWriteState', typeof project?.writable === 'boolean' ? projectAccessLabel(project.writable) : unchecked);
-  const skipped = project?.inventory_skipped_panels || [];
+  const panels = project?.inventory_skipped_panels || [];
+  const routes = project?.inventory_skipped_routes || [];
+  const skipped = [...panels, ...routes];
   const skippedDetails = $('inventorySkippedPanels');
   skippedDetails.hidden = skipped.length === 0;
+  const skippedCounts = [
+    panels.length && tr(`已跳过 ${panels.length} 个页内面板`, `Skipped ${panels.length} in-page panels`),
+    routes.length && tr(`已跳过 ${routes.length} 个冗余入口`, `Skipped ${routes.length} redundant entries`),
+  ].filter(Boolean);
   implementationText('inventorySkippedSummary', skipped.length
-    ? tr(`已跳过 ${skipped.length} 个页内面板（展开查看原因）`, `Skipped ${skipped.length} in-page panels (expand for details)`)
+    ? skippedCounts.join(tr('，', ', ')) + tr('（展开查看原因）', ' (expand for details)')
     : '');
   $('inventorySkippedList').replaceChildren(...skipped.map(item => {
     const row = node('li', '');

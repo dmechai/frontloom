@@ -287,6 +287,28 @@ def test_summary_deadline_keeps_completed_batches():
     assert result['_summary_batches'] == [{'batch': 1, 'paths': ['/fast'], 'summary': '已完成批次'}]
 
 
+def test_merge_timeout_with_missing_batch_still_reports_gaps():
+    pages = [{'path': f'/{i}', 'purpose': 'x' * 10000} for i in range(3)]
+
+    async def send(msg):
+        rows = json.loads(msg[1]['content'])['modules']
+        if 'summary' in rows[0]:
+            raise TimeoutError
+        if rows[0]['path'] == '/1':
+            raise HTTPException(502, 'missing batch')
+        return json.dumps({'summary': rows[0]['path']})
+
+    run = ModelRun('p', 'test', send)
+    result = asyncio.run(analysis.summarize(run, pages, {}, ''))
+    assert run.count == 4
+    assert result['_summary_gap']['error_type'] == 'TimeoutError'
+    assert result['_summary_batches'] == [
+        {'batch': 1, 'paths': ['/0'], 'summary': '/0'},
+        {'batch': 3, 'paths': ['/2'], 'summary': '/2'},
+    ]
+    assert '_batch_image_plans' not in result
+
+
 def test_summary_batches_run_three_concurrently_and_merge_in_input_order(monkeypatch):
     original_batches = analysis.batches
 
@@ -487,17 +509,41 @@ def test_discovery_skips_verified_panels_from_real_scan(tmp_path):
     assert all('index.html' in item['reason'] for item in reports[1])
 
 
-def test_frontloom_shell_produces_skipped_panels_in_local_preview(tmp_path):
+def test_frontloom_shell_keeps_seven_routes_and_records_redundant_entries(tmp_path, caplog):
     source = Path(__file__).resolve().parents[1] / 'frontloom' / 'static' / 'index.html'
     (tmp_path / 'index.html').write_bytes(source.read_bytes())
     index = Index.scan(tmp_path)
     skipped = []
-    pages = analysis.reconcile(index, [], index.entries(), skipped=skipped)
+    aliases = {'/#project': '/#setup', '/#briefs': '/#inventory', '/#implementationReview': '/#implementation'}
+    proposals = [{'path': path, 'title': path, 'sources': ['index.html']} for path in aliases]
+    run = ModelRun('p', 'test', None)
+    with caplog.at_level('INFO'):
+        pages = analysis.reconcile(index, proposals, index.entries(), skipped=skipped, log=run.log)
     routes = ['/', '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation']
     assert {page['route'] for page in index.entries() if not page['panelId']} == set(routes)
     assert {page['path'] for page in pages} == set(routes)
-    assert len(skipped) == 10
-    assert {item['path'] for item in skipped} >= {'/#briefsPagePanel', '/#canvasPanel', '/#implementationSkippedPanel'}
+    panels = [item for item in skipped if not item.get('kind')]
+    assert len(panels) == 10
+    assert {item['path'] for item in panels} >= {'/#briefsPagePanel', '/#canvasPanel', '/#implementationSkippedPanel'}
+    assert {item['path']: item['canonical_path'] for item in skipped if item.get('kind') == 'route_alias'} == aliases
+    events = [json.loads(record.message) for record in caplog.records]
+    assert {event['path']: event['canonical_path'] for event in events if event['skipped'] == 'route_alias'} == aliases
+
+
+def test_unverified_aliases_and_independent_hash_routes_are_preserved(tmp_path):
+    (tmp_path / 'index.html').write_text('''
+        <title>Home</title><main><h1>Home</h1></main>
+        <a href="#setup" data-inventory-route="Setup">Setup</a>
+        <a href="#same" data-inventory-route="Independent" data-inventory-alias-for="#setup">Independent</a>
+        <a href="#other" data-inventory-alias-for="#missing">Other</a>
+        <a href="#/orders" data-inventory-alias-for="#setup">Orders</a>
+    ''')
+    index = Index.scan(tmp_path)
+    proposals = [{'path': '/#other', 'title': 'Other', 'sources': ['index.html']}]
+    skipped = []
+    pages = analysis.reconcile(index, proposals, index.entries(), skipped=skipped)
+    assert {page['path'] for page in pages} == {'/', '/#setup', '/#same', '/#other', '/#/orders'}
+    assert skipped == []
 
 
 def test_candidate_route_boundary_and_fragment(tmp_path):

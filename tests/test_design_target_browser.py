@@ -54,6 +54,8 @@ document.addEventListener('DOMContentLoaded', () => {
           {id: 'second', title: '预约结果页', selected: true, document: '# 第二页简报', design_notes: ''},
         ],
         artifacts: [], plan_run: null,
+        inventory_skipped_panels: [{path: '/#infoPanel', title: '详情', reason: '页内面板'}],
+        inventory_skipped_routes: [{path: '/#project', title: '项目概览', reason: '属于 /#setup 的同阶段入口或子视图'}],
         analysis: {design_brief: '共享设计方向', image_plan: [
           {title: '335a707 多页审查样例', page_ids: ['first']},
           {title: '预约结果页', page_ids: ['second']},
@@ -70,6 +72,18 @@ document.addEventListener('DOMContentLoaded', () => {
       renderArtifacts = () => {};
       clearPrompt = () => {};
       notice = () => {};
+
+      renderInventoryOverview();
+      const skippedDetails = $('inventorySkippedPanels');
+      const skippedSummary = $('inventorySkippedSummary');
+      if (skippedDetails.hidden || !skippedSummary.textContent.includes(tr('1 个页内面板', '1 in-page panels'))
+          || !skippedSummary.textContent.includes(tr('1 个冗余入口', '1 redundant entries'))) {
+        throw new Error('Inventory does not distinguish skipped panels from redundant entries.');
+      }
+      skippedSummary.click();
+      if (!skippedDetails.open || !$('inventorySkippedList').textContent.includes('/#setup')) {
+        throw new Error('The skipped entry reason was not disclosed.');
+      }
 
       briefFocus.set(project.id, 'first');
       renderDesignTargets();
