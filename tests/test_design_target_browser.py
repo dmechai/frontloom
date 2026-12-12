@@ -21,6 +21,62 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 @unittest.skipUnless(CHROME, "需要本机 Chrome/Chromium 执行浏览器回归")
 class WorkspaceBrowserTests(unittest.TestCase):
+    def test_inventory_search_hides_rows_and_preserves_expanded_list(self):
+        browser_check = r"""
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const result = document.createElement('pre');
+  result.id = 'frontloom-browser-result';
+  document.body.append(result);
+  try {
+    project = {
+      id: 'inventory-filter-browser-test', name: '搜索筛选回归', path: '',
+      pages: Array.from({length: 7}, (_, index) => ({
+        id: `candidate-${index + 1}`, title: `候选${index + 1}`, selected: true, document: '# 文档',
+      })),
+      artifacts: [], analysis: {scope: 'full'},
+    };
+    document.body.dataset.workspaceStage = 'inventory';
+    renderPages();
+    const visibleCount = () => [...$('pageList').querySelectorAll('.inventory-type')]
+      .filter(row => getComputedStyle(row).display !== 'none').length;
+    const assertCount = (expected, label) => {
+      const actual = visibleCount();
+      if (actual !== expected) throw new Error(`${label}: expected ${expected} visible rows, got ${actual}`);
+    };
+    assertCount(4, 'Initial collapsed list');
+    $('inventoryMore').click();
+    assertCount(7, 'Expanded list');
+    $('inventoryMore').click();
+    assertCount(4, 'Collapsed list after toggle');
+    $('inventoryMore').click();
+    assertCount(7, 'Re-expanded list');
+    $('inventorySearch').value = '候选6';
+    $('inventorySearch').dispatchEvent(new Event('input', {bubbles: true}));
+    assertCount(1, 'Search result');
+    if (!$('pageList').querySelector('.inventory-type:not([hidden]) h4').textContent.includes('候选6')) {
+      throw new Error('The visible row does not match the search query.');
+    }
+    $('inventorySearch').value = '';
+    $('inventorySearch').dispatchEvent(new Event('input', {bubbles: true}));
+    assertCount(7, 'List after clearing search');
+    result.textContent = 'PASS';
+  } catch (error) {
+    result.textContent = `FAIL: ${error.stack || error}`;
+  }
+});
+</script>
+"""
+        bootstrap = """
+<script>
+window.fetch = async input => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  return new Response(JSON.stringify(path === '/api/projects' ? [] : {}), {status: 200});
+};
+</script>
+"""
+        self.run_browser_check(bootstrap, browser_check)
+
     def test_briefs_handoff_keeps_target_card_and_generation_confirmation_in_sync(self):
         bootstrap = """
 <script>

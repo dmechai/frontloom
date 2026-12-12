@@ -510,7 +510,7 @@ $('inventoryMore').onclick = () => {
     rows[inventoryInitialLimit]?.querySelector('input:not(:disabled),button:not(:disabled)')?.focus();
   }
 };
-$('inventorySearch').oninput = () => { inventoryExpanded = false; updateBriefsInventoryFilter(); };
+$('inventorySearch').oninput = () => { updateBriefsInventoryFilter(); };
 $('inventoryClearFilter').onclick = () => {
   $('inventorySearch').value = '';
   updateBriefsInventoryFilter();

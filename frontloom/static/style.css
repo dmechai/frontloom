@@ -1996,6 +1996,7 @@ body[data-workspace-stage='inventory'] #pagesPanel .briefs-analysis-notes > summ
 body[data-workspace-stage='inventory'] #pagesPanel :is(.inventory-disclosure, .inventory-more)[aria-expanded='true']::after,
 body[data-workspace-stage='inventory'] #pagesPanel .briefs-analysis-notes[open] > summary::after { transform: rotate(45deg); }
 body[data-workspace-stage='inventory'] #pagesPanel :is(.briefs-tally, .inventory-choice-state) { background: var(--fl-green-soft); color: var(--fl-action); }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-type[hidden] { display: none; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-type { grid-template-columns: 44px minmax(0, 1fr); align-items: start; gap: 8px; padding: 8px 0; border-color: var(--fl-line); }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-type[data-open='true'] { box-shadow: none; background: transparent; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-type[data-selected='true'] { background: var(--fl-green-soft); }
