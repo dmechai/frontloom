@@ -493,7 +493,10 @@ def test_frontloom_shell_produces_skipped_panels_in_local_preview(tmp_path):
     index = Index.scan(tmp_path)
     skipped = []
     pages = analysis.reconcile(index, [], index.entries(), skipped=skipped)
-    assert '/' in {page['path'] for page in pages}
+    routes = ['/', '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation']
+    assert {page['route'] for page in index.entries() if not page['panelId']} == set(routes)
+    assert {page['path'] for page in pages} == set(routes)
+    assert len(skipped) == 10
     assert {item['path'] for item in skipped} >= {'/#briefsPagePanel', '/#canvasPanel', '/#implementationSkippedPanel'}
 
 
@@ -791,7 +794,7 @@ def test_read_source_batch_retries_once_after_timeout(monkeypatch):
     assert calls == 2
 
 
-def test_source_cache_does_not_split_after_the_single_timeout_reread(tmp_path, monkeypatch):
+def test_source_cache_bounds_large_chunk_fallback_to_one_split(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.001)
     cache = analysis.SourceCache(tmp_path)
     task = {'language': '中文'}
@@ -813,7 +816,7 @@ def test_source_cache_does_not_split_after_the_single_timeout_reread(tmp_path, m
         )
         assert isinstance(first, HTTPException) and isinstance(second, HTTPException)
         assert '补读一次后仍失败' in first.detail
-        assert calls == 2
+        assert calls == 5  # 大片一次，两个子区间各最多两次；两个候选共享请求。
 
     asyncio.run(exercise())
 

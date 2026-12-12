@@ -172,7 +172,7 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     candidates = dict(merged)
     for key, row in merged.items():
         document, _, fragment = row["route"].partition("#")
-        if fragment.startswith("/"):
+        if fragment.startswith("/") or (not row["panelId"] and row["route"] in roots):
             continue
         parent, _, panel = row["path"].rpartition("#")
         if not panel or (row["panelId"] and row["panelId"] != panel):
@@ -551,7 +551,8 @@ class SourceCache:
             try:
                 single = messages(SOURCE_SYSTEM, {"task": task, "chunks": [chunk]})
                 async with limiter:
-                    observed = await read_source_batch(run, single, chunk["path"], [chunk], deadline=deadline)
+                    options = {"split_on_timeout": True} if depth == 0 and len(chunk["content"]) >= SOURCE_TIMEOUT_SPLIT_CHARS else {}
+                    observed = await read_source_batch(run, single, chunk["path"], [chunk], deadline=deadline, **options)
                 facts = observed[chunk["ref"]]
             except HTTPException as exc:
                 # 请求层已处理超时重发。只有明确允许拆分的结果才能增加请求。
@@ -576,11 +577,12 @@ class SourceCache:
 
 
 SOURCE_REQUEST_TIMEOUT_SECONDS = 60
-# 包含等请求名额的时间，给两次请求留出最多 120 秒。
+SOURCE_TIMEOUT_SPLIT_CHARS = 2048
+# 包含等请求名额的时间，给补读留出预算。
 SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 150
 
 
-async def read_source_batch(run, msg, page, chunks, *, deadline=None):
+async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_timeout=False):
     json_retries = 0
     timeout_retries = 0
     while True:
@@ -597,9 +599,15 @@ async def read_source_batch(run, msg, page, chunks, *, deadline=None):
         except TimeoutError as exc:
             can_retry = (not deadline_limited and timeout_retries == 0 and
                          (deadline is None or asyncio.get_running_loop().time() < deadline))
+            # 大片超时后用更短的请求补读，避免把剩余预算耗在同一份请求上。
+            split = can_retry and split_on_timeout
             run.log(stage="page_source", page=page, timeout_seconds=round(request_timeout_seconds, 3),
-                    timeout_retry=timeout_retries, timeout_retrying=can_retry,
+                    timeout_retry=timeout_retries, timeout_retrying=can_retry and not split,
                     chunk_ids=[chunk.get("ref") for chunk in chunks])
+            if split:
+                error = HTTPException(504, "大段源码请求超时，改为按子区间补读。")
+                error.allow_timeout_split = True
+                raise error from exc
             if can_retry:
                 timeout_retries += 1
                 continue

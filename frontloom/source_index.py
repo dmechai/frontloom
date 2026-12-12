@@ -21,7 +21,7 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 7
+VERSION = 8
 
 
 def source_paths(root, *, exclude=None, probe=False, excluded=None):
@@ -124,6 +124,7 @@ class Markup(HTMLParser):
         self.stack = []
         self.headings, self.panels, self.links, self.refs = [], {}, [], []
         self.ids, self.handlers, self.inline = [], [], []
+        self.hash_routes = {}
         self.panel_scopes = {}
         self.panel_in_main = {}
         self.ref_scopes = defaultdict(set)
@@ -148,6 +149,10 @@ class Markup(HTMLParser):
         if tag == "main" or a.get("role") == "main":
             self.main = True
         href = a.get("href", "") or a.get("to", "") or a.get("routerlink", "")
+        if tag in {"a", "router-link", "navlink"} and re.fullmatch(r"#[\w/-]+", href):
+            label = a.get("data-inventory-route", "").strip()
+            if label or href.startswith("#/"):
+                self.hash_routes[href] = label or href[1:]
         if tag in {"a", "router-link", "link", "navlink"} and href and not external(href):
             if tag == "link" and ("stylesheet" in a.get("rel", "") or PurePosixPath(href.split("?")[0]).suffix in STYLE):
                 self.add_ref(href, scope)
@@ -267,6 +272,7 @@ def structure(name, text):
                               if "" not in scopes and ref not in refs}
         info["panel_scopes"] = parser.panel_scopes
         info["panel_in_main"] = parser.panel_in_main
+        info["hash_routes"] = parser.hash_routes
         refs = parser.refs + refs
         links = parser.links + links
     info.update(raw_refs=distinct(v for v in refs if not external(v)), mounts=mounts,
@@ -397,7 +403,7 @@ class Index:
         """第一步只序列化结构；ids、事件符号留给本地反向归属判断。"""
         for name, info in self.files.items():
             yield {"source": name, "file_route": file_route(name), **{k: info[k] for k in
-                   ("title", "main", "headings", "panels", "routes", "navigation", "deps", "error", "sha256") if k in info}}
+                   ("title", "main", "headings", "panels", "routes", "hash_routes", "navigation", "deps", "error", "sha256") if k in info}}
 
     @staticmethod
     def interior_panel(info, panel):
@@ -418,6 +424,9 @@ class Index:
             if info.get("title") and any(self.interior_panel(info, panel) for panel in panels):
                 panels = {"": info["title"], **panels}
             for path in routes:
+                for fragment, label in info.get("hash_routes", {}).items():
+                    if "#" not in path:
+                        entries.append({"route": path + fragment, "panelId": "", "title": label, "sources": [name]})
                 for panel, title in panels.items():
                     title = title or info.get("title") or next(iter(info.get("headings", [])), "") or panel or PurePosixPath(name).stem
                     entries.append({"route": path, "panelId": panel, "title": title, "sources": [name]})

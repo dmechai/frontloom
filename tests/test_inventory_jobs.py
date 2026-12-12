@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,6 +153,59 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
                 await asyncio.gather(job, return_exceptions=True)
             service.analysis_jobs.pop(owner)
 
+    asyncio.run(exercise())
+
+
+def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(tmp_path, monkeypatch):
+    pid = 'frontloom-shell'
+    root = tmp_path / 'source'
+    root.mkdir()
+    static = Path(service.__file__).parent / 'static'
+    shutil.copytree(static, root / 'frontloom' / 'static')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    monkeypatch.setattr(service.page_analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.1)
+    service.save_projects({pid: {'path': str(root), 'pages': []}})
+    oversized = set()
+    recovered = set()
+
+    async def chat(messages, request):
+        body = json.loads(messages[1]['content'])
+        if 'structure' in body:
+            return '{"pages": []}'
+        chunk, = body['chunks']
+        ref = chunk['ref']
+        if len(chunk['content']) >= 2048 and '.split' not in ref:
+            oversized.add(ref)
+            await asyncio.Future()
+        if '.split' in ref:
+            recovered.add(ref)
+        return json.dumps({'observations': [{'ref': ref, 'purpose': '已核验'}]})
+
+    async def summarize(*args, **kwargs):
+        return {}
+
+    async def remediate_plan(*args, **kwargs):
+        return []
+
+    async def exercise():
+        monkeypatch.setattr(service, 'INVENTORY_REQUEST_LIMIT', asyncio.Semaphore(8))
+        await service.logged_inventory(service.AnalyzeInput(project_id=pid, scope='full'),
+                                       SimpleNamespace(headers={}), None)
+        saved = service.get_project(pid)
+        assert saved['source_read_status']['state'] == 'ready'
+        assert {page['path'] for page in saved['pages']} == {
+            '/', '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation',
+        }
+        assert all(page['analysis_status'] == 'ready' for page in saved['pages'])
+        assert len(saved['inventory_skipped_panels']) == 10
+        assert not saved['inventory_incomplete_candidates']
+        assert oversized
+        assert recovered == {ref + '.split1' + suffix for ref in oversized for suffix in 'ab'}
+
+    monkeypatch.setattr(service, 'chat', chat)
+    monkeypatch.setattr(service.page_analysis, 'summarize', summarize)
+    monkeypatch.setattr(service.page_analysis, 'image_plan', remediate_plan)
     asyncio.run(exercise())
 
 
