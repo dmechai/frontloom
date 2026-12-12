@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -156,12 +157,19 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
     asyncio.run(exercise())
 
 
-def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(tmp_path, monkeypatch):
+@pytest.mark.parametrize('legacy_markup', [False, True])
+def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(tmp_path, monkeypatch, legacy_markup):
     pid = 'frontloom-shell'
     root = tmp_path / 'source'
     root.mkdir()
     static = Path(service.__file__).parent / 'static'
     shutil.copytree(static, root / 'frontloom' / 'static')
+    if legacy_markup:
+        # 8795 复测时，被盘点的源码快照有阶段导航，但没有这两种标记。
+        entry = root / 'frontloom' / 'static' / 'index.html'
+        markup = re.sub(r' data-inventory-(?:route|alias-for)="[^"]*"', '', entry.read_text())
+        entry.write_text(markup.replace('href="#setup" aria-current="step"', 'href="#setup" aria-current="location"'))
+    aliases = {'/#project': '/#setup', '/#briefs': '/#inventory', '/#implementationReview': '/#implementation'}
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
     monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
     monkeypatch.setattr(service.page_analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.1)
@@ -172,6 +180,11 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(
     async def chat(messages, request):
         body = json.loads(messages[1]['content'])
         if 'structure' in body:
+            source = 'frontloom/static/index.html'
+            if any(record['source'] == source for record in body['structure']):
+                return json.dumps({'pages': [
+                    {'path': path, 'title': path, 'sources': [source]} for path in aliases
+                ]})
             return '{"pages": []}'
         chunk, = body['chunks']
         ref = chunk['ref']
@@ -199,6 +212,10 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(
         }
         assert all(page['analysis_status'] == 'ready' for page in saved['pages'])
         assert len(saved['inventory_skipped_panels']) == 10
+        assert {item['path'] for item in saved['inventory_skipped_panels']} >= {
+            '/#connectPanel', '/#pagesPanel', '/#implementationSkippedPanel',
+        }
+        assert {item['path']: item['canonical_path'] for item in saved['inventory_skipped_routes']} == aliases
         assert not saved['inventory_incomplete_candidates']
         assert oversized
         assert recovered == {ref + '.split1' + suffix for ref in oversized for suffix in 'ab'}

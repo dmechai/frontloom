@@ -889,6 +889,14 @@ class WorkspaceTests(unittest.TestCase):
                 client.patch(f"/api/pages/{project}/{page}", json={"document": "# Homepage"})
                 notes_response = client.patch(f"/api/pages/{project}/{page}", json={"design_notes": "Use a compact header"})
                 self.assertEqual(notes_response.json()["design_notes"], "Use a compact header")
+                artifact_plan = [{"title": "Home", "page_ids": [page], "reason": "Generate a homepage design."}]
+                module.store(project, {"analysis": {"design_brief": "Shared design system for all pages.",
+                                                    "image_plan": artifact_plan}})
+                self.assertFalse(module.project_record(project)["artifacts"])
+                needs_approval = client.post(plan_url)
+                self.assertEqual(needs_approval.status_code, 409)
+                self.assertIn("Approve a current design", needs_approval.json()["detail"])
+                reply.assert_not_awaited()
                 image = io.BytesIO()
                 Image.new("RGB", (8, 8)).save(image, format="PNG")
                 artifact = client.post(f"/api/designs/import/{project}/{page}", content=image.getvalue()).json()

@@ -530,6 +530,23 @@ def test_frontloom_shell_keeps_seven_routes_and_records_redundant_entries(tmp_pa
     assert {event['path']: event['canonical_path'] for event in events if event['skipped'] == 'route_alias'} == aliases
 
 
+def test_step_navigation_keeps_named_routes_without_promoting_toc_links(tmp_path):
+    (tmp_path / 'index.html').write_text('''
+        <title>Home</title><main><h1>Home</h1></main>
+        <nav aria-label="Workflow">
+            <a href="#first" aria-current="step"><span>First step</span></a>
+            <a href="#second" aria-label="Second step"></a>
+            <a href="#statusPanel">Status</a>
+        </nav>
+        <nav aria-label="Contents"><a href="#chapter" aria-current="location">Chapter</a></nav>
+        <a href="#project">Unrelated link on this site</a>
+    ''')
+    index = Index.scan(tmp_path)
+    assert index.files['index.html']['hash_routes'] == {'#first': 'First step', '#second': 'Second step'}
+    assert 'hash_aliases' not in index.files['index.html']
+    assert {page['route'] for page in index.entries()} == {'/', '/#first', '/#second'}
+
+
 def test_unverified_aliases_and_independent_hash_routes_are_preserved(tmp_path):
     (tmp_path / 'index.html').write_text('''
         <title>Home</title><main><h1>Home</h1></main>

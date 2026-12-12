@@ -7,6 +7,7 @@ import os
 import posixpath
 import re
 from collections import defaultdict, deque
+from dataclasses import dataclass, field
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
@@ -21,7 +22,10 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 9
+VERSION = 10
+
+# 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
+LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}
 
 
 def source_paths(root, *, exclude=None, probe=False, excluded=None):
@@ -116,6 +120,20 @@ def file_route(name):
     return route("/".join(tail))
 
 
+@dataclass
+class StepLink:
+    href: str
+    current: bool
+    label: str
+    text: list[str] = field(default_factory=list)
+
+
+@dataclass
+class StepNavigation:
+    legacy_workspace: bool
+    links: list[StepLink] = field(default_factory=list)
+
+
 class Markup(HTMLParser):
     void = set("area base br col embed hr img input link meta param source track wbr".split())
 
@@ -126,6 +144,7 @@ class Markup(HTMLParser):
         self.ids, self.handlers, self.inline = [], [], []
         self.hash_routes = {}
         self.hash_aliases = {}
+        self.step_navigation = []
         self.panel_scopes = {}
         self.panel_in_main = {}
         self.ref_scopes = defaultdict(set)
@@ -140,16 +159,20 @@ class Markup(HTMLParser):
                            (tag in {"section", "main", "article", "div"} and identifier.lower().endswith("panel"))) else "")
         if identifier:
             self.ids.append(identifier)
-        scope = next((p for _, p, _ in self.stack if p), panel)
+        scope = next((p for _, p, _, _ in self.stack if p), panel)
         if panel:
             self.panels.setdefault(panel, a.get("aria-label", ""))
             self.panel_scopes[panel] = scope
             self.panel_in_main[panel] = self.panel_in_main.get(panel, True) and (
                 tag != "main" and a.get("role") != "main" and
-                any(parent == "main" or role == "main" for parent, _, role in self.stack))
+                any(parent == "main" or role == "main" for parent, _, role, _ in self.stack))
         if tag == "main" or a.get("role") == "main":
             self.main = True
         href = a.get("href", "") or a.get("to", "") or a.get("routerlink", "")
+        entry = None
+        if tag == "nav" or a.get("role") == "navigation":
+            entry = StepNavigation(identifier == "workspaceStages" and "workspace-stages" in a.get("class", "").split())
+            self.step_navigation.append(entry)
         if tag in {"a", "router-link", "navlink"} and re.fullmatch(r"#[\w/-]+", href):
             label = a.get("data-inventory-route", "").strip()
             if label or href.startswith("#/"):
@@ -158,6 +181,12 @@ class Markup(HTMLParser):
                 canonical = a.get("data-inventory-alias-for", "").strip()
                 if canonical != href and re.fullmatch(r"#[\w/-]+", canonical):
                     self.hash_aliases[href] = canonical
+            nav = next((item for _, _, _, item in reversed(self.stack) if isinstance(item, StepNavigation)), None)
+            if nav is not None:
+                current = a.get("aria-current")
+                is_step = current == "step" or (nav.legacy_workspace and current == "location")
+                entry = StepLink(href, is_step, a.get("aria-label", "").strip())
+                nav.links.append(entry)
         if tag in {"a", "router-link", "link", "navlink"} and href and not external(href):
             if tag == "link" and ("stylesheet" in a.get("rel", "") or PurePosixPath(href.split("?")[0]).suffix in STYLE):
                 self.add_ref(href, scope)
@@ -169,7 +198,22 @@ class Markup(HTMLParser):
             if attr.startswith("on") and value:
                 self.handlers.extend(re.findall(r"\b([\w$]+)\s*\(", value))
         if tag not in self.void:
-            self.stack.append((tag, panel, a.get("role", "")))
+            self.stack.append((tag, panel, a.get("role", ""), entry))
+
+    def collect_step_routes(self):
+        for nav in self.step_navigation:
+            if not any(link.current for link in nav.links):
+                continue
+            # 普通目录的 location 不提供路由证据；旧版工作区的阶段导航曾用它代替 step。
+            for link in nav.links:
+                if link.href.lower().endswith("panel") or link.href in self.hash_aliases:
+                    continue
+                self.hash_routes.setdefault(link.href, link.label or " ".join(link.text) or link.href[1:])
+            if nav.legacy_workspace:
+                targets = {link.href for link in nav.links} & self.hash_routes.keys()
+                for alias, canonical in LEGACY_WORKSPACE_ALIASES.items():
+                    if alias in self.links and canonical in targets:
+                        self.hash_aliases.setdefault(alias, canonical)
 
     def add_ref(self, ref, scope):
         self.refs.append(ref)
@@ -193,13 +237,17 @@ class Markup(HTMLParser):
         text = " ".join(data.split())
         if not text:
             return
+        if "svg" not in tags:
+            link = next((item for _, _, _, item in reversed(self.stack) if isinstance(item, StepLink)), None)
+            if link is not None:
+                link.text.append(text)
         if "title" in tags and "svg" not in tags:
             self.title += text
         if tags & {"h1", "h2", "h3", "h4"} and "dialog" not in tags:
-            panel = next((p for _, p, _ in reversed(self.stack) if p), "")
+            panel = next((p for _, p, _, _ in reversed(self.stack) if p), "")
             if panel and not self.panels[panel]:
                 self.panels[panel] = text
-            if "main" in tags or any(role == "main" for _, _, role in self.stack):
+            if "main" in tags or any(role == "main" for _, _, role, _ in self.stack):
                 self.headings.append(text)
 
 
@@ -277,6 +325,7 @@ def structure(name, text):
                               if "" not in scopes and ref not in refs}
         info["panel_scopes"] = parser.panel_scopes
         info["panel_in_main"] = parser.panel_in_main
+        parser.collect_step_routes()
         info["hash_routes"] = parser.hash_routes
         info["hash_aliases"] = {alias: canonical for alias, canonical in parser.hash_aliases.items()
                                 if canonical in parser.hash_routes and alias not in parser.hash_routes}
