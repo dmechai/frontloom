@@ -27,6 +27,19 @@ Front Loom is a self-hosted AI-assisted frontend redesign workspace for teams im
 
 The result is a more deliberate, traceable redesign process: people stay in control of what is selected, approved, and written back, while AI helps with analysis, design exploration, and implementation proposals.
 
+<!-- featured-highlights:start -->
+- · Inventory real pages from source and turn the findings into editable page briefs.
+- · Approve page designs, then review the proposed implementation diff before applying it.
+<!-- featured-highlights:end -->
+
+**Project title —** Front Loom | AI-assisted frontend redesign workspace
+
+**Description —** A self-hosted workflow for redesigning an existing website, from source-backed page discovery to human-approved implementation proposals.
+
+**Skills —** Python, FastAPI, JavaScript, HTML, CSS, Docker Compose, and text/image model integration.
+
+**Deliverables —** Editable page briefs, a shared visual brief, approved design artifacts, and reviewable implementation diffs.
+
 ## Technology
 
 - **Backend:** Python 3.11+, FastAPI, Pydantic Settings, HTTPX
@@ -42,7 +55,7 @@ The result is a more deliberate, traceable redesign process: people stay in cont
 - **Shared design brief:** Define a project-wide visual direction and use it alongside page-specific context.
 - **AI-assisted design exploration:** Generate or refine page designs with a configured image model, import existing images, and compare versions.
 - **Explicit design approval:** Select and approve artifacts before treating them as implementation references.
-- **Implementation planning and review:** Produce proposed code changes based on approved designs, briefs, and readable source; review the diff before applying it.
+- **Implementation planning and review:** Produce proposed code changes based on approved designs, briefs, and readable source. Draft independent pages in parallel and process pages that share source files in order. Review the diff before applying it.
 - **Export and optional deployment workflow:** Export project materials and images, and request deployment where a project deployment recipe is available.
 - **Multiple model channels:** Configure text and image providers on the server, with optional browser-side channels when enabled.
 
