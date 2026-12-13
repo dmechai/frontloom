@@ -270,7 +270,7 @@ async def repair_blank_titles(run, index, proposed, local, language):
     return repaired
 
 
-DISCOVERY_BATCH_TIMEOUT_SECONDS = 60
+DISCOVERY_BATCH_TIMEOUT_SECONDS = 120
 DISCOVERY_CONCURRENCY = 5
 
 
@@ -613,10 +613,10 @@ class SourceCache:
         return self._merge_facts(results)
 
 
-SOURCE_REQUEST_TIMEOUT_SECONDS = 60
+SOURCE_REQUEST_TIMEOUT_SECONDS = 120
 SOURCE_TIMEOUT_SPLIT_CHARS = 2048
 # 包含等请求名额的时间，给补读留出预算。
-SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 150
+SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 600
 
 
 async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_timeout=False):
@@ -903,7 +903,7 @@ def verify_versions(index, root, names):
         raise HTTPException(409, "以下必需源码在分析期间变化或已不可读，未替换既有结果。请重试：" + "、".join(changed))
 
 
-SUMMARY_MERGE_TIMEOUT_SECONDS = 45
+SUMMARY_MERGE_TIMEOUT_SECONDS = 300
 
 
 def summary_from_batches(results, fragments, journeys):

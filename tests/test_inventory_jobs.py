@@ -12,9 +12,10 @@ from frontloom import app as service
 
 
 def test_inventory_budget_reserves_time_for_persistence_and_status_polling():
-    assert service.INVENTORY_TOTAL_BUDGET_SECONDS == 480
-    assert service.INVENTORY_FINALIZE_RESERVE_SECONDS >= 20
-    assert service.INVENTORY_SOURCE_BUDGET_SECONDS == 280
+    assert service.INVENTORY_TOTAL_BUDGET_SECONDS == 1820
+    assert service.INVENTORY_FINALIZE_RESERVE_SECONDS == 20
+    assert service.INVENTORY_SOURCE_BUDGET_SECONDS == 1200
+    assert service.INVENTORY_SUMMARY_RESERVE_SECONDS == 600
 
 
 def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):

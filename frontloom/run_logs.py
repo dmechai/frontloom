@@ -76,10 +76,15 @@ def span(directory, task, project, workspace, stage, **fields):
         yield row
     except BaseException as exc:
         row['error'] = str(getattr(exc, 'detail', exc)) or type(exc).__name__
+        row['error_type'] = type(exc).__name__
         raise
     finally:
         active.reset(token)
         row['total_ms'] = round((time.monotonic() - start) * 1000, 3)
+        if stage == 'relay':
+            row['status'] = row.get('http_status')
+            row['elapsed_ms'] = row['total_ms']
+            row['error_type'] = row.get('error_type') or None
         append(directory, dict(row, event='finished'))
         if parent:
             parent['model_ms'] += row['model_ms']
