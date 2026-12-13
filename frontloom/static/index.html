@@ -417,7 +417,7 @@
       <h2 id="specPagesTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M2 7l8-4 8 4-8 4zM2 10.5l8 4 8-4M2 14l8 4 8-4"/></svg><span data-en="Selected content units">入选内容单元</span></h2>
       <p id="specPageMessage" class="spec-meta" role="status" aria-atomic="true"></p>
       <div id="specPageChoices" role="radiogroup" aria-labelledby="specPagesTitle"></div>
-      <div class="spec-side-actions">
+      <div id="specBatchActions" class="spec-side-actions">
         <button class="quiet workspace-control" id="batchDirection" type="button" hidden></button>
         <button class="quiet workspace-control" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">起草全部缺稿</button>
         <p id="pageBriefCoverage" class="spec-meta" role="status" aria-atomic="true"></p>
@@ -425,6 +425,8 @@
         <button id="specRetryBatch" class="quiet workspace-control" type="button" hidden data-en="Retry failed briefs">仅重试失败项</button>
         <p id="inventoryBatchHelp" class="spec-meta"></p>
         <button class="workspace-text-control" id="specModelSettings" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button>
+      </div>
+      <div class="spec-side-actions">
         <a id="specPageRecovery" class="workspace-text-control" href="#inventory" data-en="Return to Inventory to adjust scope">返回盘点调整范围</a>
       </div>
     </section>

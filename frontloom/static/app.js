@@ -1915,9 +1915,10 @@ $('headerToggle').onclick = event => {
 function sharedDirectionReady() {
   return Boolean(project?.analysis?.design_brief?.trim()) && !sharedBriefDrafts.has(project.id);
 }
-function directionShortcut(button, needed, pageId) {
+function directionShortcut(button, needed, pageId, batch = false) {
   button.hidden = !needed || sharedDirectionReady();
-  button.textContent = sharedBriefDrafts.has(project?.id) ? tr('去保存修改', 'Save changes') : tr('先填写共享方向', 'Set shared direction');
+  button.textContent = sharedBriefDrafts.has(project?.id) ? tr('去保存修改', 'Save changes')
+    : batch ? tr('批量填写共享方向', 'Set shared direction for batch') : tr('先填写共享方向', 'Set shared direction');
   button.onclick = () => {
     $('returnToDraft').hidden = false;
     $('returnToDraft').dataset.page = pageId || '';
@@ -1944,7 +1945,9 @@ function renderPageBriefBatch() {
   const report = pageBriefBatchReports.get(project?.id);
   const textReady = Boolean(config?.ai_configured || relayReady('text'));
   const sharedReady = sharedDirectionReady();
-  directionShortcut($('batchDirection'), eligible.length);
+  const selectedCount = project?.pages.filter(page => page.id && page.selected).length || 0;
+  $('specBatchActions').hidden = selectedCount <= 1;
+  directionShortcut($('batchDirection'), eligible.length, undefined, true);
   const blocked = !project || projectConnecting || pageSelectionBusy || pageBriefBatchBusy || briefWrite || inventoryBusy() || sharedBriefBusy || analysisAdding;
   const hasPages = Boolean(project?.pages.some(page => page.id && page.selected));
   button.disabled = Boolean(blocked || !eligible.length || !textReady || !sharedReady);
