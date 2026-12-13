@@ -1142,8 +1142,12 @@ analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
 INVENTORY_CONCURRENCY = 8
 INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(8)
-INVENTORY_TOTAL_BUDGET_SECONDS = 300
+INVENTORY_SOURCE_BUDGET_SECONDS = 280
+INVENTORY_SUMMARY_RESERVE_SECONDS = 180
 INVENTORY_FINALIZE_RESERVE_SECONDS = 20
+INVENTORY_TOTAL_BUDGET_SECONDS = (
+    INVENTORY_SOURCE_BUDGET_SECONDS + INVENTORY_SUMMARY_RESERVE_SECONDS + INVENTORY_FINALIZE_RESERVE_SECONDS
+)
 plan_jobs: dict[str, asyncio.Task] = {}
 
 
@@ -1246,9 +1250,10 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
 
 async def logged_inventory(payload, request, row):
     pid = payload.project_id
-    inventory_deadline = asyncio.get_running_loop().time() + (
-        INVENTORY_TOTAL_BUDGET_SECONDS - INVENTORY_FINALIZE_RESERVE_SECONDS
-    )
+    started = asyncio.get_running_loop().time()
+    inventory_deadline = started + INVENTORY_TOTAL_BUDGET_SECONDS - INVENTORY_FINALIZE_RESERVE_SECONDS
+    # 汇总和出图计划可使用前面节省的时间，源码读取不能占用新增的汇总预算。
+    source_deadline = min(inventory_deadline, started + INVENTORY_SOURCE_BUDGET_SECONDS)
     owner = (workspace_data(), pid)
     if pid in plan_jobs or owner in active_source_reads:
         raise HTTPException(409, "当前项目正在分析或生成设计图，请稍后重试。")
@@ -1336,7 +1341,7 @@ async def logged_inventory(payload, request, row):
                     # 页面等到整轮源码预算结束。每个共享片还有自己的执行时限。
                     result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
                                                                source_cache, INVENTORY_REQUEST_LIMIT,
-                                                               deadline=inventory_deadline)
+                                                               deadline=source_deadline)
                 finally:
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started

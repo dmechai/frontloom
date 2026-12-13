@@ -34,7 +34,7 @@ def test_discovery_publishes_local_candidates_before_model_calls(tmp_path):
 
 def test_discovery_falls_back_to_local_entries_when_model_returns_empty_or_stream_breaks(tmp_path):
     (tmp_path / 'index.html').write_text('<html><head><title>Home</title></head><body><main><h1>Welcome</h1></main></body></html>')
-    (tmp_path / 'app.js').write_text('function boot() {}')
+    (tmp_path / 'contact.html').write_text('<title>Contact</title><main>Contact</main>')
     (tmp_path / 'about.html').write_text('<html><head><title>About</title></head><body><main>About</main></body></html>')
     index = Index.scan(tmp_path)
     calls = 0
@@ -530,6 +530,27 @@ def test_frontloom_shell_keeps_seven_routes_and_records_redundant_entries(tmp_pa
     assert {event['path']: event['canonical_path'] for event in events if event['skipped'] == 'route_alias'} == aliases
 
 
+def test_discovery_isolates_workflow_routes_from_slow_panel_analysis(tmp_path):
+    (tmp_path / 'README.md').write_text('No routes')
+    links = ''.join(f'<a href="#step{i}" aria-current="step">Step {i}</a>' for i in range(6))
+    (tmp_path / 'index.html').write_text(f'<main>Home</main><nav>{links}</nav>')
+    groups = []
+
+    async def send(msg):
+        row, = json.loads(msg[1]['content'])['structure']
+        assert row['source'] == 'index.html'
+        if 'hash_routes' not in row:
+            raise TimeoutError
+        groups.append(row['hash_routes'])
+        return json.dumps({'pages': [dict(route=row['file_route'] + fragment, title=title,
+                                          sources=[row['source']], recommended=True)
+                                     for fragment, title in row['hash_routes'].items()]})
+
+    pages, _ = asyncio.run(analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
+    assert [len(group) for group in groups] == [3, 3]
+    assert {p['route'] for p in pages if p.get('recommended')} == {f'/#step{i}' for i in range(6)}
+
+
 def test_step_navigation_keeps_named_routes_without_promoting_toc_links(tmp_path):
     (tmp_path / 'index.html').write_text('''
         <title>Home</title><main><h1>Home</h1></main>
@@ -589,9 +610,9 @@ def test_discover_repairs_blank_title_locally(tmp_path, markup, title):
 
 @pytest.mark.parametrize('reply', ['{"title":"组合页"}', 'not json', '{"title":" "}'])
 def test_discover_repairs_only_blank_candidate_once(tmp_path, reply):
-    for name in ('a.js', 'b.js'):
-        (tmp_path / name).touch()
     sources = ['a.js', 'b.js']
+    (tmp_path / 'a.js').write_text('import "./b.js";')
+    (tmp_path / 'b.js').touch()
     rows = [dict(route=f'/{n}', title=str(n), sources=sources) for n in range(15)]
     rows[-1]['title'] = '\t'
     calls = []

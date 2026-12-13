@@ -278,6 +278,7 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
               "利用路由、导航挂载、标题与主区域，跳过 hash_aliases 标记的同阶段入口或子视图，不把普通弹框作为页面。"
+              "hash_routes 是已验证的导航入口，逐个将片段拼到 file_route 后作为 route，panelId 留空。"
               "同一路由下独立面板分别返回，逐字照抄 panelId；"
               "没有已证实的面板用空串。只引用当前结构中已给出的相对路径；不得补写源码或虚构条目。"
               '只返回 JSON {"pages":[{"route":"/...","title":"...","panelId":"","sources":["相对路径"],'
@@ -286,15 +287,29 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
     render = lambda rows: messages(system, {"task": task, "structure": rows})
     fits = lambda rows: size(render(rows)) <= discovery_limit
 
-    def records():
+    def structure_batches():
+        ordinary = []
         for row in index.records():
+            if not any(row.get(key) for key in ('file_route', 'title', 'main', 'headings', 'panels',
+                                               'routes', 'hash_routes', 'navigation', 'deps')):
+                continue
+            # 单文档应用的导航入口单独分批，避免面板分析超时拖掉整站路由。
+            if row.get('hash_routes') and row.get('file_route'):
+                routes = row.pop('hash_routes')
+                base = {'source': row['source'], 'file_route': row['file_route']}
+                def route_batch(items):
+                    return [base | {'hash_routes': dict(items)}]
+                for group in batches(routes.items(), lambda items: fits(route_batch(items)), max_items=3):
+                    yield route_batch(group)
+                row['navigation'] = [link for link in row.get('navigation', []) if link not in routes]
             if fits([row]):
-                yield row
+                ordinary.append(row)
                 continue
             # 超大单文件结构（如路由表）沿字段拆开，每条都有所在文件。
             part_fits = lambda rows: fits([{"source": row["source"], "fields": rows}])
             for part in batches(context_parts({k: v for k, v in row.items() if k != "source"}, part_fits), part_fits):
-                yield {"source": row["source"], "fields": part}
+                ordinary.append({"source": row["source"], "fields": part})
+        yield from batches(ordinary, fits, max_items=2)
 
     proposed = []
     discovery_failures = []
@@ -327,7 +342,7 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
                 return exc
 
     # Start every structure batch together, while limiting in-flight model calls.
-    results = await asyncio.gather(*(discover_batch(batch) for batch in batches(records(), fits, max_items=2)))
+    results = await asyncio.gather(*(discover_batch(batch) for batch in structure_batches()))
     for result in results:
         if result is TimeoutError:
             discovery_failures.append(f"候选识别批次超过 {DISCOVERY_BATCH_TIMEOUT_SECONDS} 秒。")
