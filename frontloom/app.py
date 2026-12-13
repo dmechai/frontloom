@@ -89,29 +89,9 @@ Shared visual contract (source of truth for every page):
 """.strip()
 
 
-def setup_file() -> Path:
-    return settings.data_dir / "setup.json"
-
-
-def saved_setup() -> dict[str, Any]:
-    try:
-        data = json.loads(setup_file().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def apply_saved_setup() -> None:
-    root = str(saved_setup().get("projects_root") or "")
-    if root:
-        settings.allowed_project_roots = root
-
-
-apply_saved_setup()
 app = FastAPI(title="Front Loom", version="0.1.0")
 browser_workspace: ContextVar[str | None] = ContextVar("browser_workspace", default=None)
 browser_session: ContextVar[str] = ContextVar("browser_session", default="shared")
-brief_streaming = ContextVar("brief_streaming", default=False)
 implementation_task_context: ContextVar[str | None] = ContextVar("implementation_task_id", default=None)
 implementation_page_context: ContextVar[str | None] = ContextVar("implementation_page_id", default=None)
 implementation_attempt = ContextVar('implementation_attempt', default=1)
@@ -442,9 +422,9 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
                             parser.feed(line)
                             if parser.finished:
                                 break
-                        # Gemini briefs historically accept clean EOF without a finishReason.
-                        require_completion = not (brief_streaming.get() and stream_protocol == 'gemini')
-                        response.extensions["frontloom_streamed_text"] = parser.text(require_completion=require_completion)
+                        # Gemini may signal completion by clean EOF without finishReason.
+                        response.extensions["frontloom_streamed_text"] = parser.text(require_completion=stream_protocol != 'gemini')
+
                     elif response.status_code not in {502, 503, 504, 524}:
                         # Keep JSON responses and protocol-fallback error details readable.
                         await response.aread()
@@ -594,8 +574,6 @@ def streamed_text(response: httpx.Response, protocol: str) -> str:
     for line in response.iter_lines():
         parser.feed(line)
     return parser.text(require_completion=protocol != "gemini")
-
-
 async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: dict[str, Any], protocol: str) -> httpx.Response:
     last_error: HTTPException | None = None
     for attempt in range(2):
@@ -607,7 +585,8 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
                     if progress.get("task_id") == task_id:
                         progress.update({"stage": "model_request", "updated_at": now})
                 implementation_log("model_request_started", retry_count=attempt)
-            stream_protocol = protocol if brief_streaming.get() or implementation_page_context.get() else None
+            stream_protocol = protocol
+
             response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False,
                                            raw_transport_errors=True, stream_protocol=stream_protocol)
             if implementation_task_context.get():
@@ -716,7 +695,7 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
             text = response.extensions.get("frontloom_streamed_text")
             if text is not None or "text/event-stream" in response.headers.get("content-type", ""):
                 if text is None:
-                    text = streamed_text(response, response_protocol)
+                    raise HTTPException(502, "Text relay returned an unreadable event stream.")
                 if not text.strip():
                     raise HTTPException(502, "Text relay returned no usable text.")
                 if implementation_task_context.get():
@@ -846,39 +825,6 @@ def home() -> HTMLResponse:
 
     html = re.sub(r"/static/((?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.(?:css|js))\?v=[a-zA-Z0-9]+", version, html)
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
-
-
-class SetupInput(BaseModel):
-    projects_root: str
-
-
-def visible_project_root(raw: str) -> Path:
-    path = Path(raw).expanduser().resolve()
-    if path == Path("/") and Path("/host").is_dir():
-        path = Path("/host")
-    if not path.is_dir():
-        raise HTTPException(400, "Front Loom 进程看不到这个文件夹。Docker 中填写容器内路径；要浏览宿主机，请使用已挂载的 /host。")
-    try:
-        next(path.iterdir(), None)
-    except OSError as exc:
-        raise HTTPException(400, "无法读取这个文件夹。") from exc
-    return path
-
-
-@app.get("/api/setup")
-def setup_status() -> dict[str, Any]:
-    saved = saved_setup()
-    root = str(saved.get("projects_root") or "")
-    suggested = "/host" if Path("/host").is_dir() else next((str(path) for path in settings.roots if path.is_dir()), "")
-    return {"ready": bool(root) and Path(root).is_dir(), "projects_root": root, "suggested": suggested}
-
-
-@app.post("/api/setup")
-def save_setup(payload: SetupInput) -> dict[str, Any]:
-    path = visible_project_root(payload.projects_root)
-    settings.allowed_project_roots = str(path)
-    setup_file().write_text(json.dumps({"projects_root": str(path)}, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"ready": True, "projects_root": str(path)}
 
 
 @app.get("/api/version")
@@ -1079,12 +1025,8 @@ async def brief_sources(project_id, project, targets):
 
 def brief_run(project_id, stage, request):
     async def ask(messages):
-        with run_span('设计文档', project_id, stage, prompt=messages) as row:
-            token = brief_streaming.set(True)
-            try:
-                answer = await chat(messages, request)
-            finally:
-                brief_streaming.reset(token)
+        with run_span('设计文档', project_id, stage) as row:
+            answer = await chat(messages, request)
             if row is not None:
                 row['response'] = answer
             return answer

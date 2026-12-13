@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 
 from frontloom import run_logs
@@ -41,21 +40,14 @@ def test_relay_success_fields_are_compatible(tmp_path):
     assert finished['error_type'] is None
 
 
-def test_oversize_record_survives_rotation(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_logs, 'LIMIT', 1024)
-    old = tmp_path / 'run-2000-01-01.2.jsonl'
-    old.touch()
-    record = {'prompt': '分卷测试\n' * 1200}
-    run_logs.append(tmp_path, record)
-    assert not old.exists()
-    chunks = []
-    for path in tmp_path.glob('*.jsonl'):
-        assert path.stat().st_size <= 1024
-        chunks.extend(map(json.loads, path.read_text().splitlines()))
-    chunks.sort(key=lambda part: part['index'])
-    assert len(chunks) == chunks[0]['count']
-    original = json.loads(b''.join(base64.b64decode(part['data_b64']) for part in chunks))
-    assert original['prompt'] == record['prompt']
+def test_prompts_and_large_responses_are_not_written(tmp_path):
+    run_logs.append(tmp_path, {'prompt': {'messages': ['secret prompt']}, 'response': 'x' * 5000, 'event': 'finished'})
+    path, = tmp_path.glob('*.jsonl')
+    row = json.loads(path.read_text().splitlines()[0])
+    assert 'prompt' not in row and 'response' not in row
+    assert len(row['response_summary']) == run_logs.RESPONSE_SUMMARY_LIMIT
+    assert row['response_truncated'] is True
+    assert path.stat().st_size < 5000
 
 
 def test_failed_attempt_and_disabled_logging(tmp_path):
@@ -74,3 +66,15 @@ def test_failed_attempt_and_disabled_logging(tmp_path):
     with run_logs.span(None, '盘点', 'p', 'w', 'inventory') as disabled:
         assert disabled is None
     assert len(path.read_text().splitlines()) == 4
+
+
+def test_setup_endpoints_are_removed():
+    from fastapi.testclient import TestClient
+    from frontloom import app
+
+    assert not any(route.path == '/api/setup' for route in app.app.routes)
+    assert not hasattr(app, 'saved_setup')
+    assert not hasattr(app, 'setup_file')
+    with TestClient(app.app) as client:
+        assert client.get('/api/setup').status_code == 404
+        assert client.post('/api/setup', json={'projects_root': '/tmp'}).status_code == 404

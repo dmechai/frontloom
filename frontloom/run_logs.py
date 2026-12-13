@@ -1,5 +1,4 @@
 """私有 JSONL 运行日志。只接收业务数据，不接收渠道凭据。"""
-import base64
 import fcntl
 import json
 import logging
@@ -12,22 +11,19 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 LIMIT = 100 * 1024 * 1024
+RESPONSE_SUMMARY_LIMIT = 4000
 NAME = re.compile(r'run-(\d{4}-\d{2}-\d{2})(?:\.(\d+))?\.jsonl')
 active = ContextVar('run_log', default=None)
 
 
-def physical_lines(line, timestamp):
-    if len(line) <= LIMIT:
-        yield line
-        return
-    # 极大单条记录按字节分块。每行仍是 JSON，拼合解码后可还原原记录。
-    group = uuid4().hex
-    chunk_size = (LIMIT - 512) * 3 // 4
-    count = (len(line) + chunk_size - 1) // chunk_size
-    for index in range(count):
-        block = line[index * chunk_size:(index + 1) * chunk_size]
-        yield (json.dumps(dict(timestamp=timestamp, chunk_group=group, index=index,
-                               count=count, data_b64=base64.b64encode(block).decode('ascii'))) + '\n').encode()
+def _safe_record(record):
+    safe = {key: value for key, value in record.items() if key not in {'prompt', 'response'}}
+    response = record.get('response')
+    if isinstance(response, str) and response:
+        safe['response_summary'] = response[:RESPONSE_SUMMARY_LIMIT]
+        if len(response) > RESPONSE_SUMMARY_LIMIT:
+            safe['response_truncated'] = True
+    return safe
 
 
 def append(directory, record):
@@ -38,7 +34,9 @@ def append(directory, record):
             now = datetime.now(timezone.utc)
             today = now.date().isoformat()
             cutoff = (now.date() - timedelta(days=6)).isoformat()
-            line = (json.dumps(dict(record, timestamp=now.isoformat()), ensure_ascii=False) + '\n').encode()
+            safe = _safe_record(record)
+            safe['timestamp'] = now.isoformat()
+            line = (json.dumps(safe, ensure_ascii=False) + '\n').encode()
             part = 0
             for entry in directory.iterdir():
                 match = NAME.fullmatch(entry.name)
@@ -48,12 +46,11 @@ def append(directory, record):
                     part = max(part, int(match[2] or 0))
             stem = f'run-{today}'
             path = directory / (stem + (f'.{part}' if part else '') + '.jsonl')
-            for fragment in physical_lines(line, now.isoformat()):
-                if path.exists() and path.stat().st_size + len(fragment) > LIMIT:
-                    part += 1
-                    path = directory / f'{stem}.{part}.jsonl'
-                with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), 'ab') as output:
-                    output.write(fragment)
+            if path.exists() and path.stat().st_size + len(line) > LIMIT:
+                part += 1
+                path = directory / f'{stem}.{part}.jsonl'
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), 'ab') as output:
+                output.write(line)
     except (OSError, ValueError, TypeError):
         logging.getLogger(__name__).exception('运行日志写入失败')
 

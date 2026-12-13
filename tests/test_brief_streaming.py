@@ -43,8 +43,8 @@ class BriefStreamingTests(unittest.IsolatedAsyncioTestCase):
         for stage in ('shared_brief', 'page_document'):
             with patch.object(app.settings, 'enable_run_logs', stage == 'page_document'):
                 self.assertEqual(await app.brief_run('p', stage, None).send(self.messages), 'doc')
-                self.assertFalse(app.brief_streaming.get())
-        self.assertEqual(self.finished()[0]['response'], 'doc')
+                self.assertFalse(hasattr(app, 'brief_streaming'))
+        self.assertEqual(self.finished()[0]['response_summary'], 'doc')
 
     async def test_job_logs_transport_error_and_final_status(self):
         def disconnect(request):
@@ -57,7 +57,7 @@ class BriefStreamingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, 'make_document', document), self.assertRaises(app.HTTPException) as error:
             await app.run_page_brief_job('job', 'p', 'page', None, app.BriefInput())
         self.assertEqual(error.exception.status_code, 502)
-        self.assertFalse(app.brief_streaming.get())
+        self.assertFalse(hasattr(app, 'brief_streaming'))
         rows = self.finished()
         self.assertEqual([r['stage'] for r in rows], ['relay', 'relay', 'page_document', 'page_document_job'])
         self.assertTrue(all(r['error_type'] == 'RemoteProtocolError' for r in rows))
