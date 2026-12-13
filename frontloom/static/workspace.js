@@ -1,6 +1,7 @@
-import {$} from './dom.js';
-import {mountDesignCanvas} from './vendor/design-canvas.js';
-import {publishTestBridge} from './test-bridge.js';
+import {$} from './dom.js?v=84';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=84';
+import {publishTestBridge} from './test-bridge.js?v=84';
+import {installInteractionDialog} from './interaction-dialog.js?v=84';
 
 let language = 'zh';
 try { if (localStorage.getItem('frontloom-lang') === 'en') language = 'en'; }
@@ -203,50 +204,7 @@ async function api(path, options = {}, relayKind) {
   return result;
 }
 
-let interactionResolve;
-let interactionHideTimer;
-async function interactionDialog({title, message, confirmText, cancelText, confirmOnly = false}) {
-  const dialog = $('interactionDialog');
-  if (dialog.open) { closeInteraction(false); await new Promise(resolve => setTimeout(resolve, 85)); }
-  clearTimeout(interactionHideTimer);
-  $('interactionTitle').textContent = title || tr('请确认', 'Please confirm');
-  const body = $('interactionMessage');
-  body.replaceChildren(...String(message || '').split('\n\n').filter(Boolean).map(text => node('p', text)));
-  $('interactionAccept').textContent = confirmText || tr('确认', 'Confirm');
-  $('interactionCancel').textContent = cancelText || tr('取消', 'Cancel');
-  $('interactionCancel').hidden = confirmOnly;
-  return new Promise(resolve => {
-    interactionResolve = resolve;
-    dialog.classList.remove('closing');
-    dialog.showModal();
-    $('interactionAccept').focus();
-  });
-}
-function closeInteraction(result) {
-  const dialog = $('interactionDialog');
-  if (!dialog.open) return;
-  const resolve = interactionResolve;
-  interactionResolve = undefined;
-  dialog.classList.add('closing');
-  interactionHideTimer = setTimeout(() => {
-    if (dialog.open) dialog.close();
-    dialog.classList.remove('closing');
-    resolve?.(result);
-  }, 80);
-}
-$('interactionAccept').onclick = () => closeInteraction(true);
-$('interactionCancel').onclick = () => closeInteraction(false);
-$('interactionDialog').addEventListener('cancel', event => { event.preventDefault(); closeInteraction(false); });
-$('interactionDialog').addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
-  event.preventDefault();
-  closeInteraction(document.activeElement.id === 'interactionCancel' ? false : true);
-});
-$('interactionDialog').addEventListener('close', () => {
-  if (interactionResolve) { const resolve = interactionResolve; interactionResolve = undefined; resolve(false); }
-});
-const frontloomConfirm = message => interactionDialog({title: tr('确认操作', 'Confirm action'), message});
-const frontloomNotice = message => interactionDialog({title: tr('提示', 'Notice'), message, confirmOnly: true});
+const {frontloomConfirm, frontloomNotice} = installInteractionDialog({$, tr, node});
 function startLongWait(kind, startedAt) {
   clearInterval(longWaitTimer);
   longWaitKind = kind;

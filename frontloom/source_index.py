@@ -20,7 +20,7 @@ LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock
 FRONTLOOM_STATIC_BUNDLES = {
     "frontloom/static/app.js", "frontloom/static/workspace.js",
     "frontloom/static/dom.js", "frontloom/static/test-bridge.js",
-    "frontloom/static/style.css",
+    "frontloom/static/interaction-dialog.js", "frontloom/static/style.css",
 }
 MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
