@@ -393,7 +393,7 @@ def test_mixed_inventory_keeps_failed_candidate_and_existing_brief_visible(tmp_p
         assert failed_page['design_notes'] == 'Keep this note'
         assert saved['inventory_failed_candidates'] == [
             {'inventory_position': 2, 'title': 'Broken route', 'path': '/broken', 'stable_key': 'broken'}]
-        frontend = (Path(service.__file__).parent / 'static' / 'workspace.js').read_text(encoding='utf-8')
+        frontend = (Path(service.__file__).parent / 'static' / 'briefs.js').read_text(encoding='utf-8')
         assert "page.analysis_status === 'incomplete' || page.analysis_status === 'failed'" in frontend
         assert '可重新盘点，或取消选择以忽略此页面。' in frontend
         service.analysis_jobs.pop((service.workspace_data(), pid))

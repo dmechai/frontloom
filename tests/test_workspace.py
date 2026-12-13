@@ -6,6 +6,7 @@ import io
 import time
 import json
 import os
+import re
 import tempfile
 import unittest
 import zipfile
@@ -27,10 +28,35 @@ def inventory_reply(messages, inventory, features):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_workspace_module_graph(self):
+        from frontloom.source_index import FRONTLOOM_STATIC_BUNDLES
+
+        static = Path(module.__file__).parent / "static"
+        markup = (static / "index.html").read_text()
+        entries = re.findall(r'<script type="module" src="/static/app.js\?v=(\d+)"', markup)
+        self.assertEqual(len(entries), 1)
+        visited = set()
+
+        def visit(name, parents):
+            self.assertNotIn(name, parents, f"Circular import: {parents} -> {name}")
+            if name in visited:
+                return
+            if not name.startswith("vendor/"):
+                self.assertIn(f"frontloom/static/{name}", FRONTLOOM_STATIC_BUNDLES)
+            source = (static / name).read_text()
+            for url in re.findall(r'''^import\s+(?:[^;]+?\s+from\s+)?['"]\./([^'"]+)['"]''', source, re.M):
+                dependency, _, version = url.partition("?v=")
+                self.assertEqual(version, entries[0], url)
+                visit(dependency, parents + [name])
+            visited.add(name)
+
+        visit("app.js", [])
+        self.assertEqual({p.name for p in static.glob("*.js")}, {n for n in visited if "/" not in n})
+
     def test_inventory_page_list_has_no_selected_only_filter(self):
         static = Path(module.__file__).parent / "static"
         markup = (static / "index.html").read_text()
-        script = (static / "workspace.js").read_text()
+        script = (static / "inventory.js").read_text()
         update_filter = script.split("function updateBriefsInventoryFilter() {", 1)[1].split("$('inventoryMore').onclick", 1)[0]
 
         self.assertNotIn('id="briefsAllPages"', markup)
@@ -1594,9 +1620,10 @@ class WorkspaceTests(unittest.TestCase):
                         time.sleep(0.01)
                 self.assertEqual(captured, [selected_ids])
                 module.plan_jobs.pop(project_id, None)
-                frontend = (Path(module.__file__).parent / "static" / "workspace.js").read_text(encoding="utf-8")
+                static = Path(module.__file__).parent / "static"
+                frontend = (static / "inventory.js").read_text(encoding="utf-8")
                 self.assertIn("function imagePlanFor(owner)", frontend)
-                self.assertIn("selected_page_ids: plan.flatMap(row => row.page_ids)", frontend)
+                self.assertIn("selected_page_ids: plan.flatMap(row => row.page_ids)", (static / "design.js").read_text(encoding="utf-8"))
                 scope_request = frontend.index("const result = await api(`/projects/${enc(owner.id)}/inventory-scope`")
                 stage_switch = frontend.index("location.hash = 'spec';", scope_request)
                 self.assertLess(scope_request, stage_switch)
@@ -1669,9 +1696,9 @@ class WorkspaceTests(unittest.TestCase):
                 module.browser_session.reset(session_token)
 
     def test_restore_button_is_visible_for_a_proposal_but_disabled_without_write_history(self):
-        frontend = (Path(module.__file__).parent / "static" / "workspace.js").read_text(encoding="utf-8")
+        frontend = (Path(module.__file__).parent / "static" / "delivery.js").read_text(encoding="utf-8")
         self.assertIn("restoreButtons.forEach(button =>", frontend)
-        self.assertIn("button.disabled = !implementationRecoveryEnabled || implementationBusy;", frontend)
+        self.assertIn("button.disabled = !ws.implementationRecoveryEnabled || ws.implementationBusy;", frontend)
         self.assertIn("implementationRecoveryEnabled = outcome === 'partial_failure';", frontend)
         self.assertIn("restoreWriteBackResult", frontend)
         self.assertIn("for (const button of [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean))", frontend)
@@ -1722,9 +1749,9 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_413_script_upload_copy_is_not_the_image_limit(self):
         app_source = Path(module.__file__).parent / "static" / "workspace.js"
-        text = app_source.read_text(encoding="utf-8")
+        text = app_source.with_name("core.js").read_text(encoding="utf-8")
         self.assertIn("path === '/projects/inspect-upload'", text)
-        self.assertIn("'X-Frontloom-Filename': encodeURIComponent(file.name)", text)
+        self.assertIn("'X-Frontloom-Filename': encodeURIComponent(file.name)", app_source.read_text(encoding="utf-8"))
         self.assertIn("脚本文件为空或超过 2 MB", text)
         self.assertIn("请选择不超过 10 MiB、2000 万像素的图片。", text)
 

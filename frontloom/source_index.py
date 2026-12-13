@@ -19,6 +19,9 @@ LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock
 # 本仓库的前端资源体积较大，且首行较短，盘点自身时跳过。
 FRONTLOOM_STATIC_BUNDLES = {
     "frontloom/static/app.js", "frontloom/static/workspace.js",
+    "frontloom/static/core.js", "frontloom/static/inventory.js",
+    "frontloom/static/briefs.js", "frontloom/static/design.js",
+    "frontloom/static/review.js", "frontloom/static/delivery.js",
     "frontloom/static/dom.js", "frontloom/static/test-bridge.js",
     "frontloom/static/interaction-dialog.js", "frontloom/static/style.css",
 }
