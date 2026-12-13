@@ -143,6 +143,71 @@
  #workspace :is(textarea,select,input):disabled, #workspace textarea[readonly] { background:#f0f3f1; color:#66736b; cursor:not-allowed; }
 
  @media(prefers-reduced-motion:reduce) { #designPanel .design-input-links a { transition:none; } }
+
+  /* 文档阶段：复用面板，不影响盘点的同名内容。 */
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-intro {
+    display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap;
+    gap:var(--fl-space-3); margin-block-end:var(--fl-space-4);
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-intro h1 {
+    margin:0; color:#182522; font-size:clamp(24px,2.1vw,30px); line-height:1.2;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-intro p { margin:var(--fl-space-2) 0 0; color:#455650; }
+  body[data-workspace-stage="spec"] #pagesPanel :is(.spec-document-list, .spec-document-editor, .spec-document-direction, .spec-document-handoff) {
+    min-width:0; padding:var(--fl-space-4); background:#fff; border:1px solid #e0e7e4; border-radius:10px;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-heading {
+    display:flex; align-items:center; gap:var(--fl-space-2); margin:0;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-heading svg {
+    flex:none; width:18px; height:18px; fill:none; stroke:currentColor;
+    stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel :is(.spec-document-list, .spec-document-direction, .spec-document-handoff) .spec-line {
+    flex-wrap:wrap; gap:var(--fl-space-2);
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-list #specPageChoices {
+    min-width:0; overflow-wrap:anywhere; margin-block:var(--fl-space-2);
+  }
+  body[data-workspace-stage="spec"] #pagesPanel #specPageChoices [aria-checked="true"] {
+    box-shadow:inset 3px 0 #278c4b; background:#e8f6ec; color:#176234; font-weight:650;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-list .spec-side-actions {
+    border-block-start:1px solid #e0e7e4; padding-block-start:var(--fl-space-3);
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-editor #briefsEditor {
+    min-width:0; margin-block-start:var(--fl-space-3); overflow-wrap:anywhere;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-direction #briefsSharedPreview {
+    background:#f8fbf9; border:1px solid #e0e7e4; border-radius:8px;
+    padding:var(--fl-space-4); min-width:0; overflow:auto; overflow-wrap:anywhere;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-direction .spec-refinement > summary {
+    display:flex; align-items:center; gap:var(--fl-space-2); list-style:none; cursor:pointer;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-direction .spec-refinement > summary::-webkit-details-marker { display:none; }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-direction .spec-refinement > summary::before {
+    content:""; flex:none; width:6px; height:6px; border:solid currentColor;
+    border-width:0 2px 2px 0; transform:rotate(-45deg);
+  }
+  body[data-workspace-stage="spec"] #pagesPanel .spec-document-direction .spec-refinement[open] > summary::before { transform:rotate(45deg); }
+  body[data-workspace-stage="spec"] #pagesPanel :is(#specPageChoices *, #briefsSharedPreview, .spec-refinement > summary):focus-visible {
+    outline:2px solid #2177b6; outline-offset:3px;
+  }
+  /* 只有确认列表与编辑器同属一个布局容器时才启用双栏。 */
+  body[data-workspace-stage="spec"] :is(#pagesPanel, #pagesPanel *):has(> .spec-document-list):has(> :is(.spec-document-editor, :has(> .spec-document-editor + .spec-document-direction):not(:has(> :nth-child(3))))) {
+    display:grid; grid-template-columns:minmax(0, 7fr) minmax(0, 13fr); gap:var(--fl-space-4); align-items:start;
+  }
+  body[data-workspace-stage="spec"] :is(#pagesPanel, #pagesPanel *):has(> .spec-document-list) > :has(> .spec-document-editor + .spec-document-direction):not(:has(> :nth-child(3))) {
+    display:contents;
+  }
+  body[data-workspace-stage="spec"] #pagesPanel :is(.spec-document-intro, .spec-document-direction, .spec-document-handoff) { grid-column:1 / -1; }
+  @media (max-width:700px) {
+    body[data-workspace-stage="spec"] :is(#pagesPanel, #pagesPanel *):has(> .spec-document-list):has(> :is(.spec-document-editor, :has(> .spec-document-editor + .spec-document-direction):not(:has(> :nth-child(3))))) {
+      grid-template-columns:minmax(0, 1fr);
+    }
+    body[data-workspace-stage="spec"] #pagesPanel .spec-document-handoff { flex-wrap:wrap; gap:var(--fl-space-3); }
+  }
 </style></head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -258,9 +323,9 @@
     </div>
   </aside>
   <div class="briefs-main">
-  <div class="spec-only spec-intro">
-    <div><h1 id="specHeading" tabindex="-1" data-en="Page briefs and shared design direction">页面简报与共享设计方向</h1>
-    <p data-en="Describe what to design for each page. The shared direction applies to every selected page in this project.">逐页说明要设计什么；共享方向适用于本项目所有入选页面。</p></div>
+  <div class="spec-only spec-intro spec-document-intro">
+    <div><h1 id="specHeading" tabindex="-1" data-en="Docs">文档</h1>
+    <p data-en="Turn inventory results into briefs you can review one by one, and maintain the project's shared design direction.">将源码盘点结果转化为可逐项审阅的内容单元简报，并维护项目级共享设计方向。</p></div>
     <div class="spec-counts" role="status" aria-atomic="true"><span id="specPageCount" class="workspace-badge" hidden></span><span id="specMissingCount" class="workspace-badge" data-state="attention" hidden></span></div>
   </div>
   <div id="briefs" class="briefs-intro" tabindex="-1">
@@ -347,11 +412,12 @@
     </aside>
   </section>
   <div class="briefs-content inventory-board">
-    <section class="spec-only spec-surface spec-pages" aria-labelledby="specPagesTitle">
-      <div class="spec-line"><h2 id="specPagesTitle" class="spec-section-title" data-en="Selected pages">入选页面</h2><button class="quiet workspace-control" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">起草全部缺稿</button></div>
+    <section class="spec-only spec-surface spec-pages spec-document-list" aria-labelledby="specPagesTitle">
+      <h2 id="specPagesTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M2 7l8-4 8 4-8 4zM2 10.5l8 4 8-4M2 14l8 4 8-4"/></svg><span data-en="Selected content units">入选内容单元</span></h2>
       <p id="specPageMessage" class="spec-meta" role="status" aria-atomic="true"></p>
       <div id="specPageChoices" role="radiogroup" aria-labelledby="specPagesTitle"></div>
       <div class="spec-side-actions">
+        <button class="quiet workspace-control" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">起草全部缺稿</button>
         <p id="pageBriefCoverage" class="spec-meta" role="status" aria-atomic="true"></p>
         <ul id="specBatchResults" class="spec-batch-results" hidden></ul>
         <button id="specRetryBatch" class="quiet workspace-control" type="button" hidden data-en="Retry failed briefs">仅重试失败项</button>
@@ -385,13 +451,14 @@
     </div>
     <div class="inventory-column">
     <div class="briefs-document spec-documents">
-      <section id="briefsPagePanel" class="spec-surface" tabindex="-1" aria-labelledby="briefsEditorTitle" hidden>
-        <h2 id="briefsEditorTitle" class="spec-section-title" data-en="Page brief">页面简报</h2>
+      <section id="briefsPagePanel" class="spec-surface spec-document-editor" tabindex="-1" aria-labelledby="briefsEditorTitle" aria-describedby="specUnitBriefHint" hidden>
+        <h2 id="briefsEditorTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 17H4V3h8l3 3v3M11 3v4h4M7 10h4M7 13h2M12 16l.5-2.5L16 10l2 2-3.5 3.5z"/></svg><span data-en="Page brief">页面简报</span></h2>
+        <p id="specUnitBriefHint" class="spec-meta" data-en="Describe this unit's function. Reference images can vary the layout, but must follow the shared control rules.">只说明当前内容单元的功能。确认图可采用不同布局，但须遵循共享控件规则。</p>
         <div id="briefsEditor"></div>
       </section>
-      <section id="briefsSharedPanel" class="spec-surface" tabindex="-1" aria-labelledby="sharedDesignBriefTitle">
+      <section id="briefsSharedPanel" class="spec-surface spec-document-direction" tabindex="-1" aria-labelledby="sharedDesignBriefTitle">
         <div class="spec-line">
-          <h2 id="sharedDesignBriefTitle" class="spec-section-title" data-en="Project-wide · Shared design direction">项目级 · 共享设计方向</h2>
+          <h2 id="sharedDesignBriefTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3a7 7 0 1 0 0 14h1.2a1.4 1.4 0 0 0 1.1-2.3 1.4 1.4 0 0 1 1.1-2.3H15a2 2 0 0 0 2-2A7 7 0 0 0 10 3zM6 9h.1M9 6.5h.1M13 7.5h.1"/></svg><span data-en="Project-wide shared design direction">项目级共享设计方向</span></h2>
           <div id="briefsSharedModes" class="briefs-mode-buttons" role="group" aria-label="共享设计方向显示方式">
           <button id="briefsPreviewMode" class="quiet" type="button" aria-pressed="true" aria-controls="briefsSharedPreview" data-en="Preview">预览</button>
           <button id="briefsEditMode" class="quiet" type="button" aria-pressed="false" aria-controls="briefsSharedEdit" data-en="Edit">编辑</button>
@@ -438,7 +505,7 @@
     <div><h3 id="inventoryHandoffTitle" data-en="Design scope">设计范围</h3><p id="inventoryHandoffHelp" role="status" aria-atomic="true"></p></div>
     <div class="inventory-handoff-actions"><button class="quiet workspace-control" id="adjustInventoryScope" type="button" hidden data-en="Adjust scope and analyze again">调整范围重新分析</button><a id="inventoryEmptyRecovery" class="workspace-text-control" href="#project" hidden data-en="Check project setup">返回接入检查项目</a><button class="primary workspace-control" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp" data-en="Confirm scope and open Docs">确认范围并进入文档</button></div>
   </section>
-  <section class="spec-only spec-handoff" aria-labelledby="specHandoffTitle">
+  <section class="spec-only spec-handoff spec-document-handoff" aria-labelledby="specHandoffTitle">
     <div>
       <h2 id="specHandoffTitle" class="spec-section-title" data-en="Continue to Design">设计交接</h2>
       <p id="specRequestScope" class="spec-meta"></p>
