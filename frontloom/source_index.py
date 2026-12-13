@@ -28,7 +28,7 @@ VERSION = 10
 LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}
 
 
-def source_paths(root, *, exclude=None, probe=False, excluded=None):
+def source_paths(root, *, exclude=None, probe=False, excluded=None, metadata_only=False):
     for current, dirs, names in os.walk(root):
         base = Path(current)
         if excluded is not None:
@@ -48,6 +48,9 @@ def source_paths(root, *, exclude=None, probe=False, excluded=None):
                 continue
             suffix = path.suffix.lower()
             if suffix not in CODE_EXTENSIONS or (probe and suffix in {".md", ".json"}):
+                continue
+            if metadata_only:
+                yield relative
                 continue
             try:
                 with path.open("rb") as source:

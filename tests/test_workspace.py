@@ -141,7 +141,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(linked["reviewed_revision"], "old-reviewed")
                 self.assertEqual(client.post(f"/api/artifacts/{project_id}/legacy/link", json={"page_id": "current"}).status_code, 409)
 
-    def test_project_load_clears_retired_sample_page_and_stale_analysis(self):
+    def test_project_read_hides_retired_sample_without_clearing_analysis(self):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -167,10 +167,11 @@ class WorkspaceTests(unittest.TestCase):
                 data = response.json()
                 self.assertEqual([page["id"] for page in data["pages"]], ["keep"])
                 self.assertEqual(data["artifacts"], [])
-                self.assertNotIn("summary", data["analysis"])
+                self.assertEqual(data['analysis']['summary'], '旧样例分析')
+                self.assertEqual(len(module.load_projects()[project_id]['pages']), 2)
                 self.assertFalse(data["analysis"]["design_brief_stale"])
 
-    def test_project_load_retires_legacy_shared_direction_data(self):
+    def test_project_read_hides_legacy_shared_direction_without_deletion(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             project_id = "a" * 12
@@ -187,11 +188,12 @@ class WorkspaceTests(unittest.TestCase):
                         {"id": "page-art", "page_id": "home", "filename": "c" * 10 + ".png"},
                     ],
                 }})
-                project = module.project_record(project_id)
+                before = module.projects_file().read_bytes()
+                project = module.get_project(project_id)
                 self.assertNotIn("direction_prompt", project)
                 self.assertEqual([artifact["id"] for artifact in project["artifacts"]], ["page-art"])
-                self.assertFalse(old_image.exists())
-                self.assertEqual([artifact["id"] for artifact in module.load_projects()[project_id]["artifacts"]], ["page-art"])
+                self.assertTrue(old_image.exists())
+                self.assertEqual(module.projects_file().read_bytes(), before)
 
     def test_streamed_code_proposal_text(self):
         events = [
@@ -950,6 +952,13 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("PRECEDENCE RULE", implementation_instructions)
                 self.assertIn("Shared visual contract (authoritative for every page)", implementation_instructions)
                 self.assertIn("coverage.consistency", implementation_instructions)
+                messages = reply.await_args_list[0].args[0]
+                text = '\n'.join(message['content'] for message in messages)
+                self.assertEqual(text.count(module.DESIGN_CONTRACT_GUIDE), 1)
+                self.assertEqual(text.count('Shared design system for all pages.'), 1)
+                self.assertNotIn('cdn.jsdelivr.net', text)
+                self.assertIn('prefers-reduced-motion', text)
+                self.assertNotIn('Render a production-quality', text)
                 self.assertIn("页面级方案未通过检查", reply.await_args.args[0][-1]["content"])
                 self.assertTrue(reply.await_args.kwargs["images"])
                 self.assertEqual(proposal["coverage"][0]["page_id"], page)

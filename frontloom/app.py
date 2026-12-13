@@ -27,6 +27,7 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
+from . import project_storage
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
@@ -186,10 +187,7 @@ def load_projects() -> dict[str, Any]:
 
 
 def save_projects(data: dict[str, Any]) -> None:
-    projects_file().parent.mkdir(parents=True, exist_ok=True)
-    temporary = projects_file().with_suffix(f".{uuid4().hex}.tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(projects_file())
+    project_storage.save(projects_file(), data)
 
 
 def permitted_path(raw: str) -> Path:
@@ -739,17 +737,10 @@ def project_record(project_id: str) -> dict[str, Any]:
     if project_id not in projects:
         raise HTTPException(404, "Project not found")
     project = projects[project_id]
-    retired = [artifact for artifact in project.get("artifacts", []) if artifact.get("page_id") == "direction"]
-    if retired or "direction_prompt" in project:
-        project.pop("direction_prompt", None)
-        project["artifacts"] = [artifact for artifact in project.get("artifacts", []) if artifact.get("page_id") != "direction"]
-        save_projects(projects)
-        if re.fullmatch(r"[a-f0-9]{12}", project_id):
-            directory = workspace_data() / "projects" / project_id
-            for artifact in retired:
-                filename = artifact.get("filename", "")
-                if re.fullmatch(r"[a-f0-9]{10}\.png", filename):
-                    (directory / filename).unlink(missing_ok=True)
+    analysis = project.get('analysis') or {}
+    legacy_pages = analysis.pop('pages', [])
+    if legacy_pages and 'pages' not in project:
+        project['pages'] = legacy_pages
     # 旧版本只保存发现列表，任务中断后仍可恢复候选供用户选择。
     if not project.get("pages") and not project.get("analysis") and not project.get("source_read_status"):
         directory = source_directory(project_id)
@@ -758,7 +749,6 @@ def project_record(project_id: str) -> dict[str, Any]:
             if isinstance(candidates, list) and 0 < len(candidates) <= 100:
                 project["pages"] = discovered_pages(candidates, [])
                 project["source_read_status"] = {"state": "incomplete", "detail": "上次盘点中断，已保留发现的候选。"}
-                save_projects(projects)
     return project
 
 
@@ -805,6 +795,39 @@ def verify_source(path: Path) -> dict[str, int]:
     return {"readable": True, "indexed_files": len(files)}
 
 
+def source_metadata(root: Path) -> tuple[str, int]:
+    snapshot = sha256()
+    count = 0
+    for name in source_paths(root, exclude=settings.data_dir.resolve(), metadata_only=True):
+        stat = (root / name).stat()
+        snapshot.update(f'{name}\0{stat.st_mtime_ns}:{stat.st_size}\0'.encode())
+        count += 1
+    return snapshot.hexdigest(), count
+
+
+source_checks = {}
+
+
+def checked_source(project_id, root):
+    metadata, _ = source_metadata(root)
+    actual = source_tree_fingerprint(root)
+    if metadata != source_metadata(root)[0]:
+        raise HTTPException(409, 'Source changed during verification. Retry.')
+    source_checks[workspace_data(), project_id] = (metadata, actual)
+    return metadata, actual
+
+
+def verify_generation(project_id, project, root=None):
+    if project.get('source_mode') == 'scratch':
+        return
+    expected = project.get('analysis', {}).get('design_brief_fingerprint')
+    actual = checked_source(project_id, root or permitted_path(project['path']))[1]
+    if expected and actual != expected:
+        raise HTTPException(409, 'Source changed. Refresh the shared design brief before generating.')
+    return actual
+
+
+@project_storage.serialized
 def store(project_id: str, record: dict[str, Any]) -> None:
     project = project_record(project_id)
     project.update(record)
@@ -911,6 +934,7 @@ async def inspect_uploaded_source(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/projects/scratch")
+@project_storage.serialized
 def create_scratch_project(payload: ScratchProjectInput) -> dict[str, Any]:
     project_id = uuid4().hex[:12]
     page_id = uuid4().hex[:10]
@@ -929,6 +953,7 @@ def create_scratch_project(payload: ScratchProjectInput) -> dict[str, Any]:
 
 
 @app.post("/api/projects")
+@project_storage.serialized
 def add_project(payload: ProjectInput) -> dict[str, Any]:
     path = permitted_path(payload.path)
     if payload.writable and not writable_root(path):
@@ -940,6 +965,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path), "writable": payload.writable}
     save_projects(projects)
     project = project_record(project_id)
+    project['artifacts'] = [artifact_view(a) for a in project.get('artifacts', [])]
     return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
 
 
@@ -963,21 +989,23 @@ def page_view(page: dict[str, Any], design_brief: str = "", preservation_rules: 
     return page | {"preservation_rules": rules, "brief_revision": brief_revision(page, design_brief)}
 
 
+def artifact_view(item):
+    result = {k: v for k, v in item.items() if k not in ('prompt', 'prompt_ref')}
+    return result | {'has_prompt': bool(item.get('prompt') or item.get('prompt_ref'))}
+
+
 @app.get("/api/projects/{project_id}")
-def get_project(project_id: str) -> dict[str, Any]:
+def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
     project = project_record(project_id)
-    retired_ids = {
-        page["id"] for page in project.get("pages", [])
-        if page.get("path") == "examples/sample-store/index.html"
-    }
+    project.pop('direction_prompt', None)
+    retired_ids = {p['id'] for p in project.get('pages', []) if p.get('path') == 'examples/sample-store/index.html'}
     if retired_ids:
-        changes = {
-            "pages": [page for page in project.get("pages", []) if page.get("id") not in retired_ids],
-            "artifacts": [item for item in project.get("artifacts", []) if item.get("page_id") not in retired_ids],
-            "analysis": {},
-        }
-        store(project_id, changes)
-        project = project_record(project_id)
+        project['pages'] = [p for p in project['pages'] if p['id'] not in retired_ids]
+    project['artifacts'] = [
+        artifact_view(item)
+        for item in project.get('artifacts', []) if item.get('page_id') not in retired_ids | {'direction'}
+    ]
+    analysis = project.get('analysis', {})
     if project.get("source_mode") == "scratch":
         return {"id": project_id, **project, "writable": False, "inventory_job": {"status": "not_applicable"},
                 "source_read_status": {"state": "not_applicable"},
@@ -986,7 +1014,17 @@ def get_project(project_id: str) -> dict[str, Any]:
                 "analysis": project.get("analysis", {}) | {"design_brief_stale": False}}
     try:
         path = permitted_path(project["path"])
-        source = verify_source(path)
+        expected = analysis.get('design_brief_fingerprint')
+        if refresh:
+            source = verify_source(path)
+            stale = checked_source(project_id, path)[1] != expected
+        else:
+            metadata, count = source_metadata(path)
+            if not count:
+                raise HTTPException(422, 'No source files found. Check the directory and mount permissions.')
+            source = {'readable': True, 'indexed_files': count}
+            checked, actual = source_checks.get((workspace_data(), project_id), (None, None))
+            stale = actual != expected if checked == metadata else metadata != analysis.get('design_brief_metadata')
     except (HTTPException, OSError):
         if not project.get("pages") and not project.get("artifacts"):
             raise
@@ -996,7 +1034,7 @@ def get_project(project_id: str) -> dict[str, Any]:
         "writable": bool(source["readable"] and project.get("writable") and writable_root(path)),
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
         "source": source,
-        "analysis": project.get("analysis", {}) | {"design_brief_stale": bool(not source["readable"] or project.get("analysis", {}).get("design_brief") and project.get("analysis", {}).get("design_brief_fingerprint") != source_tree_fingerprint(path))},
+        "analysis": analysis | {"design_brief_stale": bool(not source["readable"] or analysis.get('design_brief') and stale)},
     }
 
 
@@ -1560,6 +1598,7 @@ async def logged_inventory(payload, request, row):
                     scanned_snippet_count=sum(len(p["evidence_refs"]) for p in [*analyzed, *incomplete_candidates]),
                     candidate_count=len(analyzed) + len(incomplete_candidates), incomplete_candidate_count=len(incomplete_candidates),
                     module_count=len(scoped), image_plan=plan, plan_id=uuid4().hex,
+                    design_brief_metadata=prior.get('design_brief_metadata'),
                     design_brief=prior.get("design_brief", ""), design_brief_fingerprint=prior.get("design_brief_fingerprint"),
                     source_coverage={"complete": not has_gaps, "files": len(names),
                                      "pages": len(analyzed), "incomplete_pages": len(incomplete_candidates),
@@ -1929,7 +1968,10 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
     if current.get("analysis") != analysis or current.get("pages") != project.get("pages"):
         raise HTTPException(409, "The inventory or page briefs changed while the shared design brief was being drafted. Retry using the latest project context.")
     analysis["design_brief"] = content
-    analysis["design_brief_fingerprint"] = source_tree_fingerprint(root) if root else "scratch"
+    if root:
+        analysis['design_brief_metadata'], analysis['design_brief_fingerprint'] = checked_source(project_id, root)
+    else:
+        analysis['design_brief_fingerprint'] = 'scratch'
     check_plan_write(project_id)
     updates = {'analysis': analysis}
     if context := plan_step_context.get():
@@ -1958,6 +2000,7 @@ def save_design_rules(project_id: str, payload: DesignRulesUpdate) -> dict[str, 
 
 
 @app.post("/api/projects/{project_id}/design-conflicts")
+@project_storage.serialized
 def decide_design_conflict(project_id: str, payload: DesignConflictDecision) -> dict[str, Any]:
     project = project_record(project_id)
     page = next((item for item in project.get("pages", []) if item.get("id") == payload.page_id), None)
@@ -1986,6 +2029,9 @@ def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, 
     analysis = project.get("analysis", {})
     if not analysis:
         raise HTTPException(422, "Run source inventory before saving the shared design brief.")
+    if project.get('source_mode') != 'scratch' and not analysis.get('design_brief_fingerprint'):
+        root = permitted_path(project['path'])
+        analysis['design_brief_metadata'], analysis['design_brief_fingerprint'] = checked_source(project_id, root)
     analysis["design_brief"] = payload.design_brief
     store(project_id, {"analysis": analysis})
     return {"design_brief": payload.design_brief}
@@ -2153,9 +2199,9 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     scope_instruction = f"Focused page redesign only: {analysis.get('target_page', '')}. Do not redesign other screens; preserve their shared visual language." if analysis.get("scope") == "single" else ""
     design_system = analysis.get("design_system", {})
     approved_page_context = [
-        {"page": next((p.get("title", "") for p in project.get("pages", []) if p.get("id") == item.get("page_id")), ""), "design_notes": item.get("prompt", "")[:700]}
+        {"page": other.get('title', ''), "design_notes": project_storage.notes(item, other)[:700]}
         for item in project.get("artifacts", []) if item.get("approved") and item.get("page_id") != page_id
-        and next((p for p in project.get("pages", []) if p.get("id") == item.get("page_id")), None)
+        for other in project.get('pages', []) if other.get('id') == item.get('page_id')
     ]
     return "\n\n".join(filter(None, [
         f"Render a production-quality frontend UI screenshot for '{page['title']}' at desktop resolution (1536×1024 px). Use realistic representative content, not lorem ipsum or placeholders.",
@@ -2186,7 +2232,7 @@ def design_request(payload: GenerateInput) -> tuple[str, dict[str, Any], Path | 
     notes = payload.prompt.strip()
     prompt = design_prompt(project, payload.page_id, notes if not payload.base_artifact_id else "")
     page = next((page for page in project.get("pages", []) if page["id"] == payload.page_id), None)
-    metadata = {"brief_revision": brief_revision(page, project.get("analysis", {}).get("design_brief", "")) if page else None}
+    metadata = {"design_notes": notes, "brief_revision": brief_revision(page, project.get("analysis", {}).get("design_brief", "")) if page else None}
     reference_id = payload.base_artifact_id or payload.reference_artifact_id
     if not reference_id:
         return prompt, metadata, None
@@ -2253,6 +2299,7 @@ async def logged_design(payload, request, row):
     project = project_record(payload.project_id)
     if (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
         raise HTTPException(409, "Confirm the selected page scope before creating designs.")
+    await asyncio.to_thread(verify_generation, payload.project_id, project)
     prompt, metadata, reference = design_request(payload)
     base, api_key, image_model, protocol = channel(request, "image")
     if row is not None:
@@ -2323,6 +2370,7 @@ async def import_design(project_id: str, page_id: str, request: Request, notes: 
     return save_artifact(project_id, page_id, bytes(content), prompt, "import", metadata)
 
 
+@project_storage.serialized
 def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, source: str, metadata: dict[str, Any]) -> dict[str, Any]:
     project = project_record(project_id)
     normalized = io.BytesIO()
@@ -2354,11 +2402,16 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
         _, run, _ = context
         run['completed'][str(run['current'] - 1)] = artifact_id
         updates['plan_run'] = run
-    store(project_id, updates)
-    return artifact | {"url": f"/api/artifacts/{project_id}/{filename}"}
+    try:
+        store(project_id, updates)
+    except Exception:
+        (project_dir / filename).unlink(missing_ok=True)
+        raise
+    return artifact_view(artifact) | {"url": f"/api/artifacts/{project_id}/{filename}"}
 
 
 @app.post("/api/artifacts/{project_id}/{artifact_id}/link")
+@project_storage.serialized
 def link_orphan_artifact(project_id: str, artifact_id: str, payload: ArtifactLinkInput) -> dict[str, Any]:
     project = project_record(project_id)
     artifact = next((item for item in project.get("artifacts", []) if item.get("id") == artifact_id), None)
@@ -2376,10 +2429,11 @@ def link_orphan_artifact(project_id: str, artifact_id: str, payload: ArtifactLin
     artifact["approved"] = False
     artifact["page_id"] = page["id"]
     store(project_id, {"artifacts": project["artifacts"]})
-    return artifact | {"url": f"/api/artifacts/{project_id}/{artifact['filename']}"}
+    return artifact_view(artifact) | {"url": f"/api/artifacts/{project_id}/{artifact['filename']}"}
 
 
 @app.post("/api/artifacts/{project_id}/{artifact_id}/approve")
+@project_storage.serialized
 def approve_artifact(project_id: str, artifact_id: str, payload: ApprovalInput | None = None) -> dict[str, Any]:
     project = project_record(project_id)
     artifact = next((a for a in project.get("artifacts", []) if a["id"] == artifact_id), None)
@@ -2398,6 +2452,16 @@ def approve_artifact(project_id: str, artifact_id: str, payload: ApprovalInput |
             sibling["approved"] = sibling["id"] == artifact_id
     store(project_id, {"artifacts": project["artifacts"]})
     return {"approved": True, "reviewed_revision": artifact.get("reviewed_revision")}
+
+
+@app.get('/api/artifacts/{project_id}/{artifact_id}/prompt')
+@project_storage.serialized
+def artifact_prompt(project_id: str, artifact_id: str):
+    project = project_record(project_id)
+    item = next((a for a in project.get('artifacts', []) if a['id'] == artifact_id), None)
+    if not item:
+        raise HTTPException(404, 'Design not found')
+    return {'prompt': project_storage.read_prompt(projects_file(), project_id, item)}
 
 
 @app.get("/api/artifacts/{project_id}/{filename}")
@@ -2844,6 +2908,7 @@ async def generate_implementation_plan(project_id: str, text_channel: ChannelCon
 
 async def logged_implementation_plan(project_id, text_channel, row):
     project, root, designs = implementation_project(project_id, require_write=False)
+    source_version = await asyncio.to_thread(verify_generation, project_id, project, root)
     names, _ = inventory(root)
     pages = [page for page in project["pages"] if page.get("selected")]
     source = implementation_sources(root, names, pages)
@@ -2869,7 +2934,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         "design_system": analysis.get("design_system", {}),
         "pages": [{
             "title": page["title"], "path": page.get("path", ""),
-            "design_notes": next((item.get("prompt", "")[:500] for item in designs if item["page_id"] == page["id"]), ""),
+            "design_notes": next((project_storage.notes(item, page)[:500] for item in designs if item["page_id"] == page["id"]), ""),
         } for page in pages],
     }
     staged = dict(source)
@@ -2902,31 +2967,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "Use the page's cited source evidence to target its actual UI. Every page change must either touch at least one file cited by that page's evidence or touch a file that clearly contains the page's named anchors. Shared files may be changed only where the exact target page component/anchor is in scope. "
             "Change markup/layout when the reference requires it; use existing CSS files for styles. A style-only change is acceptable only when the target structure already matches, and the coverage summary must say why. "
             "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
-            "\n\n前端资源规则（仅限目标页）：\n"
-            "- 动效只用于反馈操作、解释状态变化或支持明确的叙事；默认用原生 CSS transition/keyframes，无收益则保持静态。"
-            "优先复用源码中可确认的依赖；每页最多新增一种第三方运行库（含插件的同一库算一种，不为单个 SVG 加载运行库）。\n"
-            "- 数据看板：只有确实需要图表才选 Chart.js；数值和表格不必图表化，筛选按钮用 CSS 反馈。复杂定制可视化仅在 Chart.js 无法满足时考虑 D3.js。"
-            "图表保留可读的数据摘要或表格，脚本不可用时也能查看数据。\n"
-            "- 落地页：CTA 和一般过渡用 CSS；仅明确需要复杂滚动叙事才考虑 GSAP，粒子仅用于不遮挡内容、不拦截交互的 hero 装饰背景；预制动画必须已有授权资产。\n"
-            "- 表单页：用原生 HTML 和 CSS 提供 hover、键盘焦点及提交反馈；不延迟校验、不用动画代替文字提示。内容页：默认静态，仅在有明确收益时加轻量 CSS 反馈，不加滚动编排或粒子。"
-            "任一页面的 tooltip/popover 只有确实需要视口避让等复杂定位时才考虑 Floating UI。\n"
-            "- Lucide Icons：用到图标时按需复制或内联单个 SVG，统一线宽与尺寸，装饰图标对读屏隐藏，图标按钮保留可访问名称；不加载全量包。"
-            "静态资源示例：https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/check.svg 。包为 ISC，源自 Feather 的图标还适用 MIT，复制时保留适用的许可声明。\n"
-            "- Chart.js（MIT）：常规折线、柱状、饼图等，普通 HTML 用固定 UMD 入口 https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js 。\n"
-            "- Floating UI（MIT）：复杂 tooltip/popover 定位用 DOM ESM 入口 https://cdn.jsdelivr.net/npm/@floating-ui/dom@1.8.0/+esm ，不替代键盘和焦点管理。\n"
-            "- Anime.js（MIT）：仅在项目已使用该库且确需 SVG 或数字动效时复用现有版本；不要新引入或升级。4.5.0 UMD 参考：https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js 。\n"
-            "- Lottie Web（播放器 MIT）：仅当项目已提供适合且获授权的 JSON 动画资产才用；不虚构资产或授权。SVG 播放器：https://cdn.jsdelivr.net/npm/lottie-web@5.13.0/build/player/lottie_light.min.js 。\n"
-            "- GSAP（自定义 Standard License，非 OSI 开源）：不默认引入。仅在依赖提案明确说明许可限制、项目已接受条款且目标落地页确需复杂滚动叙事时使用。"
-            "核心 https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/gsap.min.js ；确需滚动触发插件时后加载并注册 https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/ScrollTrigger.min.js 。\n"
-            "- tsParticles（MIT）：不默认引入，仅限落地页 hero 的低密度装饰背景。先加载 https://cdn.jsdelivr.net/npm/@tsparticles/engine@3.9.1/tsparticles.engine.min.js ，"
-            "再加载 https://cdn.jsdelivr.net/npm/@tsparticles/slim@3.9.1/tsparticles.slim.bundle.min.js ，先执行并等待 loadSlim(tsParticles) 再初始化背景。\n"
-            "- D3.js（ISC）：不默认引入；只有 Chart.js 无法满足明确的定制需求时才考虑 https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js ，不要为同一图表同时加两者。\n"
-            "- 不引入 Animate.css（上游采用非 OSI 的 Hippocratic License）、React/Vue 组件库或 Tailwind/Bootstrap；保持普通 HTML、CSS 和 JavaScript 以及项目现有代码风格。\n"
-            "- 所有新增非必要 CSS 动效必须用 @media (prefers-reduced-motion: reduce) 关闭；JS、Canvas 和第三方动画用 matchMedia 检查该偏好，减少动效时不启动动画或使用静态替代。"
-            "保留即时状态反馈、可见焦点和必要信息。\n"
-            "- 提议新增 CDN 依赖时，先在 coverage.summary 说明库名、精确版本、URL、许可、使用理由、页面加载位置和失败降级。"
-            "只可把目标页专用入口的加载改动放入待审阅差异；不得自行修改公共入口、全局加载器、依赖清单、锁文件或 CSP，也不得绕过审阅。"
-            "没有可用的页面专用入口、项目不允许外链或兼容性不明时，优先原生实现；不要添加无法加载的调用。禁止 @latest 或浮动版本。\n\n"
+            "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
             "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
             "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,old,new}]}. " +
             "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
@@ -2949,8 +2990,6 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     for entry in prior_coverage
                 ],
                 "available_source_files": sorted(page_source),
-                "shared_visual_contract": analysis.get("design_brief", ""),
-                "consistency_policy": DESIGN_CONTRACT_GUIDE,
                 "all_selected_pages_for_context": shared_context,
                 "approved_design_order": [{"id": item["id"], "page_id": item["page_id"]} for item in designs],
                 "current_source_after_previous_page_stages": prompt_source,
@@ -3095,6 +3134,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         plan_path.parent.mkdir(parents=True, exist_ok=True)
         with run_logs.measure('write_ms'):
             plan_path.write_text(json.dumps({
+                "source_version": source_version,
                 "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
                 "coverage": coverage_report,
             }), encoding="utf-8")
@@ -3306,6 +3346,8 @@ def logged_apply(project_id, payload, row):
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         if plan["token"] != payload.token or plan["designs"] != [item["id"] for item in designs]:
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
+        if plan.get('source_version') and checked_source(project_id, root)[1] != plan['source_version']:
+            raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
         task_id = plan.get("task_id") or uuid4().hex
         implementation_task_context.set(task_id)
         implementation_page_context.set(None)

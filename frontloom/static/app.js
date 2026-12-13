@@ -1513,7 +1513,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
   renderProjectForm();
   renderAvailability();
   try {
-    const data = saved ? await api(`/projects/${enc(saved.id)}`, {cache: 'no-store'})
+    const data = saved ? await api(`/projects/${enc(saved.id)}${restoringDesign ? '' : '?refresh=true'}`, {cache: 'no-store'})
       : await api('/projects', json('POST', {path, writable}));
     projectRequest.path = data.path || projectRequest.path;
     const sameProject = project && project.id === data.id;
@@ -3573,7 +3573,13 @@ function renderArtifacts() {
     base.disabled = !page.document?.trim();
     base.onclick = () => chooseReference(artifact === reference ? undefined : artifact.id);
     meta.append(preview, base);
-    if (artifact.prompt) meta.append(button(tr('查看生成说明', 'View generation prompt'), () => showPrompt(artifact.prompt)));
+    if (artifact.has_prompt || artifact.prompt) {
+      const owner = project.id;
+      meta.append(button(tr('查看生成说明', 'View generation prompt'), async () => {
+        const text = artifact.prompt || (await api(`/artifacts/${enc(owner)}/${enc(artifact.id)}/prompt`, {cache: 'no-store'})).prompt;
+        if (project?.id === owner) showPrompt(text || tr('这份稿件的生成说明已缺失。', 'The generation prompt is unavailable.'));
+      }));
+    }
     const image = imageButton(artifact, title, () => previewReviewVersion(artifact));
     image.setAttribute('aria-label', tr(`查看大图：${title}`, `View full-size image: ${title}`));
     image.setAttribute('aria-haspopup', 'dialog');

@@ -12,7 +12,9 @@ assert(base);
       page.setDefaultTimeout(3500);
       const errors = [];
       page.on('pageerror', error => errors.push(error.stack));
+      let prompts = 0;
       page.on('request', request => {
+        if (request.url().endsWith('/prompt')) prompts++;
         if (/\/api\/(implementation|analyze)/.test(request.url())) errors.push(request.url());
       });
       async function check() {
@@ -47,6 +49,15 @@ assert(base);
         const buffer = await page.screenshot();
         await page.setInputFiles('#importDesign',{name:'draft.png',mimeType:'image/png',buffer});
         await page.waitForFunction(() => project.artifacts.length);
+        assert.equal(prompts, 0);
+        assert(await page.evaluate(() => project.artifacts[0].has_prompt && !project.artifacts[0].prompt));
+        if (upload) await page.route('**/prompt', route => route.fulfill({json:{prompt:''}}));
+        const viewPrompt = page.getByText('查看生成说明', {exact:true}).first();
+        await page.click('#canvasFit');
+        await viewPrompt.click();
+        await page.getByText(upload ? /生成说明已缺失/ : /Render a production-quality/).first().waitFor();
+        assert.equal(prompts, 1);
+        await page.click('#interactionAccept');
         await page.click('#reviewNav');
         await page.click('#reviewApprove');
         await page.click('#interactionAccept');
