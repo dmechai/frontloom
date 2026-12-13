@@ -1080,6 +1080,17 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(module, "send_relay", relay),
                 TestClient(module.app) as client,
             ):
+                with patch.object(module, "IMPLEMENTATION_PAGE_TIMEOUT_SECONDS", 0):
+                    self.assertEqual(client.post(jobs_url).status_code, 202)
+                    for _ in range(100):
+                        status = client.get(jobs_url).json()
+                        if status["status"] != "running":
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(status["status"], "failed", status)
+                    self.assertIn("响应超时", status["detail"])
+                    relay.assert_not_awaited()
+
                 with patch.object(module, "IMPLEMENTATION_PAGE_TIMEOUT_SECONDS", 0.05):
                     self.assertEqual(client.post(jobs_url).status_code, 202)
                     for _ in range(100):

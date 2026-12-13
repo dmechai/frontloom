@@ -110,6 +110,7 @@ apply_saved_setup()
 app = FastAPI(title="Front Loom", version="0.1.0")
 browser_workspace: ContextVar[str | None] = ContextVar("browser_workspace", default=None)
 browser_session: ContextVar[str] = ContextVar("browser_session", default="shared")
+brief_streaming = ContextVar("brief_streaming", default=False)
 implementation_task_context: ContextVar[str | None] = ContextVar("implementation_task_id", default=None)
 implementation_page_context: ContextVar[str | None] = ContextVar("implementation_page_id", default=None)
 implementation_end_reason: ContextVar[str | None] = ContextVar("implementation_model_end_reason", default=None)
@@ -393,7 +394,7 @@ async def relay_request(method: str, url: str, timeout: int, *, validate_destina
                 text = response.text
             row.update(response=text, http_status=response.status_code)
             if not response.is_success:
-                row['error'] = f'HTTP {response.status_code}'
+                row.update(error=f'HTTP {response.status_code}', error_type='HTTPStatusError')
             if check_status:
                 check_relay_response(response)
             return response
@@ -418,13 +419,16 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
             kwargs["headers"] = {**kwargs.get("headers", {}), "Accept": "text/event-stream, application/json"}
             async with client.stream(method, url, **kwargs) as response:
                 if response.is_success and "text/event-stream" in response.headers.get("content-type", "").lower():
-                    implementation_log("model_stream_opened", http_status=response.status_code)
+                    if implementation_task_context.get():
+                        implementation_log("model_stream_opened", http_status=response.status_code)
                     parser = RelayEventText(stream_protocol)
                     async for line in response.aiter_lines():
                         parser.feed(line)
                         if parser.finished:
                             break
-                    response.extensions["frontloom_streamed_text"] = parser.text()
+                    # Gemini briefs historically accept clean EOF without a finishReason.
+                    require_completion = not (brief_streaming.get() and stream_protocol == 'gemini')
+                    response.extensions["frontloom_streamed_text"] = parser.text(require_completion=require_completion)
                 elif response.status_code not in {502, 503, 504, 524}:
                     # Keep JSON responses and protocol-fallback error details readable.
                     await response.aread()
@@ -584,7 +588,7 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
                     if progress.get("task_id") == task_id:
                         progress.update({"stage": "model_request", "updated_at": now})
                 implementation_log("model_request_started", retry_count=attempt)
-            stream_protocol = protocol if implementation_page_context.get() else None
+            stream_protocol = protocol if brief_streaming.get() or implementation_page_context.get() else None
             response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False,
                                            raw_transport_errors=True, stream_protocol=stream_protocol)
             if implementation_task_context.get():
@@ -721,7 +725,7 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
         except (RelayStreamInterrupted, httpx.ReadError, httpx.RemoteProtocolError) as exc:
             if stream_attempt == max_stream_retries:
                 detail = exc.detail if isinstance(exc, RelayStreamInterrupted) else "读取上游数据流时连接中断。"
-                raise HTTPException(502, f"模型生成中断，已重试 {stream_attempt} 次。{detail}") from exc
+                raise HTTPException(502, f"模型生成中断，已重试 {stream_attempt} 次。{detail}") from (exc.__cause__ or exc)
             delay = 2 ** stream_attempt
             if implementation_task_context.get():
                 implementation_log("model_stream_retry", retry_count=stream_attempt + 1, delay_seconds=delay,
@@ -1057,7 +1061,11 @@ async def brief_sources(project_id, project, targets):
 def brief_run(project_id, stage, request):
     async def ask(messages):
         with run_span('设计文档', project_id, stage, prompt=messages) as row:
-            answer = await chat(messages, request)
+            token = brief_streaming.set(True)
+            try:
+                answer = await chat(messages, request)
+            finally:
+                brief_streaming.reset(token)
             if row is not None:
                 row['response'] = answer
             return answer
@@ -2955,6 +2963,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
                           page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
                 try:
                     async with asyncio.timeout_at(model_deadline):
+                        if asyncio.get_running_loop().time() >= model_deadline:
+                            raise TimeoutError
                         result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
                 except TimeoutError as exc:
                     implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))

@@ -77,6 +77,10 @@ def span(directory, task, project, workspace, stage, **fields):
     except BaseException as exc:
         row['error'] = str(getattr(exc, 'detail', exc)) or type(exc).__name__
         row['error_type'] = type(exc).__name__
+        if hasattr(exc, 'status_code'):
+            row.setdefault('http_status', exc.status_code)
+            if exc.__cause__ is not None:
+                row['error_type'] = type(exc.__cause__).__name__
         raise
     finally:
         active.reset(token)
