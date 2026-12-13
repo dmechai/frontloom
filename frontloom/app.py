@@ -35,6 +35,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import AliasChoices, BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .implementation_html import HTML_CONTEXT_THRESHOLD, html_page_excerpt
 from . import brief_material, page_analysis, run_logs
 from .source_index import IGNORE_DIRS, VERSION as INDEX_VERSION, Index, load_json, save_json, source_paths
 from .source_requests import DOCUMENT_LIMIT, ModelRun, digest, markdown, messages, size
@@ -113,6 +114,8 @@ browser_session: ContextVar[str] = ContextVar("browser_session", default="shared
 brief_streaming = ContextVar("brief_streaming", default=False)
 implementation_task_context: ContextVar[str | None] = ContextVar("implementation_task_id", default=None)
 implementation_page_context: ContextVar[str | None] = ContextVar("implementation_page_id", default=None)
+implementation_attempt = ContextVar('implementation_attempt', default=1)
+implementation_request_number = ContextVar('implementation_request_number', default=0)
 implementation_end_reason: ContextVar[str | None] = ContextVar("implementation_model_end_reason", default=None)
 
 
@@ -417,22 +420,38 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
             if stream_protocol is None:
                 return await client.request(method, url, **kwargs)
             kwargs["headers"] = {**kwargs.get("headers", {}), "Accept": "text/event-stream, application/json"}
-            async with client.stream(method, url, **kwargs) as response:
-                if response.is_success and "text/event-stream" in response.headers.get("content-type", "").lower():
-                    if implementation_task_context.get():
-                        implementation_log("model_stream_opened", http_status=response.status_code)
-                    parser = RelayEventText(stream_protocol)
-                    async for line in response.aiter_lines():
-                        parser.feed(line)
-                        if parser.finished:
-                            break
-                    # Gemini briefs historically accept clean EOF without a finishReason.
-                    require_completion = not (brief_streaming.get() and stream_protocol == 'gemini')
-                    response.extensions["frontloom_streamed_text"] = parser.text(require_completion=require_completion)
-                elif response.status_code not in {502, 503, 504, 524}:
-                    # Keep JSON responses and protocol-fallback error details readable.
-                    await response.aread()
-                return response
+            tracked = implementation_task_context.get() and implementation_page_context.get()
+            timing = dict(attempt=implementation_attempt.get(), request_attempt=implementation_request_number.get() + 1,
+                          headers_ms=None, first_event_ms=None, http_status=None)
+            if tracked:
+                implementation_request_number.set(timing['request_attempt'])
+            started = time.monotonic()
+            try:
+                async with client.stream(method, url, **kwargs) as response:
+                    if tracked:
+                        timing.update(headers_ms=round((time.monotonic() - started) * 1000), http_status=response.status_code)
+                        implementation_log('model_response_headers', **timing)
+                    if response.is_success and "text/event-stream" in response.headers.get("content-type", "").lower():
+                        if tracked:
+                            implementation_log('model_stream_opened', **timing)
+                        parser = RelayEventText(stream_protocol)
+                        async for line in response.aiter_lines():
+                            if tracked and timing['first_event_ms'] is None and line.startswith('data:') and line[5:].strip():
+                                timing['first_event_ms'] = round((time.monotonic() - started) * 1000)
+                                implementation_log('model_first_event', **timing)
+                            parser.feed(line)
+                            if parser.finished:
+                                break
+                        # Gemini briefs historically accept clean EOF without a finishReason.
+                        require_completion = not (brief_streaming.get() and stream_protocol == 'gemini')
+                        response.extensions["frontloom_streamed_text"] = parser.text(require_completion=require_completion)
+                    elif response.status_code not in {502, 503, 504, 524}:
+                        # Keep JSON responses and protocol-fallback error details readable.
+                        await response.aread()
+                    return response
+            finally:
+                if tracked:
+                    implementation_log('model_stream_timing', **timing, elapsed_ms=round((time.monotonic() - started) * 1000))
     except httpx.TimeoutException as exc:
         if raw_transport_errors:
             raise
@@ -2657,6 +2676,15 @@ def reduced_implementation_source(path: Path, route_pattern: re.Pattern[str], cs
     return "\n".join(kept)
 
 
+def is_html_entry(name: str, page: dict[str, Any]) -> bool:
+    if not name.lower().endswith('.html'):
+        return False
+    document, _, fragment = page.get('path', '').partition('#')
+    return Path(name).name.lower() == 'index.html' or bool(
+        fragment and document.partition('?')[0].removeprefix('./').lstrip('/') == name
+    )
+
+
 def implementation_sources(root: Path, names: list[str], pages: list[dict[str, Any]]) -> dict[str, str]:
     referenced = set().union(*(page_evidence_paths(page) for page in pages)) if pages else set()
     allowed = {".html", ".css", ".scss", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
@@ -2673,7 +2701,8 @@ def implementation_sources(root: Path, names: list[str], pages: list[dict[str, A
     for name in candidates:
         try:
             path = implementation_file(root, name)
-            if name not in referenced and path.stat().st_size > token_char_limit:
+            if (name not in referenced and path.stat().st_size > token_char_limit
+                    and not any(is_html_entry(name, page) for page in pages)):
                 text = reduced_implementation_source(path, route_pattern, css_var_pattern)
             else:
                 text = path.read_bytes().decode("utf-8")
@@ -2786,16 +2815,30 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
     return owners
 
 
-def page_implementation_context(
-    source: dict[str, str], page: dict[str, Any], owners: dict[str, set[str]] | None = None,
-) -> dict[str, str]:
+def page_implementation_paths(
+    source: dict[str, str], page: dict[str, Any], owners: dict[str, set[str]] | None,
+) -> tuple[str, ...]:
     missing = page_evidence_paths(page) - source.keys()
     if missing:
         raise HTTPException(422, f"Required source evidence is unavailable in project inventory: {sorted(missing)}")
     owners = owners or {}
-    context = {name: text for name, text in source.items() if name not in owners or page["id"] in owners[name]}
+    context = tuple(name for name in source if name not in owners or page['id'] in owners[name])
     if not context:
         raise HTTPException(422, f"页面「{page['title']}」没有可用的目标页或共享源码。请核对页面路由和盘点中的源码证据。")
+    return context
+
+
+def page_implementation_context(
+    source: dict[str, str], page: dict[str, Any], owners: dict[str, set[str]] | None = None,
+) -> dict[str, str]:
+    context = {}
+    for name in page_implementation_paths(source, page, owners):
+        text = source[name]
+        if len(text) > HTML_CONTEXT_THRESHOLD and is_html_entry(name, page):
+            text, mode = html_page_excerpt(text, page)
+            implementation_log('html_context', page_id=page['id'], file=name, mode=mode,
+                               original_chars=len(source[name]), context_chars=len(text))
+        context[name] = text
     return context
 
 
@@ -2853,7 +2896,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
     owners = implementation_source_owners(source, project["pages"])
     # Preflight every selected page before calling the relay, but keep paths
     # rather than snapshots so later pages see the staged version of shared files.
-    paths_by_page = {page["id"]: tuple(page_implementation_context(source, page, owners)) for page in pages}
+    paths_by_page = {page["id"]: page_implementation_paths(source, page, owners) for page in pages}
 
     page_images: dict[str, str] = {}
     for page, design in zip(pages, designs):
@@ -2886,7 +2929,9 @@ async def logged_implementation_plan(project_id, text_channel, row):
     async def generate_page_output(index, page, design, page_source, prior_coverage):
         page_started = time.monotonic()
         implementation_page_context.set(page["id"])
-        implementation_log("page_started", page_index=index + 1, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in page_source.values()))
+        implementation_request_number.set(0)
+        prompt_source = page_implementation_context(page_source, page, owners)
+        implementation_log("page_started", page_index=index + 1, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in prompt_source.values()))
         system = (
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
             "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
@@ -2928,6 +2973,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
             "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,old,new}]}. " +
             "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
+            "HTML excerpts may contain <!-- omitted --> separators. Never edit or span these separators. "
             "Every path must exactly match a supplied source key. Each old string must occur exactly once in the current supplied version of that file."
         )
         messages = [
@@ -2950,7 +2996,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 "consistency_policy": DESIGN_CONTRACT_GUIDE,
                 "all_selected_pages_for_context": shared_context,
                 "approved_design_order": [{"id": item["id"], "page_id": item["page_id"]} for item in designs],
-                "current_source_after_previous_page_stages": page_source,
+                "current_source_after_previous_page_stages": prompt_source,
             }, ensure_ascii=False)},
         ]
         last_error = "invalid JSON"
@@ -2959,6 +3005,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         page_edits = None
         model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
         for attempt in range(4):
+            implementation_attempt.set(attempt + 1)
             with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
                           page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
                 try:

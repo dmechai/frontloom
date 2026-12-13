@@ -33,9 +33,6 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
         monkeypatch.setattr(module, 'implementation_project', lambda *args, **kwargs: (project, source_root, designs))
         monkeypatch.setattr(module, 'inventory', lambda root: (list(texts), []))
         monkeypatch.setattr(module, 'implementation_sources', lambda *args: texts.copy())
-        monkeypatch.setattr(module, 'implementation_source_owners', lambda *args: {})
-        monkeypatch.setattr(module, 'page_implementation_context',
-                            lambda source, page, owners: {page['id'] + '.html': source[page['id'] + '.html']})
         progress = {}
         monkeypatch.setattr(module, 'implementation_progress', progress)
         active = peak = 0

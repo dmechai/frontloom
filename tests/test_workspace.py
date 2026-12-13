@@ -1116,10 +1116,17 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(source.read_text(), "<main>Before</main>")
 
     def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
+        self._check_staged_implementation(large=False)
+
+    def test_large_spa_prompts_are_scoped_but_writes_preserve_other_sections(self):
+        self._check_staged_implementation(large=True)
+
+    def _check_staged_implementation(self, large):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "index.html"
-            original = '<main><section id="one">One</section><section id="two">Two</section></main>\n'
+            other = '<section id="other">' + '<p>Other content</p>\n' * 1100 + '</section>' if large else ''
+            original = f'<main><section id="one">One</section><section id="two">Two</section>{other}</main>\n'
             source.write_text(original)
             (root / "archived.html").write_text("<main>Archive</main>")
             (root / "shared.css").write_text("main { display: grid; }")
@@ -1138,6 +1145,10 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(set(sources), {"index.html", "shared.css", f"components/{panel}.vue"})
                 self.assertEqual(payload["available_source_files"], sorted(sources))
                 current = sources["index.html"]
+                if large:
+                    self.assertNotIn('id="other"', current)
+                    self.assertEqual('id="one"' in current, page_id == page_ids['one'])
+                    self.assertEqual('id="two"' in current, page_id == page_ids['two'])
                 calls.append((page_id, current, len(images)))
                 if len(calls) == 1:
                     # This is a real file in the inventory, but not in the first page's request.
@@ -1147,7 +1158,8 @@ class WorkspaceTests(unittest.TestCase):
                     edit = {"path": "index.html", "old": '<section id="one">One</section>', "new": '<section id="one" class="hero">One</section>'}
                     component, summary = "section#one", "Applied the approved hero hierarchy to the first page section."
                 else:
-                    self.assertIn('id="one" class="hero"', current)
+                    if not large:
+                        self.assertIn('id="one" class="hero"', current)
                     edit = {"path": "index.html", "old": '<section id="two">Two</section>', "new": '<section id="two" class="feature-grid">Two</section>'}
                     component, summary = "section#two", "Applied the distinct feature layout to the second page section."
                 return json.dumps({
@@ -1198,6 +1210,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(len(receipt["pages"]), 2)
                 self.assertIn('class="hero"', source.read_text())
                 self.assertIn('class="feature-grid"', source.read_text())
+                if large:
+                    self.assertIn(other, source.read_text())
 
     def test_multimodal_retries_preserve_conversation_and_attach_reference_image_to_latest_user(self):
         async def exercise():
