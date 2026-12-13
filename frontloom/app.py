@@ -27,7 +27,8 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from . import jobs, project_storage
+from . import deployment, jobs, project_storage
+from .deployment import ApplyImplementationInput, deployment_recipe, deployment_status, request_deployment
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
@@ -2021,14 +2022,6 @@ def implementation_project(project_id: str, *, require_write: bool = True) -> tu
     return project, root, [approved[page["id"]] for page in pages]
 
 
-def deployment_recipe(root: Path) -> str | None:
-    for entry in settings.deployment_projects.split(":"):
-        path, _, recipe = entry.partition("=")
-        if path == str(root) and re.fullmatch(r"[a-z][a-z0-9-]*", recipe):
-            return recipe
-    return None
-
-
 def implementation_plan_file(project_id: str) -> Path:
     session = browser_session.get()
     base = workspace_data()
@@ -2501,10 +2494,6 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
     return task.result() if task.done() else progress or {"status": "running"}
 
 
-class ApplyImplementationInput(BaseModel):
-    token: str
-
-
 @app.post("/api/implementation/{project_id}/apply")
 def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> dict[str, Any]:
     with run_span('代码生成', project_id, 'apply') as row:
@@ -2601,47 +2590,14 @@ def logged_apply(project_id, payload, row):
     implementation_jobs.pop(implementation_job_key(project_id), None)
     files = list(plan["files"])
     receipt = {"files": files, "pages": plan.get("coverage", []), "at": datetime.now(timezone.utc).isoformat()}
-    if deployment_recipe(root):
-        receipt["deployment_token"] = uuid4().hex
+    deployment.issue_token(root, receipt)
     implementation_progress[plan_path] = {"status": "complete", "stage": "complete", "completed": len(files), "total": len(files), "task_id": task_id}
     implementation_log("write_completed", stage="write", http_status=200, written_file_count=len(files), page_count=len(receipt["pages"]))
     store(project_id, {"write_receipt": receipt})
     return receipt
 
 
-@app.post("/api/implementation/{project_id}/deploy", status_code=202)
-def request_deployment(project_id: str, payload: ApplyImplementationInput) -> dict[str, str]:
-    project = project_record(project_id)
-    recipe = deployment_recipe(project_path(project_id))
-    if (not recipe or not project.get("writable")
-            or project.get("write_receipt", {}).get("deployment_token") != payload.token):
-        raise HTTPException(403, "Deployment is available after a successful write to the configured project.")
-    queue = settings.deployment_queue
-    job = uuid4().hex
-    with implementation_lock:
-        if (queue / "pending").exists():
-            raise HTTPException(409, "A deployment is already queued or running.")
-        try:
-            (queue / job).write_text("queued", encoding="ascii")
-            temporary = queue / f"{job}.request"
-            temporary.write_text(f"{job} {recipe}\n", encoding="ascii")
-            os.link(temporary, queue / "pending")
-            temporary.unlink()
-        except FileExistsError as exc:
-            raise HTTPException(409, "A deployment is already queued or running.") from exc
-        except OSError as exc:
-            raise HTTPException(503, "The deployment worker is unavailable.") from exc
-    return {"job": job}
-
-
-@app.get("/api/deployments/{job}")
-def deployment_status(job: str) -> dict[str, str]:
-    if not settings.deployment_projects or not re.fullmatch(r"[0-9a-f]{32}", job):
-        raise HTTPException(404, "Deployment not found.")
-    try:
-        return {"status": (settings.deployment_queue / job).read_text(encoding="ascii").strip()}
-    except FileNotFoundError as exc:
-        raise HTTPException(404, "Deployment not found.") from exc
+deployment.register(app.router, enabled=bool(settings.deployment_projects.strip()))
 
 
 
