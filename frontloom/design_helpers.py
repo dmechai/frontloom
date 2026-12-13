@@ -9,6 +9,32 @@ from . import project_storage
 from fastapi import HTTPException
 
 
+def normalize_design_directions(result: Any, language: str) -> list[dict[str, str]]:
+    directions = result.get('directions') if isinstance(result, dict) else result
+    if not isinstance(directions, list):
+        raise ValueError(f'directions: expected array, got {type(directions).__name__}')
+    if len(directions) != 3:
+        raise ValueError(f'directions: expected exactly three, got {len(directions)}')
+    clean = []
+    for index, item in enumerate(directions):
+        if not isinstance(item, dict):
+            raise ValueError(f'directions[{index}]: expected object, got {type(item).__name__}')
+        direction = {}
+        for key in ('name', 'style', 'layout', 'suitable_for', 'prompt'):
+            value = item.get(key)
+            if key == 'suitable_for' and isinstance(value, list):
+                separator = '；' if language == 'zh' else '; '
+                value = separator.join(part.strip() for part in value if isinstance(part, str) and part.strip())
+                if not value:
+                    raise ValueError(f'directions[{index}].suitable_for: array contains no non-empty strings')
+            if not isinstance(value, str) or not value.strip():
+                reason = 'blank' if isinstance(value, str) else type(value).__name__
+                raise ValueError(f'directions[{index}].{key}: expected non-empty string, got {reason}')
+            direction[key] = value.strip()[:1200]
+        clean.append(direction)
+    return clean
+
+
 def brief_revision(page: dict[str, Any], design_brief: str = "") -> str:
     source = page.get("document", "") + "\0source-fingerprint\0" + str(page.get("source_fingerprint", ""))
     if design_brief:

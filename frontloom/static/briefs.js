@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=85';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=86';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage} from './inventory.js?v=85';
+  inventoryEmptyMessage} from './inventory.js?v=86';
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;

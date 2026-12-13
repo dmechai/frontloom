@@ -46,7 +46,7 @@ from .source_requests import DOCUMENT_LIMIT, ModelRun, digest, markdown, message
 from .design_helpers import (
     brief_revision, page_preservation_rules, page_view, artifact_view, normalize_image_plan,
     fallback_image_plan, discovered_pages, merge_discovered_pages, _token_constraints,
-    design_prompt, review_is_current,
+    design_prompt, review_is_current, normalize_design_directions,
 )
 from .implementation_sources import (
     implementation_file, validate_implementation, apply_model_edits, apply_page_model_edits,
@@ -1783,18 +1783,17 @@ async def generate_design_directions(project_id: str, request: Request, payload:
         raw = await chat_with_channel(messages, text_channel)
         if row is not None:
             row["response"] = raw
-    try:
-        result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I))
-        directions = result["directions"]
-        if not isinstance(directions, list) or len(directions) != 3:
-            raise ValueError("expected exactly three directions")
-        clean = []
-        for item in directions:
-            if not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("name", "style", "layout", "suitable_for", "prompt")):
-                raise ValueError("direction fields are incomplete")
-            clean.append({key: item[key][:1200] for key in ("name", "style", "layout", "suitable_for", "prompt")})
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        raise HTTPException(502, "The model returned invalid design directions. Retry generation.") from exc
+        try:
+            if not isinstance(raw, str):
+                raise ValueError(f'expected JSON text, got {type(raw).__name__}')
+            result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I))
+            clean = normalize_design_directions(result, payload.language)
+        except ValueError as exc:
+            if row is not None:
+                row['validation_error'] = str(exc)
+            detail = ('模型返回的设计方向格式不完整，请重试。' if payload.language == 'zh'
+                      else 'The model returned invalid design directions. Retry generation.')
+            raise HTTPException(502, detail) from exc
     return {"directions": clean}
 
 

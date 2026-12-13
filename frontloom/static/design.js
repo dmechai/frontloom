@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=85';
+  button, run, views} from './core.js?v=86';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=85';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=85';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=86';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=86';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -128,6 +128,7 @@ function clearDesignDirections() {
   ws.directionContext++;
   $('designDirectionChoices').replaceChildren(node('legend', tr('选择一个设计方向', 'Choose a design direction')));
   $('designDirectionsStatus').textContent = '';
+  $('generateDesignDirections').textContent = tr('生成设计方向', 'Generate design directions');
 }
 function setDesignScenario(scenario) {
   if (scenario !== ws.designScenario) clearDesignDirections();
@@ -142,7 +143,9 @@ $('designScenarioNew').onchange = () => { setDesignScenario('new'); setDesignMod
 $('generateDesignDirections').onclick = () => run($('generateDesignDirections'), async () => {
   const pageId = $('designTarget').value;
   if (!pageId || !ws.project?.pages.find(page => page.id === pageId)?.document?.trim()) throw new Error(tr('请先选择目标页面并保存页面简报。', 'Select a target page and save its brief first.'));
-  views.delivery.implementationText('designDirectionsStatus', tr('正在生成 2–3 个设计方向…', 'Generating 2–3 design directions…'));
+  const control = $('generateDesignDirections');
+  control.textContent = tr('生成设计方向', 'Generate design directions');
+  notice($('designDirectionsStatus'), tr('正在生成设计方向…', 'Generating design directions…'));
   const controller = new AbortController();
   ws.generationAbort = controller;
   const context = ws.directionContext;
@@ -153,9 +156,16 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   let result;
   try {
     result = await api(`/projects/${enc(ws.project.id)}/design-directions`, {...json('POST', {page_id: pageId, language: ws.language}), signal: controller.signal});
+    if (!Array.isArray(result?.directions) || !result.directions.length) {
+      throw new Error(tr('没有收到可用的设计方向。', 'No usable directions were returned.'));
+    }
   } catch (error) {
     if (context !== ws.directionContext) return;
-    throw error;
+    control.textContent = tr('重试生成设计方向', 'Retry generating directions');
+    if (controller.signal.aborted) throw new Error(tr('已取消生成设计方向。', 'Direction generation canceled.'));
+    const reason = error instanceof TypeError ? tr('网络连接中断，请检查连接。', 'Check your network connection.')
+      : error.status === 502 && !error.detail ? tr('模型服务暂时无法响应。', 'The model service is unavailable.') : error.message;
+    throw new Error(tr(`设计方向生成失败：${reason}`, `Could not generate directions: ${reason}`));
   } finally {
     clearTimeout(waitTimeout);
     if (ws.directionWaitTimeout === waitTimeout) ws.directionWaitTimeout = undefined;
@@ -175,7 +185,7 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   choices.onchange = views.workspace.renderAvailability;
   views.workspace.renderAvailability();
   views.delivery.implementationText('designDirectionsStatus', tr('方向已生成。选定后再生成完整设计稿。', 'Directions are ready. Select one before generating the full design.'));
-});
+}, $('designDirectionsStatus'));
 $('designScenarioIterate').onchange = () => { setDesignScenario('iterate'); setDesignMode($('designModeRefine').disabled ? 'create' : 'refine'); };
 function queueRules() {
   const state = ws.designRulesSave;

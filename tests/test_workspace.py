@@ -529,6 +529,41 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual([p['title'] for p in full.json()['pages']], ['Account'])
                 self.assertFalse(client.get(f"/api/projects/{project_id}").json()["pages"][0]["selected"])
 
+    def test_design_direction_response_shapes_and_diagnostics(self):
+        scenarios = ['强调自然气质的独立书店', '希望降低预约操作门槛的移动端页面', '适合周末活动与休闲阅读场景']
+        items = [dict(name=f'方向{i}', style='自然', layout='单列', suitable_for=scenarios, prompt=f'设计{i}') for i in range(3)]
+        project = {'pages': [dict(id='home', selected=True, document='书店预约')]}
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(module.settings, 'data_dir', Path(tmp)),
+              patch.object(module.settings, 'enable_run_logs', True),
+              patch.object(module, 'project_record', return_value=project),
+              patch.object(module, 'channel', return_value=('https://relay.test', 'key', 'model', 'openai')),
+              patch.object(module, 'chat_with_channel', new_callable=AsyncMock) as chat,
+              TestClient(module.app) as client):
+            def request(raw):
+                chat.return_value = raw
+                return client.post('/api/projects/test/design-directions', json={'page_id': 'home', 'language': 'zh'})
+
+            for payload in ({'directions': items}, items):
+                response = request(json.dumps(payload))
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['directions'], [item | {'suitable_for': '；'.join(scenarios)} for item in items])
+            mixed = [items[0] | {'suitable_for': [' 书店 ', '', None, '阅读']}, *items[1:]]
+            self.assertEqual(request(json.dumps(mixed)).json()['directions'][0]['suitable_for'], '书店；阅读')
+            for raw, reason in [
+                ('{', 'line 1'), ('{}', 'expected array'), ('[]', 'expected exactly three'),
+                (json.dumps([None, *items[1:]]), 'directions[0]: expected object'),
+                (json.dumps([items[0] | {'prompt': ' '}, *items[1:]]), 'directions[0].prompt'),
+                (json.dumps([items[0] | {'suitable_for': [' ', None]}, *items[1:]]), 'directions[0].suitable_for'),
+            ]:
+                with self.subTest(reason=reason):
+                    self.assertEqual(request(raw).status_code, 502)
+                    log = next((Path(tmp) / 'logs').glob('run-*.jsonl'))
+                    row = json.loads(log.read_text().splitlines()[-1])
+                    self.assertEqual((row['stage'], row['event'], row['http_status']), ('directions', 'finished', 502))
+                    self.assertTrue(row['error'])
+                    self.assertIn(reason, row['validation_error'])
+
     def test_design_rules_conflict_decisions_and_ai_directions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

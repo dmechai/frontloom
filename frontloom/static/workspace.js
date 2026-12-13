@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=85';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=86';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=85';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=85';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=86';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=86';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=85';
-import {renderVersionReview, setReviewFit} from './review.js?v=85';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=86';
+import {renderVersionReview, setReviewFit} from './review.js?v=86';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=85';
-import * as briefsView from './briefs.js?v=85';
-import * as designView from './design.js?v=85';
-import * as reviewView from './review.js?v=85';
-import * as deliveryView from './delivery.js?v=85';
-import {publishTestBridge} from './test-bridge.js?v=85';
+  restoreImplementation} from './delivery.js?v=86';
+import * as briefsView from './briefs.js?v=86';
+import * as designView from './design.js?v=86';
+import * as reviewView from './review.js?v=86';
+import * as deliveryView from './delivery.js?v=86';
+import {publishTestBridge} from './test-bridge.js?v=86';
 
 $('scratchStart').onclick = () => {
   const form = $('scratchDesignForm');
@@ -327,7 +327,7 @@ function renderAvailability() {
   $('designGenerateHelp').textContent = !ws.project ? tr('请先接入目标项目。', 'Connect a project first.')
     : !selectedPage?.selected ? tr('请先选择目标内容单元。', 'Select a target content unit first.')
     : !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
-    : directionMissing ? tr('请先选择一个设计方向。', 'Choose a design direction first.')
+    : directionMissing ? tr('请先生成并选中一个设计方向，再生成设计稿。', 'Generate and select a direction before creating a design.')
     : !imageOk ? $('imageModelHint').textContent : !hasSharedBrief ? $('sharedBriefDesignHint').textContent
       : ws.generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
         : missingNotes ? tr('请输入细修要求。', 'Enter revision instructions.') : '';
