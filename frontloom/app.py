@@ -27,7 +27,7 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from . import project_storage
+from . import jobs, project_storage
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
@@ -608,16 +608,14 @@ async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[st
     if project.get('analysis', {}).get('on_demand') and not payload.discovery_only:
         raise HTTPException(409, '请在盘点页确认所选页面。')
     owner = job_key(payload.project_id)
-    previous = analysis_jobs.get(owner)
-    if previous and not previous.done():
+    if jobs.active(analysis_jobs, owner):
         return {"status": "running"}
     analysis_progress.pop(owner, None)
     if payload.discovery_only:
         if job_key(payload.project_id) in plan_jobs:
             raise HTTPException(409, '请先停止批量出图。')
         analysis_progress[owner] = {'stage': 'page_discovery'}
-    task = asyncio.create_task(run_analysis_job(payload, request, project.get('analysis', {}).get('scope_version')))
-    analysis_jobs[owner] = task
+    jobs.start(analysis_jobs, owner, run_analysis_job(payload, request, project.get('analysis', {}).get('scope_version')))
     return {"status": "running"}
 
 
@@ -695,11 +693,7 @@ async def cancel_analysis_job(project_id: str) -> dict[str, Any]:
         analysis = project_record(project_id)['analysis']
         analysis['scope_version'] = uuid4().hex
         store(project_id, {'analysis': analysis, 'source_read_status': {'state': 'cancelled', 'scope': 'selected'}})
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    await jobs.cancel_and_wait(task)
     if task is not analysis_jobs.get(owner):
         return {'status': 'cancelled'}
     progress = analysis_progress.get(owner, {})
@@ -1203,8 +1197,7 @@ def reconcile_plan(project_id, run):
         return run
     fail_plan(project_id, run, run.get('failure_reason') or next(iter((run.get('errors') or {}).values()), reason))
     if task:
-        plan_jobs.pop(job_key(project_id))
-        task.cancel()
+        jobs.detach_and_cancel(plan_jobs, job_key(project_id), task)
     return run
 
 
@@ -1338,7 +1331,7 @@ def start_checked_plan(project_id, payload, request):
                status='preparing', step='start', page_id=None, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS,
                failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run))
     store(project_id, {'plan_run': run})
-    plan_jobs[job_key(project_id)] = asyncio.create_task(execute_image_plan(project_id, plan, run, request, payload))
+    jobs.start(plan_jobs, job_key(project_id), execute_image_plan(project_id, plan, run, request, payload))
     return run
 
 
@@ -1401,8 +1394,7 @@ async def execute_image_plan(project_id, plan, run, request, payload):
                 '当前生成步骤已超时，请重试剩余设计图。' if isinstance(exc, TimeoutError) else '生成中断，请重试剩余设计图。')
             fail_plan(project_id, run, reason)
     finally:
-        if plan_jobs.get(job_key(project_id)) is asyncio.current_task():
-            plan_jobs.pop(job_key(project_id))
+        jobs.discard(plan_jobs, job_key(project_id), asyncio.current_task())
 
 
 @app.get('/api/projects/{project_id}/image-plan/status')
@@ -1419,8 +1411,7 @@ async def cancel_image_plan(project_id: str):
     if not task or task.done() or run.get('status') not in PLAN_ACTIVE:
         raise HTTPException(409, 'No active design generation to stop.')
     fail_plan(project_id, run, '用户已停止当前生成。')
-    plan_jobs.pop(job_key(project_id), None)
-    task.cancel()
+    jobs.detach_and_cancel(plan_jobs, job_key(project_id), task)
     return {'status': 'cancelled'}
 
 
@@ -1471,8 +1462,8 @@ def confirm_scope(project_id, payload, request):
     store(project_id, updates)
     if analysis.get('on_demand'):
         analysis_progress[owner] = {'mode': 'selected', 'stage': 'structure'}
-        analysis_jobs[owner] = asyncio.create_task(run_analysis_job(AnalyzeInput(project_id=project_id, language=payload.language, instructions=payload.instructions), request,
-                                                    analysis['scope_version'], selected=True))
+        selected = AnalyzeInput(project_id=project_id, language=payload.language, instructions=payload.instructions)
+        jobs.start(analysis_jobs, owner, run_analysis_job(selected, request, analysis['scope_version'], selected=True))
     return response | {'scope_version': analysis.get('scope_version'), 'analyzing': bool(analysis.get('on_demand'))}
 
 
@@ -1639,13 +1630,13 @@ async def run_page_brief_job(job_id: str, project_id: str, page_id: str, request
 async def start_page_brief(project_id: str, page_id: str, request: Request,
                            payload: BriefInput = BriefInput()) -> dict[str, str]:
     owner = page_brief_owner(project_id, page_id)
-    for job_id, (job_owner, task) in page_brief_jobs.items():
-        if job_owner == owner and not task.done():
-            return accepted_page_brief(job_id)
+    existing = jobs.active_id(page_brief_jobs, owner)
+    if existing is not None:
+        return accepted_page_brief(existing)
 
     job_id = uuid4().hex
-    task = asyncio.create_task(run_page_brief_job(job_id, project_id, page_id, request, payload))
-    page_brief_jobs[job_id] = owner, task
+    work = run_page_brief_job(job_id, project_id, page_id, request, payload)
+    task = jobs.start_owned(page_brief_jobs, job_id, owner, work)
 
     def expire_result(completed: asyncio.Task) -> None:
         # Observe failures even if the browser closes before the next poll.
@@ -1653,7 +1644,7 @@ async def start_page_brief(project_id: str, page_id: str, request: Request,
             error = completed.exception()
             if error is not None and not isinstance(error, HTTPException):
                 logging.getLogger(__name__).error("Page brief job failed", exc_info=error)
-        completed.get_loop().call_later(PAGE_BRIEF_RESULT_SECONDS, page_brief_jobs.pop, job_id, None)
+        completed.get_loop().call_later(PAGE_BRIEF_RESULT_SECONDS, jobs.discard, page_brief_jobs, job_id, completed)
 
     task.add_done_callback(expire_result)
     done, _ = await asyncio.wait({task}, timeout=PAGE_BRIEF_INLINE_SECONDS)
@@ -2382,15 +2373,14 @@ async def start_implementation_job(project_id: str, request: Request) -> dict[st
     project, _, _ = implementation_project(project_id, require_write=False)
     key = implementation_job_key(project_id)
     plan_key = implementation_plan_file(project_id)
-    previous = implementation_jobs.get(key)
-    if previous is None or previous.done():
+    if not jobs.active(implementation_jobs, key):
         text_channel = channel(request, "text")
         pages = [page for page in project["pages"] if page.get("selected")]
         implementation_progress[plan_key] = {
             "status": "running", "completed": 0, "total": len(pages),
             "page": pages[0]["title"] if pages else "", "stage": "starting", "durations": [], "started_at": time.time(), "eta_seconds": None,
         }
-        implementation_jobs[key] = asyncio.create_task(run_implementation_job(project_id, text_channel))
+        jobs.start(implementation_jobs, key, run_implementation_job(project_id, text_channel))
     return {"status": "running"}
 
 
@@ -2435,11 +2425,7 @@ async def cancel_implementation_job(project_id: str) -> dict[str, str | int]:
         raise HTTPException(409, "No active code generation to stop.")
     progress = implementation_progress[key]
     progress.update(status="stopping", stage="stopping")
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    await jobs.cancel_and_wait(task)
     progress.update(status="cancelled", stage="cancelled")
     implementation_log("generation_job_cancelled", stage="cancelled", completed=progress.get("completed", 0), total=progress.get("total", 0))
     return {"status": "cancelled", "completed": progress.get("completed", 0), "total": progress.get("total", 0)}
