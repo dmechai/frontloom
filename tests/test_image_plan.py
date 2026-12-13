@@ -54,6 +54,12 @@ def test_plan_exact_cover_and_retry():
         assert not calls
         groups = [row['page_ids'] for row in a['image_plan']]
         url = f'/api/projects/{pid}/image-plan'
+        # Restore an already confirmed grouped plan, never infer selection from /run.
+        saved = module.project_record(pid)
+        for page in saved['pages']:
+            page['selected'] = True
+        saved['analysis'].update(inventory_confirmed=True, confirmed_page_ids=[p['id'] for p in saved['pages']])
+        module.store(pid, {'pages': saved['pages'], 'analysis': saved['analysis']})
         body = {'plan_id': a['plan_id']}
         assert client.post(url + '/run', json={'plan_id': 'stale'}).status_code == 409
 

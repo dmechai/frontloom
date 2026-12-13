@@ -36,6 +36,8 @@ def brief_observations(page):
 def scoped_pages(project):
     pages = project["pages"]
     analysis = project.get("analysis") or {}
+    if analysis.get('inventory_confirmed') and analysis.get('confirmed_page_ids'):
+        return [p for p in pages if p['id'] in analysis['confirmed_page_ids']]
     if analysis.get("scope") != "single":
         return pages
     focus = [p for p in pages if p.get("focus") or p.get("id") in analysis.get("confirmed_page_ids", [])]

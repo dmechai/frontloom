@@ -325,7 +325,7 @@
   </aside>
   <div class="briefs-main">
   <div class="spec-only spec-intro spec-document-intro">
-    <div><h1 id="specHeading" tabindex="-1" data-en="Docs">文档</h1>
+    <div><p id="sourcePreparation" role="status"></p><h1 id="specHeading" tabindex="-1" data-en="Docs">文档</h1>
     <p data-en="Turn inventory results into briefs you can review one by one, and maintain the project's shared design direction.">将源码盘点结果转化为可逐项审阅的内容单元简报，并维护项目级共享设计方向。</p></div>
     <div class="spec-counts" role="status" aria-atomic="true"><span id="specPageCount" class="workspace-badge" hidden></span><span id="specMissingCount" class="workspace-badge" data-state="attention" hidden></span></div>
   </div>
@@ -436,6 +436,11 @@
       <details id="inventorySkippedPanels" class="inventory-result-line" hidden><summary id="inventorySkippedSummary"></summary><ul id="inventorySkippedList"></ul></details>
       <div class="inventory-list-tools">
         <div id="inventorySearchField" class="inventory-search" hidden><label for="inventorySearch" data-en="Search by name or path">按名称或路径搜索</label><input class="workspace-control" id="inventorySearch" type="search" aria-controls="pageList" autocomplete="off"></div>
+        <details id="missingPages" class="inventory-only" hidden><summary data-en="Missing a page?">没找到页面？</summary>
+          <p data-en="Dynamic routes and button views may be missing. Add a source file or use model discovery.">动态路由和按钮切换的页面可能漏识别。可填源码文件路径，或请模型继续查找。</p>
+          <button id="manualCandidate" class="quiet workspace-control" type="button" data-en="Add page manually">手动补页</button>
+          <button id="discoverMore" class="quiet workspace-control" type="button" data-en="Discover across the site with AI">全站深度发现</button>
+        </details>
       </div>
       <div id="inventoryColumnLabels" class="inventory-row-grid inventory-column-labels" aria-hidden="true" hidden><span data-en="Page / representative path">页面／代表路径</span><span data-en="Template group">模板归组</span><span data-en="Why a separate design">为何单独设计</span><span data-en="Source evidence">源码证据</span><span data-en="Recommendation">推荐</span></div>
       <p id="briefsSelectedCount" class="briefs-meta" role="status"></p>
@@ -505,7 +510,7 @@
   </div>
   <section class="briefs-card inventory-handoff inventory-only" aria-labelledby="inventoryHandoffTitle">
     <div><h3 id="inventoryHandoffTitle" data-en="Design scope">设计范围</h3><p id="inventoryHandoffHelp" role="status" aria-atomic="true"></p></div>
-    <div class="inventory-handoff-actions"><button id="rangeAddPage" class="quiet workspace-control" hidden type="button" data-en="Add page">添加页面</button><button class="quiet workspace-control" id="adjustInventoryScope" type="button" hidden data-en="Adjust scope and analyze again">调整范围重新分析</button><a id="inventoryEmptyRecovery" class="workspace-text-control" href="#project" hidden data-en="Check project setup">返回接入检查项目</a><button class="primary workspace-control" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp" data-en="Confirm scope and open Docs">确认范围并进入文档</button></div>
+    <div class="inventory-handoff-actions"><strong id="scopeTally"></strong><button id="rangeAddPage" class="quiet workspace-control" hidden type="button" data-en="Add page">添加页面</button><button class="quiet workspace-control" id="adjustInventoryScope" type="button" hidden data-en="Adjust scope and analyze again">调整范围重新分析</button><a id="inventoryEmptyRecovery" class="workspace-text-control" href="#project" hidden data-en="Check project setup">返回接入检查项目</a><button class="primary workspace-control" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp" data-en="Confirm scope and open Docs">确认范围并进入文档</button></div>
   </section>
   <section class="spec-only spec-handoff spec-document-handoff" aria-labelledby="specHandoffTitle">
     <div>
@@ -523,7 +528,7 @@
   <div id="design-review" class="version-review" aria-labelledby="versionReviewTitle">
     <div class="review-intro">
       <div>
-        <h1 id="versionReviewTitle" tabindex="-1" data-en="Design version review">设计稿版本审阅</h1>
+        <p id="reviewCoverage" role="status"></p><h1 id="versionReviewTitle" tabindex="-1" data-en="Design version review">设计稿版本审阅</h1>
         <p data-en="Which version should guide implementation of this page?">当前页面要以哪一版设计稿作为实现依据？</p>
       </div>
       <a class="quiet workspace-control" href="#design" data-en="Back to canvas">返回画布</a>
@@ -627,12 +632,14 @@
       <p id="designRevisionModelHelp" class="design-help"></p>
       <p id="designActiveTask" class="design-help" role="status" aria-atomic="true"></p>
       <p id="designOperationError" class="design-help" role="status" aria-atomic="true"></p>
+      <p id="designCoverage" role="status"></p>
       <details class="design-batch">
         <summary><span data-en="Batch generation">批量生图</span> <small id="designQueueCount"></small></summary>
         <div class="design-batch-menu design-surface">
           <ol class="design-queue-picker" id="designQueueTargets" aria-label="出图清单"></ol>
           <p id="sharedBriefDesignHint" class="design-help" role="status"></p>
           <p id="designBatchHelp" class="design-help"></p>
+          <button class="quiet" id="arrangeImages" type="button" data-en="Plan multiple images">安排多页出图</button>
           <button class="primary" id="batchDesign" type="button" disabled aria-describedby="sharedBriefDesignHint designBatchHelp">为待生成内容单元批量生图</button>
         </div>
       </details>
@@ -755,7 +762,7 @@
           <p id="designInspectorFeedback" class="analysis-summary hidden" role="status"></p>
           <div class="design-actions">
             <button class="quiet" id="designInspectorImport" type="button" aria-describedby="designInspectorImportHelp" data-en="Import image for this content unit">为当前内容单元导入图片</button>
-            <button class="quiet" id="saveDesignNotes" type="button" data-en="Save content unit requirements">保存当前内容单元要求</button>
+            <button class="quiet" id="saveDesignNotes" hidden type="button" data-en="Save page requirements">保存本页要求</button>
             <button class="quiet hidden" id="regenerateCurrentDesign" type="button" data-en="Regenerate from latest briefs">按最新文档重新生成</button>
             <button class="primary" id="generateBtn" type="button" aria-describedby="designProviderNotice designGenerateHelp">生成一张设计稿</button>
           </div>

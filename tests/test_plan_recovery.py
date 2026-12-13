@@ -135,7 +135,7 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
         monkeypatch.setattr(module.settings, 'allowed_project_roots', str(source))
         pid = module.add_project(module.ProjectInput(path=str(source)))['id']
-        pages = [dict(id=str(i), title=f'页面{i}', path=f'/{i}', document='文档' if i == 0 else '') for i in range(7)]
+        pages = [dict(id=str(i), title=f'页面{i}', path=f'/{i}', selected=True, document='文档' if i == 0 else '') for i in range(7)]
         plan = [dict(title=p['title'], page_ids=[p['id']]) for p in pages]
         module.store(pid, dict(pages=pages, analysis=dict(plan_id='plan', image_plan=plan, design_brief='共享说明')))
         payload = module.PlanRunInput(plan_id='plan', retry=True)
@@ -165,7 +165,7 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         monkeypatch.setattr(module, 'chat', text)
         monkeypatch.setattr(module, 'PLAN_TEXT_SECONDS', .1 if failure == 'timeout' else 180)
         initial = await module.start_plan_run(pid, payload, None)
-        first_job = module.plan_jobs[pid]
+        first_job = module.plan_jobs[module.job_key(pid)]
         assert (await module.start_plan_run(pid, payload, None))['run_id'] == initial['run_id']
         await asyncio.wait_for(started.wait(), 2)
         if failure == 'expired':
@@ -181,7 +181,7 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         retry = await module.start_plan_run(pid, payload, None)
         assert retry['run_id'] != initial['run_id']
         release.set()
-        await module.plan_jobs[pid]
+        await module.plan_jobs[module.job_key(pid)]
         saved = module.project_record(pid)
         assert saved['plan_run']['status'] == 'done'
         assert saved['plan_run']['completed']['0'] == failed['completed']['0'] == calls[1][1]

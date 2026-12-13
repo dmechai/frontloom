@@ -209,6 +209,7 @@ class ScratchProjectInput(BaseModel):
 
 
 class AnalyzeInput(BaseModel):
+    discovery_only: bool = False
     project_id: str
     instructions: str = ""
     scope: Literal["full", "single"] = "full"
@@ -253,6 +254,8 @@ class PageInput(BaseModel):
 
 
 class InventoryScopeInput(BaseModel):
+    language: Literal['zh', 'en'] = 'zh'
+    instructions: str = Field(default='', max_length=10000)
     selected_page_ids: list[str] = Field(min_length=1, max_length=50)
 
 
@@ -942,8 +945,8 @@ def create_scratch_project(payload: ScratchProjectInput) -> dict[str, Any]:
             "selected": True, "confidence": "user-defined", "priority": "manual", "evidence": [], "evidence_refs": [],
             "document": "", "design_notes": ""}
     analysis = {"scope": "full", "inventory_confirmed": True, "product_brief": payload.purpose.strip(),
-                "design_system": {}, "design_brief": "", "instructions": "", "plan_id": uuid4().hex,
-                "image_plan": [{"title": payload.title.strip(), "page_ids": [page_id], "reason": "从用户确认的需求开始设计。"}]}
+                "design_system": {}, "design_brief": "", "instructions": "", "confirmed_page_ids": [page_id],
+                "scope_version": uuid4().hex}
     projects = load_projects()
     projects[project_id] = {"name": payload.title.strip(), "path": "", "writable": False,
                             "source_mode": "scratch", "pages": [page], "artifacts": [], "analysis": analysis,
@@ -1052,6 +1055,13 @@ async def scan_structure(project_id: str, root: Path) -> Index:
 
 
 async def brief_sources(project_id, project, targets):
+    if project.get('analysis', {}).get('on_demand'):
+        analysis = project['analysis']
+        if not analysis.get('inventory_confirmed') or not targets or any(
+                p['id'] not in analysis['confirmed_page_ids'] or p.get('analysis_status') != 'ready'
+                or not p.get('evidence_refs') or not p.get('source_fingerprint')
+                or not p.get('source_coverage', {}).get('complete') for p in targets):
+            raise HTTPException(409, '所选页面的源码依据尚未就绪，请完成分析后再起草。')
     root = permitted_path(project["path"])
     cached = await asyncio.to_thread(load_json, source_directory(project_id) / "structure.json")
     index = (Index(cached["files"], cached.get("aliases", []), root_mount=root.name) if cached.get("version") == INDEX_VERSION
@@ -1162,25 +1172,153 @@ INVENTORY_FINALIZE_RESERVE_SECONDS = 20
 INVENTORY_TOTAL_BUDGET_SECONDS = (
     INVENTORY_SOURCE_BUDGET_SECONDS + INVENTORY_SUMMARY_RESERVE_SECONDS + INVENTORY_FINALIZE_RESERVE_SECONDS
 )
-plan_jobs: dict[str, asyncio.Task] = {}
+plan_jobs: dict[tuple[Path, str], asyncio.Task] = {}
+
+
+def job_key(pid):
+    return workspace_data(), pid
+
+
+def change_scope(analysis):
+    analysis.update(scope_version=uuid4().hex, inventory_confirmed=False)
+    for field in ('confirmed_page_ids', 'image_plan', 'plan_id', 'plan_version', 'source_coverage', 'shared_rules'):
+        analysis.pop(field, None)
+
+
+@project_storage.serialized
+def publish_candidates(pid, candidates, skipped, version, *, deep=False):
+    project = project_record(pid)
+    analysis = project.get('analysis', {})
+    if analysis.get('scope_version') != version or job_key(pid) in plan_jobs:
+        raise HTTPException(409, '已更改范围，请重新查找。')
+    prior = project['pages']
+    known = {p.get('stable_key'): p for p in prior}
+    pages = list(prior) if deep else []
+    for page in discovered_pages(candidates, prior):
+        saved = known.get(page['stable_key'])
+        if saved and deep:
+            continue
+        pages.append((saved or {}) | page | {'analysis_status': (saved or {}).get('analysis_status', 'pending'),
+                                          'discovery': 'deep' if deep else 'static'})
+    if not deep:
+        ids = {p['id'] for p in pages}
+        pages.extend(p for p in prior if p['id'] not in ids and (p.get('priority') == 'manual' or p.get('document')
+                     or p.get('design_notes') or p.get('discovery') == 'deep' or p.get('selected')))
+        change_scope(analysis)
+    analysis.setdefault('scope_version', uuid4().hex)
+    analysis.update(scope='full', on_demand=True)
+    store(pid, {'pages': pages, 'analysis': analysis, 'plan_run': None,
+                'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
+                'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],
+                'source_read_status': {'state': 'ready' if pages else 'empty', 'scope': 'full'}})
+    return {'added': len(pages) - len(prior)}
+
+
+@app.post('/api/projects/{project_id}/candidates')
+async def static_candidates(project_id: str):
+    project = project_record(project_id)
+    require_source(project)
+    owner = job_key(project_id)
+    if inventory_status(project_id, project)['status'] == 'running' or owner in plan_jobs:
+        raise HTTPException(409, '当前项目有任务正在进行。')
+    analysis_jobs.pop(owner, None)
+    analysis_progress.pop(owner, None)
+    index = await scan_structure(project_id, permitted_path(project['path']))
+    skipped = []
+    pages = page_analysis.reconcile(index, [], index.entries(), skipped=skipped)
+    publish_candidates(project_id, pages, skipped, project.get('analysis', {}).get('scope_version'))
+    return get_project(project_id)
+
+
+def selected_sources(index, project):
+    # 其他入口仅用于划分依赖边界，不将文档、用户备注或先前分析传给模型。
+    for stored in project['pages']:
+        page = page_analysis.resolve_saved(index, stored)
+        path = stored.get('path', '').strip().lstrip('/')
+        if path in index.files and stored.get('priority') == 'manual':
+            page['sources'] = [path]
+        page['stable_key'] = stored.get('stable_key') or page['stable_key']
+        if not path and not stored.get('path') and stored.get('priority') == 'manual':
+            page['sources'] = []
+        yield {k: page[k] for k in ('id', 'title', 'path', 'route', 'panelId', 'stable_key', 'sources')}
+
+
+@project_storage.serialized
+def publish_analysis(pid, version, page_id=None, result=None, **status):
+    current = project_record(pid)
+    analysis = current['analysis']
+    if version != analysis.get('scope_version') or not analysis.get('inventory_confirmed') or asyncio.current_task().cancelling():
+        raise asyncio.CancelledError
+    if page_id:
+        page = next(p for p in current['pages'] if p['id'] == page_id and p.get('selected'))
+        if result is None:
+            page.update(analysis_status='failed', analysis_error='请检查入口路径或文件后重试。')
+        else:
+            if page.get('document') and page.get('source_fingerprint') and page['source_fingerprint'] != result['source_fingerprint']:
+                page['document_stale'] = True
+            keys = (*page_analysis.FACTS, 'sources', 'neighbors', 'evidence', 'evidence_refs', 'source_fingerprint',
+                    'source_coverage', 'analysis_error')
+            page.update(analysis_status=result.get('analysis_status', 'ready'), analysis_error='')
+            page.update({k: result[k] for k in keys if k in result})
+            if page.get('priority') != 'manual':
+                page.update(purpose=result.get('purpose', ''), confidence=result['confidence'])
+    chosen = [p for p in current['pages'] if p.get('selected')]
+    ready = [p for p in chosen if p.get('analysis_status') == 'ready']
+    analysis.update(shared_rules=list(dict.fromkeys(rule for p in ready for rule in p.get('shared_rules', []))),
+                    source_coverage={'complete': len(ready) == len(chosen), 'pages': len(ready), 'total': len(chosen)})
+    updates = {'analysis': analysis, 'pages': current['pages']}
+    if status:
+        updates['source_read_status'] = status | {'scope': 'selected'}
+    store(pid, updates)
+
+
+async def discover_more(payload, request, version):
+    pid = payload.project_id
+    root = permitted_path(project_record(pid)['path'])
+    index = await scan_structure(pid, root)
+    run = ModelRun(pid, 'page_discovery', lambda messages: chat(messages, request))
+    skipped = []
+    try:
+        task = {'scope': 'full', 'target': '', 'language': 'Simplified Chinese' if payload.language == 'zh' else 'English',
+                'instructions': payload.instructions}
+        pages, _ = await page_analysis.discover(run, index, task, concurrency=settings.discovery_concurrency,
+                                                on_skipped=skipped.extend, deep=True)
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+        return publish_candidates(pid, pages, skipped, version, deep=True)
+    finally:
+        run.finish()
 
 
 @app.post("/api/analyze/jobs", status_code=202)
 async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, str]:
-    require_source(project_record(payload.project_id))
-    owner = (workspace_data(), payload.project_id)
+    project = project_record(payload.project_id)
+    require_source(project)
+    if project.get('analysis', {}).get('on_demand') and not payload.discovery_only:
+        raise HTTPException(409, '请在盘点页确认所选页面。')
+    owner = job_key(payload.project_id)
     previous = analysis_jobs.get(owner)
     if previous and not previous.done():
         return {"status": "running"}
     analysis_progress.pop(owner, None)
-    task = asyncio.create_task(run_analysis_job(payload, request))
+    if payload.discovery_only:
+        if job_key(payload.project_id) in plan_jobs:
+            raise HTTPException(409, '请先停止批量出图。')
+        analysis_progress[owner] = {'stage': 'page_discovery'}
+    task = asyncio.create_task(run_analysis_job(payload, request, project.get('analysis', {}).get('scope_version')))
     analysis_jobs[owner] = task
     return {"status": "running"}
 
 
-async def run_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, Any]:
+async def run_analysis_job(payload: AnalyzeInput, request: Request, version=None, *, selected=False) -> dict[str, Any]:
     try:
-        result = await analyze_project(payload, request)
+        if selected:
+            with run_span('盘点', payload.project_id, 'selected') as row:
+                result = await logged_inventory(payload, request, row, version=version)
+        elif payload.discovery_only:
+            result = await discover_more(payload, request, version)
+        else:
+            result = await analyze_project(payload, request)
         if result.get("status") == "cancelled":
             return result
         if result.get("status") == "incomplete":
@@ -1242,11 +1380,17 @@ async def cancel_analysis_job(project_id: str) -> dict[str, Any]:
     task = analysis_jobs.get(owner)
     if not task or task.done():
         return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
+    if analysis_progress.get(owner, {}).get('mode') == 'selected':
+        analysis = project_record(project_id)['analysis']
+        analysis['scope_version'] = uuid4().hex
+        store(project_id, {'analysis': analysis, 'source_read_status': {'state': 'cancelled', 'scope': 'selected'}})
     task.cancel()
     try:
         await task
     except asyncio.CancelledError:
         pass
+    if task is not analysis_jobs.get(owner):
+        return {'status': 'cancelled'}
     progress = analysis_progress.get(owner, {})
     progress.update(status="cancelled", stage="cancelled")
     return {"status": "cancelled", "progress": progress}
@@ -1265,14 +1409,14 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
         return await logged_inventory(payload, request, row)
 
 
-async def logged_inventory(payload, request, row):
+async def logged_inventory(payload, request, row, *, version=None):
     pid = payload.project_id
     started = asyncio.get_running_loop().time()
     inventory_deadline = started + INVENTORY_TOTAL_BUDGET_SECONDS - INVENTORY_FINALIZE_RESERVE_SECONDS
     # 汇总和出图计划可使用前面节省的时间，源码读取不能占用新增的汇总预算。
     source_deadline = min(inventory_deadline, started + INVENTORY_SOURCE_BUDGET_SECONDS)
     owner = (workspace_data(), pid)
-    if pid in plan_jobs or owner in active_source_reads:
+    if owner in plan_jobs or owner in active_source_reads:
         raise HTTPException(409, "当前项目正在分析或生成设计图，请稍后重试。")
     project = project_record(pid)
     require_source(project)
@@ -1280,17 +1424,23 @@ async def logged_inventory(payload, request, row):
     target = payload.target_page.strip() if payload.scope == "single" else ""
     if payload.scope == "single" and not target:
         raise HTTPException(422, "请描述要分析的页面或面板。")
-    active_source_reads.add(owner)
-    analysis_progress[owner] = {"status": "running", "stage": "structure", "completed": 0, "total": 0, "active": 0, "failed": 0, "started_at": time.time(), "eta_seconds": None}
+    if not version and project.get('analysis', {}).get('on_demand'):
+        raise HTTPException(409, '请确认页面范围后分析。')
+    if not version:
+        active_source_reads.add(owner)
+    progress = analysis_progress[owner] = {'mode': 'selected' if version else 'full', "status": "running", "stage": "structure", "completed": 0, "total": 0, "active": 0, "failed": 0, "started_at": time.time(), "eta_seconds": None}
     run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request),
                    log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
     try:
-        store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
+        if version:
+            publish_analysis(pid, version, state='running')
+        else:
+            store(pid, {"source_read_status": {"state": "running", "scope": payload.scope, "target": target}})
         index = await scan_structure(pid, root)
         language = "Simplified Chinese" if payload.language == "zh" else "English"
         task = {"scope": payload.scope, "target": target, "language": language,
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
-        analysis_progress[(workspace_data(), pid)]["stage"] = "page_discovery"
+        progress['stage'] = 'structure' if version else 'page_discovery'
         preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
                       for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
         skipped_candidates = {"inventory_skipped_panels": [], "inventory_skipped_routes": []}
@@ -1312,16 +1462,20 @@ async def logged_inventory(payload, request, row):
             if row is not None:
                 row.update(paths=[str((directory / "candidates.json").relative_to(workspace_data()))],
                            response={"proposed_candidate_count": len(proposed)})
-        pages, repaired_titles = await page_analysis.discover(
-            run, index, task, on_batch=save_discovery_batch,
-            concurrency=settings.discovery_concurrency, on_skipped=save_skipped_candidates,
-        )
         directory = source_directory(pid)
-        with run_logs.measure('write_ms'):
-            save_json(directory / 'candidates.json', pages)
-        if row is not None:
-            row.update(paths=[str((directory / 'candidates.json').relative_to(workspace_data()))], response=pages)
-        chosen = page_analysis.focused(pages, target) if target else pages
+        if version:
+            pages = list(selected_sources(index, project))
+            chosen = [p for p in pages if p['id'] in project['analysis']['confirmed_page_ids']]
+        else:
+            pages, repaired_titles = await page_analysis.discover(
+                run, index, task, on_batch=save_discovery_batch,
+                concurrency=settings.discovery_concurrency, on_skipped=save_skipped_candidates,
+            )
+            with run_logs.measure('write_ms'):
+                save_json(directory / 'candidates.json', pages)
+            if row is not None:
+                row.update(paths=[str((directory / 'candidates.json').relative_to(workspace_data()))], response=pages)
+            chosen = page_analysis.focused(pages, target) if target else pages
         if len(chosen) > 100:
             raise HTTPException(422, f"发现 {len(chosen)} 个候选，超过 100 页上限。结构索引已保留，请缩小范围。")
         if preview:
@@ -1337,7 +1491,6 @@ async def logged_inventory(payload, request, row):
                             ("text-model", "text-base-url", "base-url", "text-protocol")]])
         attempt = page_analysis.Attempt(directory, identity)
         analyzed = []
-        progress = analysis_progress[(workspace_data(), pid)]
         source_cache = page_analysis.SourceCache(directory)
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
                         incomplete=0, incomplete_candidates=[], failed_candidates=[], eta_seconds=None, started=0,
@@ -1395,11 +1548,19 @@ async def logged_inventory(payload, request, row):
             return position, result
         async def tracked(position, page):
             try:
-                return await analyze_one(position, page)
+                if version and not page['sources']:
+                    raise ValueError('缺少入口')
+                item = await analyze_one(position, page)
+                if version:
+                    await asyncio.to_thread(page_analysis.verify_versions, index, root, item[1]['evidence'])
+                    publish_analysis(pid, version, page['id'], item[1])
+                return item
             except asyncio.CancelledError:
                 progress["candidate_status"][page.get("stable_key", str(position))] = "cancelled"
                 raise
             except Exception:
+                if version:
+                    publish_analysis(pid, version, page['id'])
                 progress["failed"] += 1
                 progress["completed"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "failed"
@@ -1420,6 +1581,8 @@ async def logged_inventory(payload, request, row):
             for child in tasks:
                 child.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if version:
+                raise
             progress.update(status="cancelled", stage="cancelled")
             store(pid, {"source_read_status": {"state": "cancelled", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
             return {"status": "cancelled", "progress": progress}
@@ -1434,6 +1597,11 @@ async def logged_inventory(payload, request, row):
         failed_candidates = sorted(progress["failed_candidates"], key=lambda item: item["inventory_position"])
         progress["failed_candidates"] = failed_candidates
         failed_keys = {item["stable_key"] for item in failed_candidates}
+        if version:
+            state = 'incomplete' if failed_keys or incomplete_candidates else 'ready'
+            publish_analysis(pid, version, state=state, failed_count=len(failed_keys) + len(incomplete_candidates))
+            progress.update(status=state, stage='complete')
+            return {'status': state, 'progress': progress}
         if not analyzed:
             names = ({name for item in incomplete_candidates for name in item.get("evidence", [])}
                      if incomplete_candidates else {name for page in chosen for name in page.get("sources", [])})
@@ -1460,7 +1628,7 @@ async def logged_inventory(payload, request, row):
                 # 允许勾选候选，其他编辑仍需触发冲突检查。
                 before, after = ([{k: v for k, v in p.items() if k != "selected"} for p in pages]
                                  for pages in (before, after))
-            if pid in plan_jobs or before != after or current.get("analysis") != project.get("analysis"):
+            if owner in plan_jobs or before != after or current.get("analysis") != project.get("analysis"):
                 raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
             return current
 
@@ -1618,14 +1786,23 @@ async def logged_inventory(payload, request, row):
             "status": "incomplete", "detail": detail, "progress": progress,
             "incomplete_count": len(incomplete_candidates), "failed_count": progress["failed"]}
     except asyncio.CancelledError:
+        if version:
+            publish_analysis(pid, version, state='cancelled')
+            raise
         analysis_progress.get(owner, {}).update(status="cancelled", stage="cancelled")
         store(pid, {"source_read_status": {"state": "cancelled", "detail": "盘点已中断；已完成项已保留，可重新运行。"}})
         return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
     except HTTPException as exc:
+        if version:
+            publish_analysis(pid, version, state='failed', detail=str(exc.detail))
+            raise
         analysis_progress.get(owner, {}).update(status="failed", stage="failed")
         store(pid, {"source_read_status": {"state": "failed", "detail": str(exc.detail)}})
         raise
     except Exception as exc:
+        if version:
+            publish_analysis(pid, version, state='failed', detail='分析未完成，请重试。')
+            raise
         run.log(stage="failed", error_type=type(exc).__name__)
         detail = f"页面分析服务内部错误：{type(exc).__name__}。既有盘点和编辑未替换。"
         store(pid, {"source_read_status": {"state": "failed", "detail": detail}})
@@ -1636,19 +1813,23 @@ async def logged_inventory(payload, request, row):
 
 
 @app.post("/api/pages")
+@project_storage.serialized
 def add_page(payload: PageInput) -> dict[str, Any]:
     project = project_record(payload.project_id)
     pages = project.get("pages", [])
     page = {"id": uuid4().hex[:10], "title": payload.title, "path": payload.path, "purpose": payload.description, "features": [], "interactions": [], "states": [], "priority": "manual", "confidence": "user-defined", "selected": True, "document": ""}
+    analysis = project.get('analysis') or {}
+    if job_key(payload.project_id) in plan_jobs:
+        raise HTTPException(409, '请先停止批量出图。')
+    if analysis.get('on_demand'):
+        if any(p['path'] == page['path'] and p['title'] == page['title'] for p in pages):
+            raise HTTPException(409, '该页面已存在，请在候选中勾选。')
+        page.update(stable_key=digest(['manual', page['id']])[:24], analysis_status='pending', discovery='manual')
     pages.append(page)
-    updates: dict[str, Any] = {"pages": pages}
-    analysis = project.get("analysis") or {}
-    if analysis.get("scope"):
-        analysis["inventory_confirmed"] = False
-        analysis.pop("confirmed_page_ids", None)
-        updates["analysis"] = analysis
-    if project.get("source_mode") == "scratch":
-        updates["plan_run"] = None
+    updates: dict[str, Any] = {'pages': pages, 'plan_run': None}
+    if analysis.get('scope'):
+        change_scope(analysis)
+        updates['analysis'] = analysis
     store(payload.project_id, updates)
     return page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page))
 
@@ -1702,7 +1883,7 @@ def fail_plan(project_id, run, reason):
 def reconcile_plan(project_id, run):
     if run.get('status') not in PLAN_ACTIVE:
         return run
-    task = plan_jobs.get(project_id)
+    task = plan_jobs.get(job_key(project_id))
     if not task or task.done():
         reason = '生成中断，请重试剩余设计图。'
     elif run.get('deadline') and time.time() >= run['deadline']:
@@ -1711,7 +1892,7 @@ def reconcile_plan(project_id, run):
         return run
     fail_plan(project_id, run, run.get('failure_reason') or next(iter((run.get('errors') or {}).values()), reason))
     if task:
-        plan_jobs.pop(project_id)
+        plan_jobs.pop(job_key(project_id))
         task.cancel()
     return run
 
@@ -1752,11 +1933,39 @@ def confirmed_plan_titles(project: dict[str, Any], plan: list[dict[str, Any]]) -
     return "、".join(titles) or "暂无已选页面"
 
 
+def plan_version(project):
+    a = project.get('analysis') or {}
+    return digest([a.get(k) for k in ('scope_version', 'design_brief', 'preservation_rules', 'creative_freedom', 'design_strictness')]
+                  + [(p['id'], plan_page_version(p)) for p in project['pages'] if p.get('selected')])
+
+
+@app.post('/api/projects/{project_id}/image-plan')
+@project_storage.serialized
+def arrange_images(project_id: str, payload: InventoryScopeInput):
+    project = project_record(project_id)
+    analysis = project.get('analysis', {})
+    plan = current_scratch_image_plan(project)
+    ids = [row['page_ids'][0] for row in plan]
+    if (len(ids) < 2 or not analysis.get('inventory_confirmed') or ids != payload.selected_page_ids
+            or set(ids) != set(analysis.get('confirmed_page_ids', [])) or job_key(project_id) in plan_jobs):
+        raise HTTPException(409, '请先确认多页范围，并等待当前出图完成。')
+    for row in plan:
+        row['skip'] = any(a['page_id'] in row['page_ids'] for a in project.get('artifacts', []))
+    analysis.update(image_plan=plan, plan_id=uuid4().hex, plan_version=plan_version(project))
+    store(project_id, {'analysis': analysis, 'plan_run': None})
+    return {k: analysis[k] for k in ('plan_id', 'image_plan', 'plan_version')}
+
+
 @app.post('/api/projects/{project_id}/image-plan/run', status_code=202)
 async def start_plan_run(project_id: str, payload: PlanRunInput, request: Request):
+    return start_checked_plan(project_id, payload, request)
+
+
+@project_storage.serialized
+def start_checked_plan(project_id, payload, request):
     project = project_record(project_id)
     analysis = project.get('analysis') or {}
-    if project.get("source_mode") == "scratch":
+    if project.get('source_mode') == 'scratch' and not analysis.get('plan_version'):
         current_plan = current_scratch_image_plan(project)
         expected_ids = [page_id for row in current_plan for page_id in row["page_ids"]]
         if payload.selected_page_ids is None:
@@ -1770,6 +1979,8 @@ async def start_plan_run(project_id: str, payload: PlanRunInput, request: Reques
         expected_ids = [page_id for row in plan or [] for page_id in row["page_ids"]]
         if payload.selected_page_ids is not None and payload.selected_page_ids != expected_ids:
             raise HTTPException(409, f"页面清单已变化。当前可生成页面：{confirmed_plan_titles(project, plan or [])}。请刷新后重新确认。")
+    if (analysis.get('plan_version') and payload.selected_page_ids is None):
+        raise HTTPException(409, '请确认所有计划页面。')
     if not plan or payload.plan_id != analysis.get('plan_id'):
         raise HTTPException(409, '出图建议已变化，请重新查看摘要。')
     ids = payload.selected_page_ids if payload.selected_page_ids is not None else expected_ids
@@ -1783,8 +1994,18 @@ async def start_plan_run(project_id: str, payload: PlanRunInput, request: Reques
     run = reconcile_plan(project_id, project.get('plan_run') or {})
     if run.get('status') in PLAN_ACTIVE or (run and not payload.retry) or run.get('status') == 'done':
         return run
-    for p in pages:
-        p['selected'] = p['id'] in ids
+    if (analysis.get('scope_version') or analysis.get('confirmed_page_ids')) and (
+            set(ids) != {p['id'] for p in pages if p.get('selected')} or not analysis.get('inventory_confirmed')
+            or set(analysis.get('confirmed_page_ids', [])) != set(ids)):
+        raise HTTPException(409, '计划与当前范围不符，请重新安排多页出图。')
+    if not analysis.get('scope_version') and not analysis.get('confirmed_page_ids'):
+        # Historical grouped plans may be resumed only for their exact original selection.
+        if any('selected' in p for p in pages) and set(ids) != {p['id'] for p in pages if p.get('selected')}:
+            raise HTTPException(409, '请先确认当前范围并重新安排。')
+        analysis.update(inventory_confirmed=True, confirmed_page_ids=ids)
+        store(project_id, {'analysis': analysis})
+    if not run and analysis.get('plan_version') and analysis['plan_version'] != plan_version(project):
+        raise HTTPException(409, '设计要求已变，请重新安排多页出图。')
     fingerprint = (sha256(json.dumps([project.get("name"), project.get("pages"), analysis.get("design_brief")], ensure_ascii=False).encode()).hexdigest()
                    if project.get("source_mode") == "scratch" else source_tree_fingerprint(permitted_path(project['path'])))
     if run and (run.get('source_version', fingerprint) != fingerprint or analysis.get('inventory_confirmed') is False):
@@ -1798,13 +2019,15 @@ async def start_plan_run(project_id: str, payload: PlanRunInput, request: Reques
         if p['id'] in versions and run.get('page_versions', versions).get(p['id']) != versions[p['id']]:
             raise HTTPException(409, f'「{p["title"]}」的设计输入已修改，请返回修改目标并重新确认。')
     now = time.time()
-    run = dict(plan_id=payload.plan_id, run_id=uuid4().hex, source_version=fingerprint,
+    rules_version = digest([analysis.get(k) for k in ('scope_version', 'preservation_rules', 'creative_freedom', 'design_strictness')])
+    if run.get('rules_version', rules_version) != rules_version:
+        raise HTTPException(409, '规则已变，请重新安排。')
+    run = dict(plan_id=payload.plan_id, run_id=uuid4().hex, source_version=fingerprint, rules_version=rules_version,
                shared_version=shared_version, page_versions=versions,
                status='preparing', step='start', page_id=None, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS,
                failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run))
-    analysis.update(inventory_confirmed=True, confirmed_page_ids=ids)
-    store(project_id, {'analysis': analysis, 'pages': pages, 'plan_run': run})
-    plan_jobs[project_id] = asyncio.create_task(execute_image_plan(project_id, plan, run, request, payload))
+    store(project_id, {'plan_run': run})
+    plan_jobs[job_key(project_id)] = asyncio.create_task(execute_image_plan(project_id, plan, run, request, payload))
     return run
 
 
@@ -1839,6 +2062,8 @@ async def execute_image_plan(project_id, plan, run, request, payload):
         reference = None
         for index, row in enumerate(plan):
             key = str(index)
+            if row.get('skip'):
+                continue
             if key in run['completed']:
                 reference = run['completed'][key]
                 continue
@@ -1860,13 +2085,13 @@ async def execute_image_plan(project_id, plan, run, request, payload):
         run.update(status='done', deadline=None)
         store(project_id, {'plan_run': run})
     except (Exception, asyncio.CancelledError) as exc:
-        if plan_jobs.get(project_id) is asyncio.current_task():
+        if plan_jobs.get(job_key(project_id)) is asyncio.current_task():
             reason = str(exc.detail) if isinstance(exc, HTTPException) else (
                 '当前生成步骤已超时，请重试剩余设计图。' if isinstance(exc, TimeoutError) else '生成中断，请重试剩余设计图。')
             fail_plan(project_id, run, reason)
     finally:
-        if plan_jobs.get(project_id) is asyncio.current_task():
-            plan_jobs.pop(project_id)
+        if plan_jobs.get(job_key(project_id)) is asyncio.current_task():
+            plan_jobs.pop(job_key(project_id))
 
 
 @app.get('/api/projects/{project_id}/image-plan/status')
@@ -1879,17 +2104,22 @@ async def plan_run_status(project_id: str):
 async def cancel_image_plan(project_id: str):
     project = project_record(project_id)
     run = project.get('plan_run') or {}
-    task = plan_jobs.get(project_id)
+    task = plan_jobs.get(job_key(project_id))
     if not task or task.done() or run.get('status') not in PLAN_ACTIVE:
         raise HTTPException(409, 'No active design generation to stop.')
     fail_plan(project_id, run, '用户已停止当前生成。')
-    plan_jobs.pop(project_id, None)
+    plan_jobs.pop(job_key(project_id), None)
     task.cancel()
     return {'status': 'cancelled'}
 
 
 @app.post("/api/projects/{project_id}/inventory-scope")
-def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput) -> dict[str, Any]:
+async def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput, request: Request) -> dict[str, Any]:
+    return confirm_scope(project_id, payload, request)
+
+
+@project_storage.serialized
+def confirm_scope(project_id, payload, request):
     project = project_record(project_id)
     analysis = project.get("analysis") or {}
     pages = project.get("pages", [])
@@ -1905,13 +2135,38 @@ def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput) -> di
     for page in pages:
         if page.get("id"):
             page["selected"] = page["id"] in set(selected_ids)
-    analysis["inventory_confirmed"] = True
-    analysis["confirmed_page_ids"] = selected_ids
-    store(project_id, {"analysis": analysis, "pages": pages})
-    return {"inventory_confirmed": True, "selected_page_ids": selected_ids}
+    owner = job_key(project_id)
+    if owner in plan_jobs:
+        raise HTTPException(409, '请先停止批量出图。')
+    if not selected_ids or len(selected_ids) > 100:
+        raise HTTPException(422, '请选择 1 至 100 页。')
+    active = analysis_jobs.get(owner)
+    same = analysis.get('inventory_confirmed') and selected_ids == analysis.get('confirmed_page_ids')
+    response = {'inventory_confirmed': True, 'selected_page_ids': selected_ids}
+    if active and not active.done():
+        if same and analysis_progress.get(owner, {}).get('mode') == 'selected':
+            return response | {'scope_version': analysis['scope_version'], 'analyzing': True}
+        active.cancel()
+    updates = {'analysis': analysis, 'pages': pages}
+    if not same or analysis.get('on_demand'):
+        change_scope(analysis)
+        updates['plan_run'] = None
+    analysis.update(inventory_confirmed=True, confirmed_page_ids=selected_ids)
+    if analysis.get('on_demand'):
+        for page in pages:
+            if page['selected']:
+                page['analysis_status'] = 'pending'
+        updates['source_read_status'] = {'state': 'running', 'scope': 'selected'}
+    store(project_id, updates)
+    if analysis.get('on_demand'):
+        analysis_progress[owner] = {'mode': 'selected', 'stage': 'structure'}
+        analysis_jobs[owner] = asyncio.create_task(run_analysis_job(AnalyzeInput(project_id=project_id, language=payload.language, instructions=payload.instructions), request,
+                                                    analysis['scope_version'], selected=True))
+    return response | {'scope_version': analysis.get('scope_version'), 'analyzing': bool(analysis.get('on_demand'))}
 
 
 @app.patch("/api/pages/{project_id}/{page_id}")
+@project_storage.serialized
 def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     project = project_record(project_id)
     page = next((p for p in project.get("pages", []) if p["id"] == page_id), None)
@@ -1925,9 +2180,10 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
         raise HTTPException(422, "Page design notes must be text.")
     if project.get("analysis", {}).get("scope") and "selected" in payload and isinstance(payload["selected"], bool) and payload["selected"] != bool(page.get("selected")):
         analysis = project.get("analysis") or {}
-        analysis["inventory_confirmed"] = False
-        analysis.pop("confirmed_page_ids", None)
-        store(project_id, {"analysis": analysis})
+        if job_key(project_id) in plan_jobs:
+            raise HTTPException(409, '请先停止批量出图。')
+        change_scope(analysis)
+        store(project_id, {'analysis': analysis, 'plan_run': None})
     page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document", "design_notes"}})
     store(project_id, {"pages": project["pages"]})
     return page_view(page, project.get("analysis", {}).get("design_brief", ""))
@@ -1964,6 +2220,11 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
             await asyncio.to_thread(page_analysis.verify_versions, index, root, versions)
     finally:
         run.finish()
+    return commit_shared(project_id, project, analysis, content, root)
+
+
+@project_storage.serialized
+def commit_shared(project_id, project, analysis, content, root):
     current = project_record(project_id)
     if current.get("analysis") != analysis or current.get("pages") != project.get("pages"):
         raise HTTPException(409, "The inventory or page briefs changed while the shared design brief was being drafted. Retry using the latest project context.")
@@ -1983,6 +2244,7 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
 
 
 @app.patch("/api/projects/{project_id}/design-rules")
+@project_storage.serialized
 def save_design_rules(project_id: str, payload: DesignRulesUpdate) -> dict[str, Any]:
     project = project_record(project_id)
     analysis = project.get("analysis", {})
@@ -2024,6 +2286,7 @@ def decide_design_conflict(project_id: str, payload: DesignConflictDecision) -> 
 
 
 @app.patch("/api/projects/{project_id}/design-brief")
+@project_storage.serialized
 def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, str]:
     project = project_record(project_id)
     analysis = project.get("analysis", {})
@@ -2150,12 +2413,19 @@ async def make_document(project_id: str, page_id: str, request: Request, payload
             await asyncio.to_thread(page_analysis.verify_versions, index, permitted_path(project["path"]), versions)
     finally:
         run.finish()
+    return commit_document(project_id, project, page, page_id, content)
+
+
+@project_storage.serialized
+def commit_document(project_id, project, page, page_id, content):
     pages = project_record(project_id)["pages"]
     current = next((p for p in pages if p["id"] == page_id), None)
     if current != page:
         raise HTTPException(409, "The brief changed while the model was working. Open the latest brief and try again.")
     current_analysis = project_record(project_id).get("analysis", {})
-    if current_analysis != project.get("analysis", {}):
+    if (brief_revision(current, current_analysis.get('design_brief', '')) != brief_revision(page, project.get('analysis', {}).get('design_brief', ''))
+            or any(current_analysis.get(k) != project.get('analysis', {}).get(k) for k in
+                   ('inventory_confirmed', 'confirmed_page_ids', 'scope_version', 'preservation_rules', 'creative_freedom', 'design_strictness'))):
         raise HTTPException(409, "The shared design brief changed while the model was working. Retry with the latest version.")
     check_plan_write(project_id)
     current.update(document=content, document_stale=False)
@@ -2342,7 +2612,14 @@ async def logged_design(payload, request, row):
             raise HTTPException(502, "Image relay returned no image data.")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise HTTPException(502, "Image relay returned an unexpected response.") from exc
+    return commit_image(payload, project, content, prompt, metadata, row)
+
+
+@project_storage.serialized
+def commit_image(payload, original, content, prompt, metadata, row):
     project = project_record(payload.project_id)
+    if plan_version(project) != plan_version(original):
+        raise HTTPException(409, '页面或规则已变，请按最新要求重新生成。')
     all_page_ids = list(dict.fromkeys([payload.page_id, *payload.page_ids]))
     valid_page_ids = {page.get("id") for page in project.get("pages", [])}
     if any(page_id not in valid_page_ids for page_id in all_page_ids):

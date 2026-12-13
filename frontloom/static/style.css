@@ -3373,7 +3373,7 @@ body:is([data-workspace-stage='design'], [data-workspace-stage='review']) { back
 #designPanel .design-basis-line code, #designPanel .design-version-number { font-family: var(--fl-code-font); }
 #designPanel .design-operation-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; margin-block: 8px 12px; }
 #designPanel .design-operation-notes p { margin-block: 4px; }
-#designPanel .design-operation-notes :is(p:empty, details:has(#batchDesign:disabled):not([open]):not(:focus-within)) { display: none; }
+#designPanel .design-operation-notes p:empty { display: none; }
 #designPanel #designOperationError { color: #962e2b; }
 #designPanel .design-operation-notes > details { margin-inline-start: auto; }
 #designPanel .design-board { grid-template-columns: minmax(245px, 26%) minmax(0, 1fr); align-items: stretch; gap: 12px; }
@@ -3994,3 +3994,17 @@ body[data-workspace-stage='write'] #implementation > [hidden] { display:none !im
   .workspace-header #workspaceStages small { display:none; }
 }
 @media(max-width:600px) { .interaction-dialog { padding:18px; } .implementation-conflict .button-row button { flex:1 1 auto; } }
+body[data-workspace-stage='inventory'] #pagesPanel :is(.inventory-scope-mode, #analyzeBtn, .inventory-group, .inventory-rationale, .inventory-recommendation, .inventory-column-labels, .inventory-coverage-note) { display:none; }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-row-grid { grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; padding:6px 10px; }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff { position:sticky; bottom:0; z-index:4; padding:10px; background:var(--white); box-shadow:0 -4px 16px #20302012; }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+#scopeTally { white-space:nowrap; }
+#missingPages summary { cursor:pointer; font-weight:600; padding-block:10px; }
+#missingPages p, #sourcePreparation { font-size:14px; }
+#designPanel :is(#designCoverage,#reviewCoverage) { font-size:14px; line-height:1.6; }
+#designPanel .design-batch[hidden], #designPanel #saveDesignNotes[hidden] { display:none; }
+@media(max-width:620px) {
+  body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff-actions>* { flex:0 1 auto; }
+  body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff:has(#confirmInventoryScope:enabled)>div:first-child { display:none; }
+  body[data-workspace-stage='inventory'] #pagesPanel .inventory-row-grid { padding:6px; }
+}

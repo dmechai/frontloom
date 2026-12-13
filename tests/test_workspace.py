@@ -1564,7 +1564,10 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual([row["page_ids"] for row in module.current_scratch_image_plan(scratch)],
                                  [[page_id], [new_page_id]])
                 selected_ids = [page_id, added.json()["id"]]
-                plan_id = scratch["analysis"]["plan_id"]
+                self.assertNotIn('image_plan', scratch['analysis'])
+                scope = {'selected_page_ids': selected_ids}
+                self.assertEqual(client.post(f'/api/projects/{project_id}/inventory-scope', json=scope).status_code, 200)
+                plan_id = client.post(f'/api/projects/{project_id}/image-plan', json=scope).json()['plan_id']
                 mismatch = client.post(f"/api/projects/{project_id}/image-plan/run", json={
                     "plan_id": plan_id, "selected_page_ids": [page_id],
                 })
@@ -1591,7 +1594,7 @@ class WorkspaceTests(unittest.TestCase):
                 scope_request = frontend.index("const result = await api(`/projects/${enc(owner.id)}/inventory-scope`")
                 stage_switch = frontend.index("location.hash = 'spec';", scope_request)
                 self.assertLess(scope_request, stage_switch)
-                self.assertIn("selected_page_ids}));", frontend[scope_request:stage_switch])
+                self.assertIn("selected_page_ids, language", frontend[scope_request:stage_switch])
                 self.assertIn("无法确认页面范围，请重试。", frontend[stage_switch:stage_switch + 600])
 
     def test_implementation_jobs_are_scoped_to_browser_session(self):

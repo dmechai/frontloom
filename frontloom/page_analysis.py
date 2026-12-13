@@ -274,7 +274,7 @@ DISCOVERY_BATCH_TIMEOUT_SECONDS = 120
 DISCOVERY_CONCURRENCY = 5
 
 
-async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None):
+async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None, deep=False):
     local = index.entries()
     system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
               "利用路由、导航挂载、标题与主区域，跳过 hash_aliases 标记的同阶段入口或子视图，不把普通弹框作为页面。"
@@ -290,7 +290,7 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
     def structure_batches():
         ordinary = []
         for row in index.records():
-            if not any(row.get(key) for key in ('file_route', 'title', 'main', 'headings', 'panels',
+            if not deep and not any(row.get(key) for key in ('file_route', 'title', 'main', 'headings', 'panels',
                                                'routes', 'hash_routes', 'navigation', 'deps')):
                 continue
             # 单文档应用的导航入口单独分批，避免面板分析超时拖掉整站路由。
@@ -863,6 +863,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                 "evidence": list(reasons), "evidence_refs": [{k: v for k, v in r.items() if k != "facts"} for r in reports],
                 "source_fingerprint": digest(sorted((n, index.files[n]["sha256"]) for n in reasons)),
                 "neighbors": index.neighbors(page, pages, reasons),
+                "source_coverage": coverage,
                 "confidence": "source-verified", "priority": "normal"}
         # 完整事实按文件/区间存本地，公共接口保留既有字符串列表与可回查的细粒度引用。
         attempt.save(page, version, coverage | {"observations": reports}, item)
