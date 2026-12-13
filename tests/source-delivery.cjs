@@ -38,7 +38,23 @@ assert(base);
         await page.waitForURL('**/#spec');
         await check();
         assert.equal(await page.evaluate(() => projectSourceState({...project,source:{readable:true,indexed_files:1}})), 'scratch');
-        await page.click(upload ? '#batchDirection' : '#pageDirection');
+        if (!upload) {
+          await page.goto(base + '/#setup');
+          await page.click('#scratchStart');
+          await page.click('#scratchStart');
+          assert.equal(await page.inputValue('#scratchTitle'), '');
+          assert.equal(await page.inputValue('#scratchPurpose'), '');
+          assert.equal(await page.textContent('#scratchFeedback'), '');
+          assert.equal(await page.textContent('#scratchUploadFeedback'), '');
+          await page.setInputFiles('#scratchFile', {name:'new-account.html', mimeType:'text/html', buffer:Buffer.from('<title>新上传账户</title><main>查看账户余额</main>')});
+          await page.click('#scratchInspectUpload');
+          await page.waitForFunction(() => !document.querySelector('#scratchFile').files.length);
+          assert.equal(await page.inputValue('#scratchTitle'), '新上传账户');
+          assert.notEqual(await page.inputValue('#scratchPurpose'), '选择并提交预约时间');
+          assert.match(await page.textContent('#scratchUploadFeedback'), /已提取页面线索/);
+          await page.goto(base + '/#spec');
+        }
+        await page.click('#pageDirection');
         await page.fill('#sharedDesignBrief','统一使用绿色高对比按钮');
         await page.click('#saveSharedDesignBrief');
         await page.waitForFunction(() => document.querySelector('#returnToDraft').hidden);

@@ -1,13 +1,12 @@
 /* Adapted from Infinite Canvas's use-image-editor-viewport.ts (MIT).
  * Copyright (c) 2026 basketikun. See ../licenses/infinite-canvas.txt.
  */
-(() => {
-  const minZoom = 0.2;
-  const maxZoom = 4;
-  const zoomStep = 1.2;
-  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const minZoom = 0.2;
+const maxZoom = 4;
+const zoomStep = 1.2;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-  window.mountDesignCanvas = function (viewport, stage, zoomLabel, {grid = false} = {}) {
+export function mountDesignCanvas(viewport, stage, zoomLabel, {grid = false} = {}) {
     const layouts = new Map();
     let layout;
     let gesture;
@@ -217,5 +216,4 @@
       zoomIn: () => layout && zoomAround(layout.zoom * zoomStep),
       zoomOut: () => layout && zoomAround(layout.zoom / zoomStep),
     };
-  };
-})();
+}

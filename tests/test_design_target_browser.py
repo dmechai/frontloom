@@ -297,6 +297,52 @@ window.fetch = async input => {
 """
         self.run_browser_check(bootstrap, browser_check)
 
+    def test_scratch_project_form_resets_before_uploading_next_project(self):
+        bootstrap = """
+<script>
+window.fetch = async input => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  const body = path === '/api/projects' ? [] : path === '/api/config' ? {} :
+    path === '/api/projects/inspect-upload' ? {title: '新上传页面', suggestion: '新项目用途', route_count: 1} : {};
+  return new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});
+};
+</script>
+"""
+        browser_check = r"""
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+  const result = document.createElement('pre');
+  result.id = 'frontloom-browser-result';
+  document.body.append(result);
+  try {
+    $('scratchStart').click();
+    $('scratchTitle').value = '上一个无源码项目';
+    $('scratchPurpose').value = '旧用途';
+    $('scratchFeedback').textContent = '旧项目失败信息';
+    $('scratchUploadFeedback').textContent = '旧上传状态';
+    $('scratchStart').click();
+    $('scratchStart').click();
+    if ($('scratchTitle').value || $('scratchPurpose').value || $('scratchFeedback').textContent || $('scratchUploadFeedback').textContent) {
+      throw new Error('A new scratch-project form retained values or status from the previous project.');
+    }
+    const file = new File(['<html><title>新上传页面</title></html>'], 'new.html', {type: 'text/html'});
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    $('scratchFile').files = transfer.files;
+    $('scratchInspectUpload').click();
+    for (let i = 0; i < 100 && !$('scratchTitle').value; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    if ($('scratchTitle').value !== '新上传页面' || $('scratchPurpose').value !== '新项目用途') {
+      throw new Error('The uploaded file did not populate the clean new-project form.');
+    }
+    result.textContent = 'PASS';
+  } catch (error) {
+    result.textContent = `FAIL: ${error.stack || error}`;
+  }
+});
+</script>
+"""
+        self.run_browser_check(bootstrap, browser_check)
+
     def test_single_page_keeps_one_direction_entry_and_multi_page_shows_batch_area(self):
         bootstrap = """
 <script>
@@ -338,42 +384,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 """
         self.run_browser_check(bootstrap, browser_check)
 
-        with tempfile.TemporaryDirectory(prefix="frontloom-browser-") as temp:
-            web_root = Path(temp)
-            (web_root / "static").symlink_to(STATIC, target_is_directory=True)
-            html = (STATIC / "index.html").read_text(encoding="utf-8")
-            app_script = re.search(r'<script src="/static/app\.js\?v=\d+" defer></script>', html)
-            self.assertIsNotNone(app_script)
-            app_script = app_script.group()
-            html = html.replace(app_script, bootstrap + app_script + browser_check)
-            (web_root / "index.html").write_text(html, encoding="utf-8")
-            handler = functools.partial(QuietHandler, directory=str(web_root))
-            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                profile = web_root / "chrome-profile"
-                completed = subprocess.run([
-                    CHROME, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-                    "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
-                    f"--user-data-dir={profile}", "--virtual-time-budget=10000", "--dump-dom",
-                    f"http://127.0.0.1:{server.server_port}/",
-                ], capture_output=True, text=True, timeout=30)
-                self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
-                self.assertIn('id="frontloom-browser-result">PASS</pre>', completed.stdout,
-                              completed.stdout[-6000:] + completed.stderr[-3000:])
-            finally:
-                server.shutdown()
-                server.server_close()
-                thread.join(timeout=2)
-
-
     def run_browser_check(self, bootstrap, browser_check):
         with tempfile.TemporaryDirectory(prefix="frontloom-browser-") as temp:
             web_root = Path(temp)
             (web_root / "static").symlink_to(STATIC, target_is_directory=True)
             html = (STATIC / "index.html").read_text(encoding="utf-8")
-            app_script = re.search(r'<script src="/static/app\.js\?v=\d+" defer></script>', html)
+            app_script = re.search(r'<script type="module" src="/static/app\.js\?v=\d+"></script>', html)
             self.assertIsNotNone(app_script)
             html = html.replace(app_script.group(), bootstrap + app_script.group() + browser_check)
             (web_root / "index.html").write_text(html, encoding="utf-8")

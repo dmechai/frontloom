@@ -30,7 +30,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_inventory_page_list_has_no_selected_only_filter(self):
         static = Path(module.__file__).parent / "static"
         markup = (static / "index.html").read_text()
-        script = (static / "app.js").read_text()
+        script = (static / "workspace.js").read_text()
         update_filter = script.split("function updateBriefsInventoryFilter() {", 1)[1].split("$('inventoryMore').onclick", 1)[0]
 
         self.assertNotIn('id="briefsAllPages"', markup)
@@ -1594,7 +1594,7 @@ class WorkspaceTests(unittest.TestCase):
                         time.sleep(0.01)
                 self.assertEqual(captured, [selected_ids])
                 module.plan_jobs.pop(project_id, None)
-                frontend = (Path(module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+                frontend = (Path(module.__file__).parent / "static" / "workspace.js").read_text(encoding="utf-8")
                 self.assertIn("function imagePlanFor(owner)", frontend)
                 self.assertIn("selected_page_ids: plan.flatMap(row => row.page_ids)", frontend)
                 scope_request = frontend.index("const result = await api(`/projects/${enc(owner.id)}/inventory-scope`")
@@ -1669,7 +1669,7 @@ class WorkspaceTests(unittest.TestCase):
                 module.browser_session.reset(session_token)
 
     def test_restore_button_is_visible_for_a_proposal_but_disabled_without_write_history(self):
-        frontend = (Path(module.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+        frontend = (Path(module.__file__).parent / "static" / "workspace.js").read_text(encoding="utf-8")
         self.assertIn("restoreButtons.forEach(button =>", frontend)
         self.assertIn("button.disabled = !implementationRecoveryEnabled || implementationBusy;", frontend)
         self.assertIn("implementationRecoveryEnabled = outcome === 'partial_failure';", frontend)
@@ -1721,7 +1721,7 @@ class WorkspaceTests(unittest.TestCase):
                 module.browser_session.reset(session_token)
 
     def test_413_script_upload_copy_is_not_the_image_limit(self):
-        app_source = Path(module.__file__).parent / "static" / "app.js"
+        app_source = Path(module.__file__).parent / "static" / "workspace.js"
         text = app_source.read_text(encoding="utf-8")
         self.assertIn("path === '/projects/inspect-upload'", text)
         self.assertIn("'X-Frontloom-Filename': encodeURIComponent(file.name)", text)

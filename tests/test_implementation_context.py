@@ -52,7 +52,7 @@ def test_workspace_entry(route):
     html = Path(app.__file__).with_name('static').joinpath('index.html').read_text()
     excerpt = app.page_implementation_context({'index.html': html}, {'id': 'uuid', 'path': '/#' + route})['index.html']
     assert len(excerpt) < len(html) * .75
-    assert '<style>' in excerpt and '<script' in excerpt
+    assert '<link rel="stylesheet"' in excerpt and '<script type="module"' in excerpt
 
 
 def test_stream_timing_retries_and_missing_milestones(caplog, monkeypatch):

@@ -17,12 +17,16 @@ from uuid import uuid4
 IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "coverage", "__pycache__", ".cache", "vendor", "assets"}
 LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock", "Gemfile.lock"}
 # 本仓库的前端资源体积较大，且首行较短，盘点自身时跳过。
-FRONTLOOM_STATIC_BUNDLES = {"frontloom/static/app.js", "frontloom/static/style.css"}
+FRONTLOOM_STATIC_BUNDLES = {
+    "frontloom/static/app.js", "frontloom/static/workspace.js",
+    "frontloom/static/dom.js", "frontloom/static/test-bridge.js",
+    "frontloom/static/style.css",
+}
 MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 10
+VERSION = 11
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
 LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}

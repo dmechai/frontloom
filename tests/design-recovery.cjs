@@ -79,5 +79,6 @@ const path = require('node:path');
     assert.equal(await page.locator('#batchDesign').evaluate(el => el.closest('details').open), false);
     assert.deepEqual(writes, ['/api/projects/test/inventory-scope']);
     assert.deepEqual(errors, []);
+    console.log('PASS: design recovery, retries, review selection, and read-only behavior');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
