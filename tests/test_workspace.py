@@ -108,7 +108,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/directories", params={"path": str(root)}).json()[0]["name"], "frontend")
                 result = client.post("/api/projects", json={"path": str(project)})
                 self.assertEqual(result.status_code, 200)
-                self.assertEqual(result.json()["source"], {"indexed_files": 1})
+                self.assertEqual(result.json()["source"], {"readable": True, "indexed_files": 1})
                 self.assertFalse(client.get("/api/projects").json()[0]["writable"])
                 self.assertEqual(client.get("/api/directories", params={"path": str(outside)}).status_code, 400)
                 self.assertEqual(client.post("/api/projects", json={"path": str(outside)}).status_code, 400)
@@ -1475,6 +1475,38 @@ class WorkspaceTests(unittest.TestCase):
             after = set(Path(module.settings.data_dir).rglob("*")) if Path(module.settings.data_dir).exists() else set()
             self.assertEqual(before, after)
 
+    def test_delivery_only_exports_selected_current_latest_designs(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(module.settings, 'data_dir', Path(tmp)), TestClient(module.app) as client:
+            data = client.post('/api/projects/scratch', json={'title': '首页', 'purpose': '展示推荐商品'}).json()
+            pid = data['id']
+            url = f'/api/export/{pid}?delivery=true'
+            self.assertEqual(client.get(url).status_code, 409)
+            project = module.project_record(pid)
+            project['analysis']['design_brief'] = '统一方向'
+            page = project['pages'][0]
+            page.update(document='首页文档')
+            project['pages'].extend([dict(page, id='other', selected=False), dict(page, id='pending')])
+            item = dict(id='first', page_id=page['id'], approved=True, filename='first.png',
+                        reviewed_revision=module.brief_revision(page, '统一方向'), prompt='internal')
+            project['artifacts'] = [item, dict(item, id='hidden', page_id='other')]
+            module.store(pid, project)
+            self.assertEqual(client.get(url).status_code, 409)
+            folder = Path(tmp) / 'projects' / pid
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'first.png').write_bytes(b'design')
+            self.assertEqual(client.get(url + '&expected=old').status_code, 409)
+            with zipfile.ZipFile(io.BytesIO(client.get(url).content)) as bundle:
+                doc = f"docs/{page['id']}.md"
+                self.assertEqual(set(bundle.namelist()), {'manifest.json', 'shared-direction.md', doc, 'designs/first.png'})
+                self.assertEqual(bundle.read(doc).decode(), '首页文档')
+                self.assertEqual(bundle.read('shared-direction.md').decode(), '统一方向')
+                self.assertEqual(bundle.read('designs/first.png'), b'design')
+                self.assertEqual(json.loads(bundle.read('manifest.json'))['pages'], [dict(id=page['id'], title='首页', version='first', document=doc, design='designs/first.png')])
+            module.store(pid, {'artifacts': [item, dict(item, id='new', approved=False)]})
+            self.assertEqual(client.get(url).status_code, 409)
+            module.store(pid, {'artifacts': [dict(item, reviewed_revision='expired')]})
+            self.assertEqual(client.get(url).status_code, 409)
+
     def test_scratch_project_can_generate_brief_without_readable_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1489,7 +1521,13 @@ class WorkspaceTests(unittest.TestCase):
                 with patch.object(module.settings, "allowed_project_roots", str(Path.cwd())):
                     no_source = client.post(f"/api/implementation/{project_id}/jobs")
                 self.assertEqual(no_source.status_code, 422, no_source.text)
-                self.assertIn("readable source", no_source.json()["detail"])
+                self.assertEqual("source_required", no_source.json()["detail"])
+                for data in [created.json(), client.get(f'/api/projects/{project_id}').json()]:
+                    self.assertFalse(data['source']['readable'])
+                    self.assertFalse(data['writable'])
+                    self.assertEqual(data['inventory_job']['status'], 'not_applicable')
+                denied = client.post('/api/analyze/jobs', json={'project_id': project_id})
+                self.assertEqual(denied.json()['detail'], 'source_required')
                 page_id = created.json()["pages"][0]["id"]
                 drafted = client.post(f"/api/pages/{project_id}/{page_id}/document")
                 self.assertEqual(drafted.status_code, 200, drafted.text)

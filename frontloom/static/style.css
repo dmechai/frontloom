@@ -3972,4 +3972,25 @@ body[data-workspace-stage='design'] #designPanel .design-command {
 .design-scenario input[type="radio"],.design-direction-option input[type="radio"] { flex:0 0 16px; width:16px; height:16px; margin:3px 0 0; padding:0; accent-color:#397347; }
 .self-check-results { display:grid; gap:4px; margin:10px 0 0; padding-left:20px; color:var(--fl-muted); font-size:12px; line-height:1.5; }
 .implementation-conflict .button-row { display:flex; flex-wrap:wrap; gap:7px; margin-top:8px; }
+#headerToggle { display:none; }
+body[data-source-state='scratch'] :is(.inventory-command, #inventorySummaryPanel, #briefsTitle + p, #briefsProjectContext, .workspace-write-context),
+body[data-workspace-stage='write'] #implementation > [hidden] { display:none !important; }
+.delivery-card { grid-column:1/-1; order:5; min-width:0; overflow-wrap:anywhere; }
+.delivery-card summary { cursor:pointer; padding-block:12px; }
+@media (max-width:600px) {
+  body .workspace-header { display:grid; grid-template-columns:minmax(0,1fr) auto; padding:6px 10px; gap:4px; }
+  .workspace-header > .workspace-brand { display:none; }
+  .workspace-header > .workspace-project-bar { grid-column:1; grid-row:1; min-width:0; padding:0; gap:0; display:grid; }
+  .workspace-header .workspace-project-identity { min-width:0; }
+  .workspace-header #headerProjectName { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .workspace-header #headerToggle { display:block; grid-column:2; grid-row:1; min-height:44px; }
+  #headerToggle[aria-expanded='false'] ~ :is(.header-tools,.version-notice),
+  #headerToggle[aria-expanded='false'] ~ .workspace-project-bar :is(.workspace-spec-context,.workspace-write-context) { display:none; }
+  #headerToggle[aria-expanded='true'] ~ .workspace-project-bar #headerProjectName { white-space:normal; overflow-wrap:anywhere; }
+  .workspace-header > :is(.header-tools,.version-notice) { grid-column:1/-1; }
+  .workspace-header #workspaceStages { display:grid; grid-column:1/-1; grid-row:2; grid-template-columns:repeat(6,minmax(44px,1fr)); gap:0; padding:0; }
+  .workspace-header #workspaceStages a { display:flex; min-height:44px; justify-content:center; padding:0; font-size:14px; }
+  .workspace-header #workspaceStages a > span { font-size:inherit; }
+  .workspace-header #workspaceStages small { display:none; }
+}
 @media(max-width:600px) { .interaction-dialog { padding:18px; } .implementation-conflict .button-row button { flex:1 1 auto; } }

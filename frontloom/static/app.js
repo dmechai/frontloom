@@ -364,11 +364,11 @@ $('scratchInspectUpload').onclick = async () => {
   try {
     const result = await api('/projects/inspect-upload', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Frontloom-Filename': encodeURIComponent(file.name)}, body: file});
     if (!$('scratchTitle').value.trim()) $('scratchTitle').value = result.title;
-    if (result.suggestion) $('scratchPurpose').value = result.suggestion;
+    if (result.suggestion && (!$('scratchPurpose').value.trim() || await frontloomConfirm(tr(`使用提取的用途替换已填写内容？\n${result.suggestion}`, `Replace the existing purpose?\n${result.suggestion}`)))) $('scratchPurpose').value = result.suggestion;
     $('scratchUploadFeedback').textContent = tr(`已提取页面线索；原文件已丢弃。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);
   } catch (error) {
     $('scratchUploadFeedback').textContent = error.message || tr('文件分析失败。', 'File analysis failed.');
-  } finally { button.disabled = false; }
+  } finally { button.disabled = false; $('scratchFile').value = ''; }
 };
 $('scratchDesignForm').onsubmit = async event => {
   event.preventDefault();
@@ -378,15 +378,17 @@ $('scratchDesignForm').onsubmit = async event => {
   try {
     const data = await api('/projects/scratch', json('POST', {title: $('scratchTitle').value.trim(), purpose: $('scratchPurpose').value.trim()}));
     openProject(data);
-    location.hash = 'inventory';
+    try { localStorage.setItem(lastInventoryProjectKey, data.id); } catch {}
+    void listProjects();
+    location.hash = 'spec';
     updateBriefsNavigation();
   } catch (error) {
     $('scratchFeedback').textContent = error.message || tr('暂时无法开始，请检查设置后重试。', 'Could not start. Check settings and try again.');
   } finally { button.disabled = false; }
 };
 $('projectNext').onclick = () => {
-  if (projectConnecting || projectSourceState(project) !== 'readable') return;
-  location.hash = 'inventory';
+  if (projectConnecting || !['readable', 'scratch'].includes(projectSourceState(project))) return;
+  location.hash = scratchProject() && project.analysis.inventory_confirmed ? 'spec' : 'inventory';
   updateBriefsNavigation();
   $('briefs').focus();
 };
@@ -688,6 +690,8 @@ function renderInventoryNext() {
     : selected ? '' : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
       : total ? tr('请先勾选至少一个代表模板。', 'Select at least one representative template.')
         : tr('请先分析源码，再选择代表模板。', 'Analyze the source before choosing representative templates.');
+  $('rangeAddPage').hidden = !scratchProject();
+  $('rangeAddPage').disabled = busy || analysisAdding;
   $('confirmInventoryScope').disabled = Boolean(busy || !selected);
   $('adjustInventoryScope').hidden = $('inventoryEmptyRecovery').hidden = !noResults || busy;
   const count = $('inventoryCandidateTally');
@@ -721,6 +725,7 @@ $('confirmInventoryScope').onclick = async () => {
     if (project?.id === owner.id) {
       renderPages();
       renderInventoryNext();
+      renderAvailability();
       if (failure) implementationText('inventoryHandoffHelp', failure);
     }
   }
@@ -754,8 +759,8 @@ function renderSpecPages() {
   const analysisFailed = project && analysisOutcome?.owner === project && analysisOutcome.state === 'error';
   const current = project && briefFocus.get(project.id);
   const source = projectSourceState(project);
-  implementationText('specHeaderRead', project ? tr('源码：', 'Source: ') + (source === 'readable' ? tr('可读', 'Readable') : source === 'unreadable' ? tr('不可读', 'Unreadable') : tr('尚未核实', 'Unverified')) : '');
-  implementationText('specHeaderWrite', project ? tr('写权限：', 'Write permission: ') + (typeof project.writable === 'boolean' ? projectAccessLabel(project.writable) : tr('尚未核实', 'Unverified')) : '');
+  implementationText('specHeaderRead', scratchProject() ? noSourceLabel() : project ? tr('源码：', 'Source: ') + (source === 'readable' ? tr('可读', 'Readable') : source === 'unreadable' ? tr('不可读', 'Unreadable') : tr('尚未核实', 'Unverified')) : '');
+  implementationText('specHeaderWrite', project && !scratchProject() ? tr('写权限：', 'Write permission: ') + (typeof project.writable === 'boolean' ? projectAccessLabel(project.writable) : tr('尚未核实', 'Unverified')) : '');
   const loaded = Boolean(project && !reading && (pages.length || !inventoryBusy()));
   const missing = pages.filter(page => !page.document?.trim()).length;
   $('specPageCount').hidden = $('specMissingCount').hidden = !loaded;
@@ -874,10 +879,15 @@ function updateBriefsNavigation() {
   const enteringDocs = stage === 'spec' && document.body.dataset.workspaceStage !== 'spec';
   document.body.dataset.workspaceStage = stage;
   document.body.dataset.projectConnected = String(Boolean(project));
-  const showCodeReview = stage === 'write' && onImplementationReview();
-  $('implementationPlan').hidden = showCodeReview;
+  const delivery = project && projectSourceState(project) !== 'readable';
+  document.body.dataset.sourceState = projectSourceState(project);
+  $('inventoryNav').firstElementChild.textContent = scratchProject() ? tr('范围', 'Scope') : tr('盘点', 'Inventory');
+  $('implementationNav').firstElementChild.textContent = delivery ? tr('交付', 'Export') : tr('写回', 'Write back');
+  $('briefsTitle').textContent = scratchProject() ? tr('确认设计范围', 'Confirm design scope') : tr('源码盘点', 'Source inventory');
+  const showCodeReview = !delivery && stage === 'write' && onImplementationReview();
+  $('implementationPlan').hidden = Boolean(delivery || showCodeReview);
   $('implementationReviewView').hidden = $('implementationReviewView').inert = !showCodeReview;
-  $('implementation').setAttribute('aria-labelledby', showCodeReview ? 'implementationTitle' : 'implementationPlanTitle');
+  $('implementation').setAttribute('aria-labelledby', delivery ? 'implementationExportTitle' : showCodeReview ? 'implementationTitle' : 'implementationPlanTitle');
   if (!showCodeReview && $('implementationConfirm').open) $('implementationConfirm').close();
   if (stage === 'write') updateImplementationControls();
   $('pagesPanel').setAttribute('aria-labelledby', stage === 'spec' ? 'specHeading' : 'briefsTitle');
@@ -934,7 +944,7 @@ function updateBriefsNavigation() {
 function focusDesignRoute(restoringDesign = false) {
   let target = $(location.hash.slice(1));
   if (document.body.dataset.workspaceStage === 'review') {
-    const pending = project && !$('designTarget').value && project.pages.find(page => page.selected);
+    const pending = project && (restoringDesign || !$('designTarget').value) && (handoffPages().find(page => !handoffApproval(page) && pageDesigns(page.id).length) || handoffPages()[0]);
     if (pending) selectDesignTarget(pending.id, true);
     if (location.hash === '#orphanDesignArchive' && !$('reviewUnlinked').hidden) {
       $('reviewUnlinked').open = true;
@@ -1007,7 +1017,7 @@ function renderAvailability() {
   const designScopeCount = project?.pages.filter(page => page.selected).length || 0;
   const stageLabel = document.body.dataset.workspaceStage === 'review' ? tr('阶段：审阅', 'Stage: Review') : tr('阶段：设计', 'Stage: Design');
   const sourceState = projectSourceState(project);
-  const sourceLabel = sourceState === 'readable' ? tr('源码可读', 'Source readable')
+  const sourceLabel = scratchProject() ? noSourceLabel() : sourceState === 'readable' ? tr('源码可读', 'Source readable')
     : sourceState === 'unreadable' ? tr('源码不可读', 'Source unreadable') : tr('源码可读性未核实', 'Source readability unverified');
   const writeLabel = typeof project?.writable === 'boolean'
     ? tr(`项目写权限：${projectAccessLabel(project.writable)}`, `Project write access: ${projectAccessLabel(project.writable)}`)
@@ -1063,7 +1073,7 @@ function renderAvailability() {
       : !sourceReadable ? tr('请返回接入，核对服务器目录及源码读取权限。', 'Return to Setup and verify the server directory and source read permissions.')
       : targetNeeded ? tr('单内容单元模式需要目标内容单元及改版描述。', 'Single-unit mode requires a target and a redesign goal.') : '';
   if ($('inventoryBlocker').textContent !== blocker) $('inventoryBlocker').textContent = blocker;
-  $('inventoryReadRecovery').hidden = !project || sourceReadable || projectConnecting || operationBusy;
+  $('inventoryReadRecovery').hidden = scratchProject() || !project || sourceReadable || projectConnecting || operationBusy;
   renderInventoryOverview();
   $('generateBtn').textContent = designMode === 'refine' ? tr('按参考图细修', 'Refine reference') : tr('生成设计稿', 'Generate design');
   $('generateBtn').setAttribute('aria-busy', String(generating));
@@ -1154,11 +1164,15 @@ function renderAvailability() {
   renderSharedDesignBrief();
   renderBriefsNext();
   updateImplementationControls();
-  const canExportApproved = Boolean(project?.artifacts.some(isCurrentApproval));
-  $('exportBtn').disabled = !canExportApproved;
+  const pending = handoffPages().filter(page => !handoffApproval(page));
+  const count = handoffPages().length - pending.length;
+  $('exportBtn').disabled = !count || project?.analysis?.inventory_confirmed === false;
+  implementationText('exportBtn', deliveryLabel(count, pending.length));
+  implementationText('deliveryGuide', project && !sourceReadable ? deliveryGuide() : '');
   $('exportAllBtn').disabled = !project;
-  implementationText('implementationExportHelp', !project ? tr('先连接项目。', 'Connect a project first.') : canExportApproved
-    ? tr('独立下载确认稿与功能文档的 ZIP 包，无需写入权限。', 'Download a ZIP of approved designs and briefs without write access.')
+  implementationText('implementationExportHelp', !project ? tr('先连接项目。', 'Connect a project first.') : project.analysis?.inventory_confirmed === false ? tr('请先确认设计范围。', 'Confirm the page selection first.')
+    : pending.length ? tr(`以下页面尚未批准最新版，不会导出：${pending.map(p => p.title).join('、')}`, `Excluded pending approval: ${pending.map(p => p.title).join(', ')}`)
+    : count ? tr('包含设计图、页面文档、共享方向和版本清单。', 'Includes designs, page briefs, shared direction and a version manifest.')
     : tr('暂无可导出的确认稿。可在更多选项中导出全部版本。', 'No approved designs to export yet. Use More export options for all versions.'));
 }
 function translate() {
@@ -1201,10 +1215,21 @@ const projectAccessLabel = writable => writable ? tr('可写', 'Writable') : tr(
 let projectListState = 'loading';
 let invalidatedSourceProject;
 
+function scratchProject() { return projectSourceState(project) === 'scratch'; }
+function noSourceLabel() { return tr('无源码 · 可设计和导出', 'No source · Design and export'); }
+function deliveryGuide() {
+  return tr('可直接导出设计资料。需要代码差异时，请在接入页另行连接可读源码目录，导入设计稿并重新核对批准。', 'Export directly. For a code diff, connect a readable directory in Setup, import the designs and approve them again.');
+}
+function deliveryLabel(count, pending) {
+  return pending && count ? tr(`导出已批准的 ${count} 页`, `Export ${count} approved pages`)
+    : tr(`导出设计资料包（${count} 页）`, `Export design package (${count})`);
+}
 function projectSourceState(data) {
   if (!data) return 'idle';
+  if (data.source_mode === 'scratch') return 'scratch';
+  if (!data.path?.trim()) return 'unknown';
   if (data.id === invalidatedSourceProject || data.source?.readable === false) return 'unreadable';
-  if (data.source?.readable === true || data.source?.indexed_files > 0) return 'readable';
+  if (data.source?.readable === true) return 'readable';
   return 'unknown';
 }
 
@@ -1255,7 +1280,7 @@ function renderProjectHistory() {
     details.append(node('small', savedProjectSummary(current || item)));
     const action = node('div', '', 'setup-saved-action');
     if (current) action.append(node('span', tr('当前项目', 'Current project'), 'workspace-badge'));
-    if (!current || projectSourceState(current) !== 'readable') {
+    if (!current || !['scratch', 'readable'].includes(projectSourceState(current))) {
       const open = node('button', '', 'quiet workspace-control');
       open.type = 'button';
       open.dataset.savedProject = item.id;
@@ -1308,6 +1333,7 @@ function renderProjectForm() {
     : draftEmpty ? tr('请输入或选择服务器目录。', 'Enter or choose a server directory.') : '');
 
   const currentName = project?.name || project?.path || '';
+  $('headerProjectName').title = currentName;
   implementationText('headerProjectName', currentName || tr('未连接项目', 'No project connected'));
   implementationText('headerProjectConnection', project ? tr('已连接', 'Connected') : tr('未连接', 'Not connected'));
   implementationText('connectedProjectName', currentName);
@@ -1323,8 +1349,8 @@ function renderProjectForm() {
     : '—');
   const unchecked = tr('尚未检查', 'Not checked');
   $('projectSourceCheck').dataset.state = readable ? 'ready' : project ? 'attention' : 'idle';
-  implementationText('projectSourceCheck', readable ? tr('源码可读', 'Readable') : sourceState === 'unreadable' ? tr('源码不可读', 'Unreadable') : project ? tr('尚未核实', 'Unverified') : unchecked);
-  implementationText('projectSourceCheckHelp', readable ? tr('可以读取项目源码。', 'The project source can be read.')
+  implementationText('projectSourceCheck', scratchProject() ? noSourceLabel() : readable ? tr('源码可读', 'Readable') : sourceState === 'unreadable' ? tr('源码不可读', 'Unreadable') : project ? tr('尚未核实', 'Unverified') : unchecked);
+  implementationText('projectSourceCheckHelp', scratchProject() ? deliveryGuide() : readable ? tr('可以读取项目源码。', 'The project source can be read.')
     : project ? (count === 0 ? tr(`未扫描到源码文件。${retrySource}`, `No source files were indexed. ${retrySource}`) : retrySource) : '');
   const accessKnown = Boolean(project && sourceState !== 'unreadable' && typeof project.writable === 'boolean');
   $('connectedProjectAccess').dataset.state = accessKnown && project.writable ? 'ready' : 'idle';
@@ -1332,9 +1358,10 @@ function renderProjectForm() {
   implementationText('projectWriteCheckHelp', accessKnown && project.writable
     ? tr('写回前仍需审阅差异并明确确认。', 'Review the diff and confirm before writing.')
     : accessKnown && readable ? tr('可盘点，不可写回。', 'Inventory is available. Write-back is unavailable.') : accessKnown ? tr('不可写回。', 'Write-back is unavailable.') : '');
-  $('projectNext').disabled = projectConnecting || !readable;
+  $('projectNext').lastElementChild.textContent = scratchProject() ? tr('继续设计', 'Continue design') : tr('进入盘点', 'Open inventory');
+  $('projectNext').disabled = projectConnecting || !(readable || scratchProject());
   implementationText('projectNextHelp', projectConnecting ? tr('请等待本次连接检查完成。', 'Wait for the connection checks to finish.')
-    : readable ? '' : project ? retrySource : tr('请连接项目并确认源码可读。', 'Connect a project and verify source readability.'));
+    : readable || scratchProject() ? '' : project ? retrySource : tr('请连接项目并确认源码可读。', 'Connect a project and verify source readability.'));
 
   const target = [projectRequest?.saved?.name, projectRequest?.path].filter(Boolean).join(' · ');
   const feedback = $('projectFeedback');
@@ -1494,7 +1521,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
     if (reviewRestore && (String(data.id) !== String(saved.id) || !Array.isArray(data.artifacts) || !Array.isArray(data.pages))) {
       throw new Error(tr('项目响应缺少可核查的设计版本。', 'The project response did not include verifiable design records.'));
     }
-    if (!reviewRestore && (data.source?.readable === false || (data.source?.readable !== true && !(data.source?.indexed_files > 0)))) {
+    if (!reviewRestore && !saved && projectSourceState(data) === 'unknown') {
       projectRequest.state = 'source-error';
       if (sameProject) invalidatedSourceProject = project.id;
     } else {
@@ -1588,20 +1615,26 @@ function openProject(data) {
   }
   if (watchingPlan && (watchingPlan.id !== data.id || watchingPlan.version !== data.analysis?.plan_id || watchingPlan.runId !== data.plan_run?.run_id || !planActive(data.plan_run))) stopPlanWatch();
   if (project?.analysis?.plan_id !== data.analysis?.plan_id) $('generationProgress').classList.add('hidden');
+  if (project?.id !== data.id) {
+    $('deliveryStatus').textContent = '';
+    $('returnToDraft').hidden = true;
+    clearInterval(analysisRun?.timer);
+    analysisRun = undefined;
+    $('briefsElapsed').textContent = '';
+  }
   project = data;
-  if (analysisRun && analysisRun.id !== data.id) analysisRun = undefined;
   const job = data.inventory_job;
   if (job?.status === 'failed') analysisOutcome = {owner: data, state: 'error', error: job.detail};
   else if (job?.status === 'incomplete') analysisOutcome = {owner: data, state: 'incomplete', progress: job.progress};
   else if (job?.status === 'cancelled') analysisOutcome = {owner: data, state: 'cancelled', progress: job.progress};
-  if (job?.status === 'running' && !inventoryBusy()) {
-    const task = {id: data.id, state: 'running', scope: job.scope, target: job.target, started: Date.now()};
+  if (projectSourceState(data) === 'readable' && job?.status === 'running' && !inventoryBusy()) {
+    const task = {id: data.id, state: 'running', scope: job.scope, target: job.target, progress: job.progress};
     analysisRun = task;
     watchInventory(task);
   }
   if (planActive(data.plan_run)) watchPlan(data.id, data.analysis.plan_id);
   renderWorkspace();
-  if (!implementationBusy && !implementation && !implementationLookup && implementationGenerationIssue?.id !== data.id) restoreImplementation(data.id);
+  if (projectSourceState(data) === 'readable' && !implementationBusy && !implementation && !implementationLookup && implementationGenerationIssue?.id !== data.id) restoreImplementation(data.id);
 }
 function renderWorkspace() {
   if (!project) return;
@@ -1721,9 +1754,11 @@ function renderInventoryStatus() {
   renderInventoryStatus();
   try {
     await api(`/analyze/jobs/${enc(task.id)}/cancel`, json('POST', {}));
+    if (task !== analysisRun) return;
     task.state = 'cancelled';
     analysisOutcome = {owner: project, state: 'cancelled', progress: task.progress};
   } catch (error) {
+    if (task !== analysisRun) return;
     task.state = 'running';
     task.stopError = error.message;
     $('briefsAnalysisError').textContent = tr(`未能停止盘点：${error.message}`, `Could not stop inventory: ${error.message}`);
@@ -1858,13 +1893,43 @@ function specBatchPages() {
   const eligible = missing.filter(page => !briefDrafts.has(briefKey(project.id, page.id)));
   return {missing, eligible};
 }
+$('headerToggle').onclick = event => {
+  const button = event.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+};
+function sharedDirectionReady() {
+  return Boolean(project?.analysis?.design_brief?.trim()) && !sharedBriefDrafts.has(project.id);
+}
+function directionShortcut(button, needed, pageId) {
+  button.hidden = !needed || sharedDirectionReady();
+  button.textContent = sharedBriefDrafts.has(project?.id) ? tr('去保存修改', 'Save changes') : tr('先填写共享方向', 'Set shared direction');
+  button.onclick = () => {
+    $('returnToDraft').hidden = false;
+    $('returnToDraft').dataset.page = pageId || '';
+    $('briefsEditMode').click();
+    $('sharedDesignBrief').scrollIntoView({block: 'center'});
+  };
+}
+$('returnToDraft').onclick = () => {
+  const pageId = $('returnToDraft').dataset.page;
+  $('returnToDraft').hidden = true;
+  if (pageId) chooseSpecPage(pageId);
+  const target = pageId ? document.querySelector('[data-draft-brief]') : $('draftMissingPageBriefs');
+  if (!target) return;
+  target.scrollIntoView({block: 'center'});
+  if (target.disabled) {
+    target.parentElement.tabIndex = -1;
+    target.parentElement.focus({preventScroll: true});
+  } else target.focus({preventScroll: true});
+};
 function renderPageBriefBatch() {
   const button = $('draftMissingPageBriefs');
   const retry = $('specRetryBatch');
   const {missing, eligible} = specBatchPages();
   const report = pageBriefBatchReports.get(project?.id);
   const textReady = Boolean(config?.ai_configured || relayReady('text'));
-  const sharedReady = Boolean(project?.analysis?.design_brief?.trim());
+  const sharedReady = sharedDirectionReady();
+  directionShortcut($('batchDirection'), eligible.length);
   const blocked = !project || projectConnecting || pageSelectionBusy || pageBriefBatchBusy || briefWrite || inventoryBusy() || sharedBriefBusy || analysisAdding;
   const hasPages = Boolean(project?.pages.some(page => page.id && page.selected));
   button.disabled = Boolean(blocked || !eligible.length || !textReady || !sharedReady);
@@ -2264,6 +2329,9 @@ function briefEditor(page) {
   const error = node('p', inventoryBriefErrors.get(key) || '', 'briefs-error');
   error.id = 'inventoryBriefError';
   error.setAttribute('role', 'alert');
+  const direction = node('button', '', 'quiet workspace-control');
+  direction.type = 'button';
+  direction.id = 'pageDirection';
   const draftHelp = node('p', '', 'briefs-meta');
   draftHelp.id = 'inventoryPageModelHelp';
   const save = node('button', tr('保存页面简报', 'Save page brief'), 'primary workspace-control');
@@ -2280,7 +2348,8 @@ function briefEditor(page) {
   function update() {
     const dirty = text.value !== (page.document || '');
     const locked = inventoryBusy() || sharedBriefBusy || pageBriefBatchBusy || projectConnecting;
-    const sharedReady = Boolean(project?.analysis?.design_brief?.trim());
+    const sharedReady = sharedDirectionReady();
+    directionShortcut(direction, !page.document?.trim(), page.id);
     save.disabled = !dirty || locked || Boolean(briefWrite);
     save.textContent = busy() && !briefWrite.asDraft ? tr('保存中…', 'Saving…') : inventoryBriefErrors.has(key) && dirty ? tr('重试保存', 'Retry save') : tr('保存本页简报', 'Save this page brief');
     save.setAttribute('aria-busy', String(busy() && !briefWrite.asDraft));
@@ -2368,7 +2437,7 @@ function briefEditor(page) {
   save.onclick = () => write(false, save);
   draft.onclick = () => write(true, draft);
   const actions = node('div', '', 'button-row');
-  actions.append(draft, save);
+  actions.append(direction, draft, save);
   toolbar.append(heading, preview);
   footer.append(actions, status);
   editor.append(toolbar);
@@ -2495,6 +2564,11 @@ $('saveSharedDesignBrief').onclick = async () => {
   renderAvailability();
   try {
     await saveSharedDesignBrief($('sharedDesignBrief').value);
+    if (project?.id === id && !$('returnToDraft').hidden && sharedDirectionReady()) {
+      sharedBriefBusy = false;
+      renderAvailability();
+      $('returnToDraft').click();
+    }
   } catch (error) {
     if (project?.id === id) notice(errorArea, tr(`无法确认总纲已保存：${error.message}。请检查后重试。`, `Could not verify the shared brief was saved: ${error.message}. Check the issue and retry.`));
   } finally {
@@ -2583,7 +2657,7 @@ $('analyzeBtn').onclick = async () => {
   const id = project.id;
   const previousPages = project.pages.filter(page => page.id && pageDesigns(page.id).length)
     .map(page => ({id: page.id, title: page.title}));
-  const task = {id, scope, target, state: 'running', started: Date.now()};
+  const task = {id, scope, target, state: 'running'};
   analysisRun = task;
   analysisOutcome = undefined;
   renderPages();
@@ -2605,8 +2679,11 @@ $('analyzeBtn').onclick = async () => {
 async function watchInventory(task, previousPages = []) {
   const {id} = task;
   const current = () => analysisRun === task && project?.id === id;
-  const timer = setInterval(() => {
-    if (current()) $('briefsElapsed').textContent = tr(`已等待 ${Math.floor((Date.now() - task.started) / 1000)} 秒`, `${Math.floor((Date.now() - task.started) / 1000)}s elapsed`);
+  const timer = task.timer = setInterval(() => {
+    if (!current()) return;
+    const start = task.progress?.started_at;
+    const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - start));
+    $('briefsElapsed').textContent = !start ? tr('查询进度中…', 'Checking progress…') : tr(`已等待 ${elapsed} 秒`, `${elapsed}s elapsed`);
   }, 1000);
   try {
     while (current()) {
@@ -2650,16 +2727,16 @@ async function watchInventory(task, previousPages = []) {
     if (current()) analysisOutcome = {owner: project, state: 'error', error: error.message};
   } finally {
     clearInterval(timer);
-    if (project?.id === id) $('briefsElapsed').textContent = '';
-    if (analysisRun === task) analysisRun = undefined;
-    if (project?.id === id) {
+    if (current()) {
+      $('briefsElapsed').textContent = '';
+      analysisRun = undefined;
       renderWorkspace();
     }
     renderAvailability();
     if (!$('analyzeBtn').disabled && project?.id === id && document.body.dataset.workspaceStage === 'inventory' && document.activeElement === document.body) $('analyzeBtn').focus({preventScroll: true});
   }
 }
-$('addPageBtn').onclick = () => $('pageDialog').showModal();
+$('rangeAddPage').onclick = $('addPageBtn').onclick = () => $('pageDialog').showModal();
 $('pageDialog').addEventListener('close', () => {
   if (!$('addPageBtn').disabled && document.activeElement === document.body) $('addPageBtn').focus();
 });
@@ -2674,6 +2751,11 @@ $('addPageForm').onsubmit = event => {
       const page = await api('/pages', json('POST', {project_id: owner.id, title: $('pageTitle').value.trim(), path: $('pagePath').value, description: $('pagePurpose').value}));
       if (project?.id !== owner.id) return;
       project.pages.push(page);
+      if (scratchProject()) {
+        project.analysis.inventory_confirmed = false;
+        project.plan_run = null;
+        location.hash = 'inventory';
+      }
       if (page.selected) designQueuePageIds.add(page.id);
       designQueueKnownPageIds.add(page.id);
       briefFocus.set(owner.id, page.id);
@@ -3113,7 +3195,11 @@ function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
     if (location.hash === '#design-review') focusDesignRoute();
     else location.hash = 'design-review';
   };
-  $('designExportApproved').hidden = !project?.artifacts.some(isCurrentApproval);
+  $('designExportApproved').hidden = !approved;
+  if (project && projectSourceState(project) !== 'readable') {
+    implementationText('designNextHelp', tr(`已批准 ${approved}/${pages.length} 页。`, `${approved}/${pages.length} approved. `) + deliveryGuide());
+    if (canPlan) implementationText('designNextLink', tr('前往交付 →', 'Open delivery →'));
+  }
 }
 $('designCompareWith').onchange = () => {
   compareDesignId = $('designCompareWith').value;
@@ -3750,9 +3836,25 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
     : uncertain ? tr('重新核对批准记录', 'Recheck approval record')
       : decision?.state === 'failed' && decision.itemId === candidate.id ? tr(`重试批准 ${version}`, `Retry approving ${version}`)
         : tr(`批准 ${version} 作为实现依据`, `Approve ${version} for implementation`));
+  const exportOnly = !sourceReadable && currentApproval;
+  const nextPage = remaining[0];
+  $('reviewContinue').hidden = !currentApproval || !nextPage || uncertain;
+  if (nextPage) {
+    const hasDesign = pageDesigns(nextPage.id).length;
+    implementationText('reviewContinue', hasDesign ? tr(`继续审阅「${nextPage.title}」`, `Review ${nextPage.title}`) : tr(`设计「${nextPage.title}」`, `Design ${nextPage.title}`));
+    $('reviewContinue').onclick = () => {
+      locateDesignPage(nextPage);
+      if (!hasDesign && nextPage.document?.trim()) location.hash = 'design';
+    };
+  }
+  if (exportOnly) {
+    const count = handoffPages().length - remaining.length;
+    implementationText('reviewPrepare', deliveryLabel(count, remaining.length));
+    implementationText('reviewDecisionHelp', (remaining.length ? tr(`暂不包含：${remaining.map(p => p.title).join('、')}。`, `Excluded: ${remaining.map(p => p.title).join(', ')}. `) : '') + deliveryGuide());
+  } else implementationText('reviewPrepare', tr('准备代码方案', 'Prepare code proposal'));
   $('reviewPrepare').hidden = !currentApproval || uncertain;
-  $('reviewPrepare').disabled = approvalBusy || !sourceReadable || Boolean(remaining.length);
-  $('reviewSetupLink').hidden = sourceReadable || !currentApproval;
+  $('reviewPrepare').disabled = approvalBusy || (!exportOnly && Boolean(remaining.length)) || project.analysis?.inventory_confirmed === false;
+  $('reviewSetupLink').hidden = sourceReadable || scratchProject() || !currentApproval;
   const regeneration = $('reviewRegenerate');
   const failure = designFailures.get(page.id);
   const active = generating && designJob?.id === project.id && designJob.current === page.id;
@@ -3856,6 +3958,7 @@ $('reviewApprove').onclick = approveVersionFromReview;
 $('reviewPrepare').onclick = () => {
   renderVersionReview();
   if ($('reviewPrepare').hidden || $('reviewPrepare').disabled) return;
+  if (projectSourceState(project) !== 'readable') return downloadExport(true);
   location.hash = 'implementation';
 };
 $('reviewBriefLink').onclick = () => $('designBriefLink').click();
@@ -5352,6 +5455,7 @@ async function waitForImplementation(owner, onProgress) {
 }
 
 async function restoreImplementation(id, manual = false) {
+  if (projectSourceState(project) !== 'readable') return;
   if (implementationLookup || implementationBusy || project?.id !== id) return;
   const owner = project;
   const previous = implementation;
@@ -5394,10 +5498,12 @@ $('planCheckJob').onclick = () => {
 
 $('planGenerate').onclick = async () => {
   updateImplementationControls();
-  if (document.body.dataset.workspaceStage !== 'write' || onImplementationReview() || $('planGenerate').getAttribute('aria-disabled') === 'true') return;
+  const target = project;
+  if (projectSourceState(target) !== 'readable' || document.body.dataset.workspaceStage !== 'write' || onImplementationReview() || $('planGenerate').getAttribute('aria-disabled') === 'true') return;
   const send = tr('将所选内容单元的确认稿、功能文档和相关源码片段发送给当前文本模型以生成差异？不会发送整个仓库或写入项目。服务商可能收费。', 'Send the selected content units’ approved designs, briefs, and relevant source excerpts to the current text model to generate a diff? This does not send the whole repository or write to the project. Provider charges may apply.');
   const replace = implementation?.projectId === project.id ? tr('生成成功后，新方案将替换当前审阅方案。', 'If generation succeeds, the new proposal will replace the one under review.') : '';
   if (!await frontloomConfirm([send, replace].filter(Boolean).join('\n\n'))) return;
+  if (target !== project || projectSourceState(project) !== 'readable') return;
   const owner = project;
   const id = owner.id;
   const inputs = implementationInputs();
@@ -5426,6 +5532,12 @@ $('planGenerate').onclick = async () => {
     notice($('implementationFeedback'), tr('方案已生成，可逐文件审阅。尚未写入源码。', 'Proposal generated. Review it file by file. No source was written.'));
   } catch (error) {
     if (project?.id !== id) return;
+    if (error.detail === 'source_required' || String(error.detail).includes('Connect a project with readable source')) {
+      invalidatedSourceProject = id;
+      renderWorkspace();
+      implementationText('deliveryStatus', deliveryGuide());
+      return;
+    }
     const kind = project === owner ? implementationFailureKind(error) : 'unknown';
     implementationGenerationIssue = {id, kind};
     notice($('implementationFeedback'), implementationPlanError(kind));
@@ -5509,8 +5621,28 @@ $('deployImplementation').onclick = () => run($('deployImplementation'), async (
     if (deploymentJob === job) deploymentJob = undefined;
   }
 }, $('implementationDeployFeedback'));
-function downloadExport(approvedOnly) {
-  if (project) location.href = `/api/export/${enc(project.id)}?approved_only=${approvedOnly}`;
+async function downloadExport(approvedOnly) {
+  if (!project) return;
+  const id = project.id;
+  const url = `/api/export/${enc(id)}`;
+  if (!approvedOnly) { location.href = `${url}?approved_only=false`; return; }
+  const expected = handoffPages().map(page => `${page.id}:${handoffApproval(page)?.id || ''}`).join(',');
+  location.hash = 'implementation';
+  implementationText('deliveryStatus', tr('正在核对批准版本…', 'Checking approved versions…'));
+  try {
+    const response = await fetch(`${url}?delivery=true&expected=${enc(expected)}`, {cache: 'no-store'});
+    if (!response.ok) throw new Error((await response.json()).detail);
+    const blob = await response.blob();
+    if (project?.id !== id) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `frontloom-${id}-design.zip`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    implementationText('deliveryStatus', tr('已开始下载，可再次导出。', 'Download started. You can export again.'));
+  } catch (error) {
+    if (project?.id === id) implementationText('deliveryStatus', error.message || tr('导出失败，请刷新核对。', 'Export failed. Refresh to check.'));
+  }
 }
 $('designExportApproved').onclick = $('exportBtn').onclick = () => downloadExport(true);
 $('exportAllBtn').onclick = () => downloadExport(false);
@@ -5540,7 +5672,7 @@ async function initializeWorkspace() {
   try { lastId = localStorage.getItem(lastInventoryProjectKey); } catch { /* Storage is optional. */ }
   const last = projectListState === 'ready' && savedProjects?.find(item => String(item.id) === lastId);
   const restoringDesign = designRoutes.has(location.hash);
-  if (!project && !projectConnecting && last && (restoringDesign || ['', '#workspace', '#briefs', '#inventory'].includes(location.hash))) {
+  if (!project && !projectConnecting && last && (restoringDesign || ['', '#workspace', '#briefs', '#inventory', '#spec', '#implementation', '#implementationReview', '#handoff'].includes(location.hash))) {
     await connectProject({saved: last, restoringDesign});
   }
   renderVersionReview();

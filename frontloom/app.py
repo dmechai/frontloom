@@ -802,7 +802,7 @@ def verify_source(path: Path) -> dict[str, int]:
     files, snippets = inventory(path)
     if not snippets:
         raise HTTPException(422, "No readable source files found. Check the directory and mount permissions.")
-    return {"indexed_files": len(files)}
+    return {"readable": True, "indexed_files": len(files)}
 
 
 def store(project_id: str, record: dict[str, Any]) -> None:
@@ -923,10 +923,9 @@ def create_scratch_project(payload: ScratchProjectInput) -> dict[str, Any]:
     projects = load_projects()
     projects[project_id] = {"name": payload.title.strip(), "path": "", "writable": False,
                             "source_mode": "scratch", "pages": [page], "artifacts": [], "analysis": analysis,
-                            "source_read_status": {"state": "ready"}}
+                            "source_read_status": {"state": "not_applicable"}}
     save_projects(projects)
-    return {"id": project_id, **projects[project_id], "inventory_job": {"status": "ready"},
-            "source": {"readable": True, "indexed_files": 0}}
+    return get_project(project_id)
 
 
 @app.post("/api/projects")
@@ -941,7 +940,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path), "writable": payload.writable}
     save_projects(projects)
     project = project_record(project_id)
-    return {"id": project_id, **project, "inventory_job": inventory_status(project_id, project), "source": source, "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
+    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
 
 
 def brief_revision(page: dict[str, Any], design_brief: str = "") -> str:
@@ -980,16 +979,24 @@ def get_project(project_id: str) -> dict[str, Any]:
         store(project_id, changes)
         project = project_record(project_id)
     if project.get("source_mode") == "scratch":
-        return {"id": project_id, **project, "inventory_job": {"status": "ready"},
+        return {"id": project_id, **project, "writable": False, "inventory_job": {"status": "not_applicable"},
+                "source_read_status": {"state": "not_applicable"},
                 "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
-                "source": {"readable": True, "indexed_files": 0},
+                "source": {"readable": False, "indexed_files": 0},
                 "analysis": project.get("analysis", {}) | {"design_brief_stale": False}}
-    path = permitted_path(project["path"])
+    try:
+        path = permitted_path(project["path"])
+        source = verify_source(path)
+    except (HTTPException, OSError):
+        if not project.get("pages") and not project.get("artifacts"):
+            raise
+        source = {"readable": False, "indexed_files": 0}
     return {
-        "id": project_id, **project, "inventory_job": inventory_status(project_id, project),
+        "id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project),
+        "writable": bool(source["readable"] and project.get("writable") and writable_root(path)),
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
-        "source": verify_source(path),
-        "analysis": project.get("analysis", {}) | {"design_brief_stale": bool(project.get("analysis", {}).get("design_brief") and project.get("analysis", {}).get("design_brief_fingerprint") != source_tree_fingerprint(path))},
+        "source": source,
+        "analysis": project.get("analysis", {}) | {"design_brief_stale": bool(not source["readable"] or project.get("analysis", {}).get("design_brief") and project.get("analysis", {}).get("design_brief_fingerprint") != source_tree_fingerprint(path))},
     }
 
 
@@ -1122,11 +1129,12 @@ plan_jobs: dict[str, asyncio.Task] = {}
 
 @app.post("/api/analyze/jobs", status_code=202)
 async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, str]:
-    project_record(payload.project_id)
+    require_source(project_record(payload.project_id))
     owner = (workspace_data(), payload.project_id)
     previous = analysis_jobs.get(owner)
     if previous and not previous.done():
         return {"status": "running"}
+    analysis_progress.pop(owner, None)
     task = asyncio.create_task(run_analysis_job(payload, request))
     analysis_jobs[owner] = task
     return {"status": "running"}
@@ -1162,11 +1170,13 @@ async def analysis_job_status(project_id: str) -> dict[str, Any]:
 
 
 def inventory_status(project_id, project):
+    if project.get("source_mode") == "scratch":
+        return {"status": "not_applicable"}
     owner = (workspace_data(), project_id)
     task = analysis_jobs.get(owner)
     saved = project.get("source_read_status", {})
     if owner in active_source_reads or (task and not task.done()):
-        return {"status": "running", "candidate_count": len(project.get("pages", [])),
+        return {"status": "running", "progress": analysis_progress.get(owner, {}), "candidate_count": len(project.get("pages", [])),
                 "candidate_key": digest([(p["id"], p.get("analysis_status"), p.get("title"), p.get("evidence"),
                                           p.get("source_fingerprint")) for p in project.get("pages", [])]),
                 "scope": saved.get("scope"), "target": saved.get("target")}
@@ -1227,6 +1237,7 @@ async def logged_inventory(payload, request, row):
     if pid in plan_jobs or owner in active_source_reads:
         raise HTTPException(409, "当前项目正在分析或生成设计图，请稍后重试。")
     project = project_record(pid)
+    require_source(project)
     root = permitted_path(project["path"])
     target = payload.target_page.strip() if payload.scope == "single" else ""
     if payload.scope == "single" and not target:
@@ -2407,10 +2418,14 @@ def writable_root(root: Path) -> bool:
             and not os.statvfs(root).f_flag & os.ST_RDONLY)
 
 
+def require_source(project: dict[str, Any]) -> None:
+    if project.get("source_mode") == "scratch" or not (project.get("path") or "").strip():
+        raise HTTPException(422, "source_required")
+
+
 def implementation_project(project_id: str, *, require_write: bool = True) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
     project = project_record(project_id)
-    if not project.get("path"):
-        raise HTTPException(422, "Connect a project with readable source before generating a code proposal.")
+    require_source(project)
     root = permitted_path(project["path"])
     if require_write and (not project.get("writable") or not writable_root(root)):
         raise HTTPException(403, "Reconnect the project with write permission from a writable mount.")
@@ -3414,9 +3429,55 @@ def deployment_status(job: str) -> dict[str, str]:
 
 
 
+def design_delivery(project_id, project, expected):
+    analysis = project.get("analysis", {})
+    if analysis.get("inventory_confirmed") is False:
+        raise HTTPException(409, "请先确认设计范围。")
+    latest = {item["page_id"]: item for item in project.get("artifacts", [])}
+    selected = [page for page in project["pages"] if page.get("selected")]
+    versions = []
+    approved = []
+    for page in selected:
+        item = latest.get(page["id"])
+        current = item and review_is_current(project, item)
+        versions.append(f"{page['id']}:{item['id'] if current else ''}")
+        if current:
+            approved.append((page, item))
+        elif item and item.get("approved") and not page.get("document", "").strip():
+            raise HTTPException(409, f"「{page['title']}」缺少页面文档，请补齐后重新批准。")
+    if expected is not None and expected != ",".join(versions):
+        raise HTTPException(409, "设计范围或批准版本已变更，请刷新后重新核对。")
+    if not approved:
+        raise HTTPException(409, "请先审阅并批准所选页面的最新设计稿。")
+    direction = analysis.get("design_brief", "")
+    manifest = {"shared_direction": "shared-direction.md" if direction.strip() else "未设置", "pages": []}
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        if direction.strip():
+            bundle.writestr("shared-direction.md", direction)
+        for page, item in approved:
+            image = workspace_data() / "projects" / project_id / item["filename"]
+            doc_name = f"docs/{page['id']}.md"
+            image_name = f"designs/{item['id']}{image.suffix}"
+            try:
+                bundle.write(image, image_name)
+            except OSError:
+                raise HTTPException(409, f"「{page['title']}」缺少设计图，请重新导入并批准。")
+            bundle.writestr(doc_name, page["document"])
+            manifest["pages"].append({"id": page["id"], "title": page["title"], "version": item["id"],
+                                      "document": doc_name, "design": image_name})
+        bundle.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    archive.seek(0)
+    return StreamingResponse(archive, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="frontloom-{project_id}-design.zip"'})
+
+
 @app.get("/api/export/{project_id}")
-def export_project(project_id: str, approved_only: bool = False) -> StreamingResponse:
+def export_project(project_id: str, approved_only: bool = False, delivery: bool = False,
+                   expected: str | None = None) -> StreamingResponse:
     project = project_record(project_id)
+    if delivery:
+        return design_delivery(project_id, project, expected)
     artifacts = project.get("artifacts", [])
     if approved_only:
         artifacts = [artifact for artifact in artifacts if review_is_current(project, artifact)]

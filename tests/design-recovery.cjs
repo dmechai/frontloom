@@ -9,7 +9,7 @@ const path = require('node:path');
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     const pages = Array.from({length: 7}, (_, i) => ({id: `p${i}`, title: `页面${i}`, selected: true, document: '设计说明'}));
-    const project = {id: 'test', name: '测试项目', path: '/test', pages, artifacts: [], analysis: {scope: 'full', plan_id: 'plan', image_plan: pages.map(p => ({title: p.title, page_ids: [p.id]}))}};
+    const project = {id: 'test', name: '测试项目', source:{readable:true}, path: '/test', pages, artifacts: [], analysis: {design_brief:'共享方向', scope: 'full', plan_id: 'plan', image_plan: pages.map(p => ({title: p.title, page_ids: [p.id]}))}};
     const run = {run_id: 'run', plan_id: 'plan', status: 'failed', total: 7, current: 2, errors: {'1': '超时'}, completed: {'0': 'a0'}};
     const artifacts = pages.map((p, i) => ({id: `a${i}`, page_id: p.id, filename: `a${i}.png`, prompt: '', created_at: '2026-01-01'}));
     const doneRun = {...run, status: 'done', current: run.total, errors: {}, completed: Object.fromEntries(artifacts.map((a, i) => [i, a.id]))};
@@ -22,6 +22,7 @@ const path = require('node:path');
       const file = url.pathname;
       if (route.request().method() !== 'GET') writes.push(file);
       if (file === '/' || file.startsWith('/static/')) return route.fulfill({path: path.join(__dirname, '../frontloom/static', file === '/' ? 'index.html' : file.slice(8))});
+      if (file === '/api/config') return route.fulfill({json:{ai_configured:true,image_configured:true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
       if (file.endsWith('/image-plan/status')) { status++; return route.fulfill({json: doneRun}); }
       if (file === '/api/projects/test') {
@@ -32,10 +33,15 @@ const path = require('node:path');
       }
       return route.fulfill({json: {}});
     });
-    const base = 'http://127.0.0.1:8795/'; // 所有请求均由上述路由拦截。
+    const base = 'http://frontloom.test/'; // 所有请求均由上述路由拦截。
     await page.goto(base + '#briefs');
     for (const hash of ['batchDesign', 'design-review', 'design', 'canvasViewport', 'designPageReview', 'designPanel', 'orphanDesignArchive']) {
-      if (hash === 'batchDesign') await page.locator('#confirmInventoryScope').click();
+      if (hash === 'batchDesign') {
+        await page.locator('#confirmInventoryScope').click();
+        await page.waitForURL('**/#spec');
+        await page.locator('#briefsContinue').click();
+        await page.goto(base + '#batchDesign');
+      }
       else if (hash === 'design-review') await page.locator('#designNextLink').click();
       else await page.goto(base + '#' + hash);
       await page.reload();
@@ -43,13 +49,13 @@ const path = require('node:path');
       assert.equal(new URL(page.url()).hash, '#' + hash);
       assert.match(await page.locator('#generationProgressText').textContent(), /超时 · 已完成 1\/7/);
       assert.match(await page.locator('#designTotals [data-state=failed]').innerText(), /1/);
-      if (hash === 'batchDesign' || hash === 'design-review') {
+      if (hash === 'batchDesign') {
         const retry = page.locator('#batchDesign');
         assert.ok(await retry.evaluate(el => el.closest('details').open), `${hash} 刷新后应展开批量区`);
         assert.ok(await retry.isVisible());
         assert.equal(await page.evaluate(() => document.activeElement.id), 'batchDesign');
       }
-      if (hash === 'design-review') assert.equal(await page.locator('#designVersionList [aria-pressed=true]').getAttribute('data-design-focus'), 'version:a0');
+      if (hash === 'design-review') assert.equal(await page.locator('#reviewVersions :checked').inputValue(), 'a0');
     }
     active = true; details = 0;
     await page.reload();
@@ -57,8 +63,8 @@ const path = require('node:path');
     assert.match(await page.locator('#generationProgressText').textContent(), /尚未载入/);
     await page.waitForTimeout(3100);
     assert.deepEqual([status, details], [1, 2]);
-    await page.evaluate(() => { location.hash = 'briefs'; });
-    await page.locator('#confirmInventoryScope').click();
+    await page.locator('#designNav').click();
+    await page.locator('#planQueryNow').click();
     await page.waitForFunction(() => project.artifacts.length === 7 && document.querySelector('#planQueryNow').hidden);
     assert.match(await page.locator('#designDraftCoverage').textContent(), /7\/7/);
     assert.deepEqual([status, details], [1, 3]);
@@ -68,10 +74,10 @@ const path = require('node:path');
     await page.locator('#designNextLink').click();
     await page.reload();
     await page.waitForFunction(() => document.body.dataset.projectConnected === 'true');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'design-review');
-    assert.equal(await page.locator('#designVersionList [aria-pressed=true]').getAttribute('data-design-focus'), 'version:a1');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'versionReviewTitle');
+    assert.equal(await page.locator('#reviewVersions :checked').inputValue(), 'a1');
     assert.equal(await page.locator('#batchDesign').evaluate(el => el.closest('details').open), false);
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes, ['/api/projects/test/inventory-scope']);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
