@@ -297,7 +297,47 @@ window.fetch = async input => {
 """
         self.run_browser_check(bootstrap, browser_check)
 
-    def run_browser_check(self, bootstrap, browser_check):
+    def test_single_page_keeps_one_direction_entry_and_multi_page_shows_batch_area(self):
+        bootstrap = """
+<script>
+window.fetch = async input => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  const body = path === '/api/projects' ? [] : path === '/api/config' ? {ai_configured: true} : {};
+  return new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});
+};
+</script>
+"""
+        browser_check = r"""
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+  const result = document.createElement('pre');
+  result.id = 'frontloom-browser-result';
+  document.body.append(result);
+  try {
+    config = {ai_configured: true, image_configured: false};
+    project = {id: 'brief-entry-test', name: '入口回归', path: '', pages: [
+      {id: 'one', title: '单页', selected: true, document: ''},
+    ], artifacts: [], analysis: {}};
+    renderPages();
+    if (!$('specBatchActions').hidden) throw new Error('The batch area must be hidden for one selected page.');
+    if ($('pageDirection').hidden || !$('pageDirection').textContent.includes('先填写共享方向')) {
+      throw new Error('The single-page shared-direction entry is missing.');
+    }
+    project.pages.push({id: 'two', title: '第二页', selected: true, document: ''});
+    renderPages();
+    if ($('specBatchActions').hidden) throw new Error('The batch area must be visible for multiple selected pages.');
+    if ($('batchDirection').hidden || !$('batchDirection').textContent.includes('批量填写共享方向')) {
+      throw new Error('The batch shared-direction entry is missing or ambiguous.');
+    }
+    result.textContent = 'PASS';
+  } catch (error) {
+    result.textContent = `FAIL: ${error.stack || error}`;
+  }
+});
+</script>
+"""
+        self.run_browser_check(bootstrap, browser_check)
+
         with tempfile.TemporaryDirectory(prefix="frontloom-browser-") as temp:
             web_root = Path(temp)
             (web_root / "static").symlink_to(STATIC, target_is_directory=True)
@@ -327,6 +367,35 @@ window.fetch = async input => {
                 server.server_close()
                 thread.join(timeout=2)
 
+
+    def run_browser_check(self, bootstrap, browser_check):
+        with tempfile.TemporaryDirectory(prefix="frontloom-browser-") as temp:
+            web_root = Path(temp)
+            (web_root / "static").symlink_to(STATIC, target_is_directory=True)
+            html = (STATIC / "index.html").read_text(encoding="utf-8")
+            app_script = re.search(r'<script src="/static/app\.js\?v=\d+" defer></script>', html)
+            self.assertIsNotNone(app_script)
+            html = html.replace(app_script.group(), bootstrap + app_script.group() + browser_check)
+            (web_root / "index.html").write_text(html, encoding="utf-8")
+            handler = functools.partial(QuietHandler, directory=str(web_root))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                profile = web_root / "chrome-profile"
+                completed = subprocess.run([
+                    CHROME, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                    "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
+                    f"--user-data-dir={profile}", "--virtual-time-budget=10000", "--dump-dom",
+                    f"http://127.0.0.1:{server.server_port}/",
+                ], capture_output=True, text=True, timeout=30)
+                self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
+                self.assertIn('id="frontloom-browser-result">PASS</pre>', completed.stdout,
+                              completed.stdout[-6000:] + completed.stderr[-3000:])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
 
 if __name__ == "__main__":
     unittest.main()

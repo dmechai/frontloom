@@ -45,7 +45,7 @@ def permitted_path(raw: str) -> Path:
 
     path = Path(raw).expanduser().resolve()
     if not path.is_dir() or not any(path == root or root in path.parents for root in settings.roots):
-        raise HTTPException(400, "Project directory must be inside ALLOWED_PROJECT_ROOTS and exist.")
+        raise HTTPException(400, "项目目录不可用：请填写已存在且有权限访问的项目目录。")
     return path
 
 

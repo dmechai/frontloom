@@ -400,7 +400,7 @@ def create_scratch_project(payload: ScratchProjectInput) -> dict[str, Any]:
 def add_project(payload: ProjectInput) -> dict[str, Any]:
     path = permitted_path(payload.path)
     if payload.writable and not writable_root(path):
-        raise HTTPException(403, "Project is outside WRITABLE_PROJECT_ROOTS or read-only.")
+        raise HTTPException(403, "项目目录不可写：请使用已授予写权限的目录重新接入。")
     source = verify_source(path)
     projects = load_projects()
     existing = next((key for key, value in projects.items() if value["path"] == str(path)), None)
