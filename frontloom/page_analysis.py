@@ -276,7 +276,9 @@ DISCOVERY_CONCURRENCY = 5
 
 async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None, deep=False):
     local = index.entries()
-    system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。"
+    target_instruction = (f"用户只要目标页面：{task['target']}。仅识别与目标直接对应的页面或面板；不要输出其他页面。"
+                          f"改版要求：{task.get('instructions', '')}。" if task.get('scope') == 'single' else "")
+    system = (f"你是 frontend product analyst。用 {task['language']} 按结构识别可独立导航的页面或模块。{target_instruction}"
               "利用路由、导航挂载、标题与主区域，跳过 hash_aliases 标记的同阶段入口或子视图，不把普通弹框作为页面。"
               "hash_routes 是已验证的导航入口，逐个将片段拼到 file_route 后作为 route，panelId 留空。"
               "同一路由下独立面板分别返回，逐字照抄 panelId；"
@@ -382,8 +384,10 @@ def focused(pages, target):
     if not options:
         options = [p for p in pages if any(needle in p[k].casefold() for k in ("title", "path", "panelId"))]
     if len(options) != 1:
-        names = "、".join(p["title"] + " (" + p["path"] + ")" for p in options or pages)
-        raise HTTPException(409, "单页目标未唯一匹配，请用具体面板、标题或路径重新分析。候选：" + (names or "无"))
+        if not options:
+            return []
+        names = "、".join(p["title"] + " (" + p["path"] + ")" for p in options)
+        raise HTTPException(409, "单页目标匹配到多个候选，请补充更具体的页面名称或路径：" + names)
     return options
 
 

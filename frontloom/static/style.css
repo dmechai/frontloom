@@ -3994,7 +3994,7 @@ body[data-workspace-stage='write'] #implementation > [hidden] { display:none !im
   .workspace-header #workspaceStages small { display:none; }
 }
 @media(max-width:600px) { .interaction-dialog { padding:18px; } .implementation-conflict .button-row button { flex:1 1 auto; } }
-body[data-workspace-stage='inventory'] #pagesPanel :is(.inventory-scope-mode, #analyzeBtn, .inventory-group, .inventory-rationale, .inventory-recommendation, .inventory-column-labels, .inventory-coverage-note) { display:none; }
+body[data-workspace-stage='inventory'] #pagesPanel :is(.inventory-group, .inventory-rationale, .inventory-recommendation, .inventory-column-labels, .inventory-coverage-note) { display:none; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-row-grid { grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; padding:6px 10px; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff { position:sticky; bottom:0; z-index:4; padding:10px; background:var(--white); box-shadow:0 -4px 16px #20302012; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }

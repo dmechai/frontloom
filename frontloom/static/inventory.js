@@ -330,27 +330,27 @@ function renderInventoryNext() {
         : tr('请先分析源码，再选择代表模板。', 'Analyze the source before choosing representative templates.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
   $('rangeAddPage').disabled = busy || ws.analysisAdding;
-  $('confirmInventoryScope').disabled = Boolean(busy || !selected);
-  $('adjustInventoryScope').hidden = $('inventoryEmptyRecovery').hidden = !noResults || busy;
+  $('confirmInventoryScope').disabled = Boolean(busy || !selected || (currentAnalysisScope() === 'single' && selected !== 1));
   const count = $('inventoryCandidateTally');
   count.hidden = !total;
   views.delivery.implementationText(count.id, total ? tr(`已选 ${selected} / ${total}`, `${selected} of ${total} selected`) : '');
   views.delivery.implementationText('inventoryHandoffHelp', [tally, help].filter(Boolean).join(' '));
 }
-$('adjustInventoryScope').onclick = () => {
-  $(currentAnalysisScope() === 'single' ? 'targetPage' : 'scopeFull').focus();
-};
 $('confirmInventoryScope').onclick = async () => {
   renderInventoryNext();
   if ($('confirmInventoryScope').disabled || !ws.project) return;
   const owner = ws.project;
   const selected_page_ids = owner.pages.filter(page => page.id && page.selected).map(page => page.id);
+  if (currentAnalysisScope() === 'single' && selected_page_ids.length !== 1) {
+    views.delivery.implementationText('inventoryHandoffHelp', tr('单页模式请选择且仅选择一个页面。', 'Select exactly one page in single-page mode.'));
+    return;
+  }
   let failure = '';
   ws.pageSelectionBusy = true;
   views.briefs.renderPages();
   renderInventoryNext();
   try {
-    const result = await api(`/projects/${enc(owner.id)}/inventory-scope`, json('POST', {selected_page_ids, language: ws.language, instructions: $('analysisNotes').value}), 'text');
+    const result = await api(`/projects/${enc(owner.id)}/inventory-scope`, json('POST', {selected_page_ids, language: ws.language, scope: currentAnalysisScope(), instructions: $('analysisNotes').value}), 'text');
     if (ws.project !== owner) return;
     owner.analysis = {...(owner.analysis || {}), inventory_confirmed: true, confirmed_page_ids: result.selected_page_ids, scope_version: result.scope_version};
     if (result.analyzing) {
@@ -615,8 +615,11 @@ function renderInventoryStatus() {
   renderInventoryStatus();
 };
 
-  $('briefsAnalyzeLabel').textContent = tr('全站深度发现', 'Discover across the site');
   const pages = ws.project?.pages || [];
+  const priorCandidates = pages.length > 0;
+  $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('分析中…', 'Analyzing…')
+    : state === 'error' || state === 'cancelled' || state === 'incomplete' ? tr('重试分析', 'Retry analysis')
+      : priorCandidates ? tr('重新分析', 'Re-analyze') : tr('开始分析', 'Start analysis');
   const missing = pages.filter(page => !inventorySourceEvidence(page).length).length;
   const provisional = pages.length > 0 && pages.every(page => page.confidence === 'discovered');
   const analysis = ws.project?.analysis;

@@ -10,7 +10,29 @@ from frontloom.source_index import Index, source_paths
 from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
 
 
-def test_discovery_publishes_local_candidates_before_model_calls(tmp_path):
+def test_focused_single_target_without_match_does_not_fall_back_to_all_candidates():
+    pages = [{"title": "首页", "path": "/", "route": "/", "panelId": "", "stable_key": "home"}]
+    assert analysis.focused(pages, "/missing") == []
+
+
+def test_single_scope_discovery_prompt_carries_target_and_redesign_goal(tmp_path):
+    (tmp_path / 'index.html').write_text('<main><h1>商品详情</h1><a href="/cart">购买</a></main>')
+    calls = []
+
+    async def send(messages):
+        calls.append(messages)
+        return '{"pages": []}'
+
+    asyncio.run(analysis.discover(ModelRun('p', 'single', send), Index.scan(tmp_path), {
+        'language': '中文', 'scope': 'single', 'target': '/products/:id',
+        'instructions': '突出库存与购买入口',
+    }))
+    user_context = json.loads(calls[0][1]['content'])
+    assert user_context['task']['target'] == '/products/:id'
+    assert '突出库存与购买入口' in calls[0][0]['content']
+
+
+
     (tmp_path / 'index.html').write_text('<html><head><title>Home</title></head><body><main>Welcome</main></body></html>')
     index = Index.scan(tmp_path)
     calls = 0

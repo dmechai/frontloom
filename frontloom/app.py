@@ -255,6 +255,7 @@ class PageInput(BaseModel):
 
 class InventoryScopeInput(BaseModel):
     language: Literal['zh', 'en'] = 'zh'
+    scope: Literal['full', 'single'] = 'full'
     instructions: str = Field(default='', max_length=10000)
     selected_page_ids: list[str] = Field(min_length=1, max_length=50)
 
@@ -498,7 +499,7 @@ def change_scope(analysis):
 
 
 @project_storage.serialized
-def publish_candidates(pid, candidates, skipped, version, *, deep=False):
+def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='full', target=''):
     project = project_record(pid)
     analysis = project.get('analysis', {})
     if analysis.get('scope_version') != version or job_key(pid) in plan_jobs:
@@ -518,11 +519,12 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False):
                      or p.get('design_notes') or p.get('discovery') == 'deep' or p.get('selected')))
         change_scope(analysis)
     analysis.setdefault('scope_version', uuid4().hex)
-    analysis.update(scope='full', on_demand=True)
+    analysis.update(scope=scope, target_page=target or None, on_demand=True,
+                    instructions=analysis.get('instructions', ''))
     store(pid, {'pages': pages, 'analysis': analysis, 'plan_run': None,
                 'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
                 'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],
-                'source_read_status': {'state': 'ready' if pages else 'empty', 'scope': 'full'}})
+                'source_read_status': {'state': 'ready' if pages else 'empty', 'scope': scope, 'target': target}})
     return {'added': len(pages) - len(prior)}
 
 
@@ -591,13 +593,17 @@ async def discover_more(payload, request, version):
     run = ModelRun(pid, 'page_discovery', lambda messages: chat(messages, request))
     skipped = []
     try:
-        task = {'scope': 'full', 'target': '', 'language': 'Simplified Chinese' if payload.language == 'zh' else 'English',
+        task = {'scope': payload.scope, 'target': payload.target_page.strip() if payload.scope == 'single' else '', 'language': 'Simplified Chinese' if payload.language == 'zh' else 'English',
                 'instructions': payload.instructions}
+        if payload.scope == 'single' and not task['target']:
+            raise HTTPException(422, '请填写目标页面。')
         pages, _ = await page_analysis.discover(run, index, task, concurrency=settings.discovery_concurrency,
                                                 on_skipped=skipped.extend, deep=True)
+        if payload.scope == 'single':
+            pages = page_analysis.focused(pages, task['target'])
         if asyncio.current_task().cancelling():
             raise asyncio.CancelledError
-        return publish_candidates(pid, pages, skipped, version, deep=True)
+        return publish_candidates(pid, pages, skipped, version, deep=True, scope=payload.scope, target=task['target'])
     finally:
         run.finish()
 
@@ -660,7 +666,7 @@ def inventory_status(project_id, project):
         return {"status": "not_applicable"}
     owner = (workspace_data(), project_id)
     task = analysis_jobs.get(owner)
-    saved = project.get("source_read_status", {})
+    saved = project.get("source_read_status") or {}
     if owner in active_source_reads or (task and not task.done()):
         return {"status": "running", "progress": analysis_progress.get(owner, {}), "candidate_count": len(project.get("pages", [])),
                 "candidate_key": digest([(p["id"], p.get("analysis_status"), p.get("title"), p.get("evidence"),
@@ -1416,6 +1422,24 @@ async def cancel_image_plan(project_id: str):
     return {'status': 'cancelled'}
 
 
+def clear_legacy_image_plan_warning(project, analysis):
+    status = project.get('source_read_status') or {}
+    pages = project.get('pages') or []
+    gaps = project.get('inventory_gaps') or []
+    incomplete = project.get('inventory_incomplete_candidates') or analysis.get('incomplete_candidates') or []
+    failed = project.get('inventory_failed_candidates') or []
+    known_message = '出图计划补正未能完成，已保留核验通过的页面和摘要。当前计划暂不可用于出图。'
+    if (status.get('state') != 'incomplete' or status.get('failed_count') != 0 or not pages
+            or incomplete or failed or any(p.get('analysis_status') not in (None, 'ready') for p in pages)
+            or (gaps and any(g.get('kind') != 'image_plan' for g in gaps))
+            or not (gaps or known_message in (status.get('detail') or ''))):
+        return False
+    project['inventory_gaps'] = []
+    project['source_read_status'] = {'state': 'ready', 'scope': status.get('scope', analysis.get('scope', 'full'))}
+    analysis['inventory_legacy_notice'] = '已保留核验通过的页面和摘要。需要出图时，请在设计页重新生成计划。'
+    return True
+
+
 @app.post("/api/projects/{project_id}/inventory-scope")
 async def confirm_inventory_scope(project_id: str, payload: InventoryScopeInput, request: Request) -> dict[str, Any]:
     return confirm_scope(project_id, payload, request)
@@ -1433,8 +1457,8 @@ def confirm_scope(project_id, payload, request):
     unknown = set(selected_ids) - page_ids
     if unknown:
         raise HTTPException(422, "The selected pages must belong to this project inventory.")
-    if analysis.get("scope") == "single" and len(selected_ids) != 1:
-        raise HTTPException(422, "Single-page analysis must confirm exactly one design page.")
+    if payload.scope == 'single' and len(selected_ids) != 1:
+        raise HTTPException(422, "单页模式必须且只能选择一个页面。")
     for page in pages:
         if page.get("id"):
             page["selected"] = page["id"] in set(selected_ids)
@@ -1444,28 +1468,35 @@ def confirm_scope(project_id, payload, request):
     if not selected_ids or len(selected_ids) > 100:
         raise HTTPException(422, '请选择 1 至 100 页。')
     active = analysis_jobs.get(owner)
-    same = analysis.get('inventory_confirmed') and selected_ids == analysis.get('confirmed_page_ids')
+    same = analysis.get('inventory_confirmed') and selected_ids == analysis.get('confirmed_page_ids') and analysis.get('scope', 'full') == payload.scope
     response = {'inventory_confirmed': True, 'selected_page_ids': selected_ids}
     if active and not active.done():
         if same and analysis_progress.get(owner, {}).get('mode') == 'selected':
             return response | {'scope_version': analysis['scope_version'], 'analyzing': True}
         active.cancel()
     updates = {'analysis': analysis, 'pages': pages}
-    if not same or analysis.get('on_demand'):
+    needs_selected_read = analysis.get('on_demand') or not analysis.get('scope')
+    if not same or needs_selected_read:
         change_scope(analysis)
         updates['plan_run'] = None
+    analysis.update(scope=payload.scope, target_page=(next((p.get('path') for p in pages if p.get('id') == selected_ids[0]), None) if payload.scope == 'single' else None))
     analysis.update(inventory_confirmed=True, confirmed_page_ids=selected_ids)
-    if analysis.get('on_demand'):
+    if needs_selected_read:
         for page in pages:
             if page['selected']:
                 page['analysis_status'] = 'pending'
         updates['source_read_status'] = {'state': 'running', 'scope': 'selected'}
+    else:
+        clear_legacy_image_plan_warning(project, analysis)
+        updates['source_read_status'] = project.get('source_read_status')
+        updates['inventory_gaps'] = project.get('inventory_gaps')
+        updates['analysis'] = analysis
     store(project_id, updates)
     if analysis.get('on_demand'):
         analysis_progress[owner] = {'mode': 'selected', 'stage': 'structure'}
         selected = AnalyzeInput(project_id=project_id, language=payload.language, instructions=payload.instructions)
         jobs.start(analysis_jobs, owner, run_analysis_job(selected, request, analysis['scope_version'], selected=True))
-    return response | {'scope_version': analysis.get('scope_version'), 'analyzing': bool(analysis.get('on_demand'))}
+    return response | {'scope_version': analysis.get('scope_version'), 'analyzing': bool(needs_selected_read)}
 
 
 @app.patch("/api/pages/{project_id}/{page_id}")
