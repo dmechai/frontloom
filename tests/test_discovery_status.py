@@ -58,5 +58,5 @@ def test_discovered_prompt_precedes_idle_message():
     assert "'discovered'" in script.split('const state = task?.state ||')[1].split(';')[0]
     assert script.index("state === 'discovered' ? discoveryMessage(ws.project)") < script.index('尚未盘点')
     assert '已完成候选页面发现（${count} 个候选，${time}）' in script
-    assert '无需进入文档页' in script
+    assert '确认后将自动进入文档页' in script
     assert '重新发现候选' in script and '确认范围并启动源码分析' in script

@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=100';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=101';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -174,22 +174,44 @@ $('inventoryClearFilter').onclick = () => {
   updateBriefsInventoryFilter();
   $('inventorySearch').focus();
 };
+async function savePageSelection(projectId, pageIds, selected) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    return await api(`/projects/${enc(projectId)}/page-selection`, {...json('POST', {page_ids: pageIds, selected}), signal: controller.signal});
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error(tr('批量保存选择超时，请检查连接后重试。', 'Saving the selection timed out. Check the connection and retry.'));
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function setSelectionStatus(message = '') {
+  $('briefsSelectionError').textContent = message;
+}
 $('selectRecommendedPages').onclick = async () => {
   if (!ws.project || ws.pageSelectionBusy) return;
   const id = ws.project.id;
   const targets = ws.project.pages.filter(page => page.recommended && !page.selected && page.id);
+  if (!targets.length) return;
+  let failure = false;
   ws.pageSelectionBusy = true;
+  setSelectionStatus(tr(`正在批量保存 ${targets.length} 个推荐内容单元…`, `Saving ${targets.length} recommended content units…`));
+  views.briefs.renderPages();
   try {
+    await savePageSelection(id, targets.map(page => page.id), true);
+    if (ws.project?.id !== id) return;
     for (const page of targets) {
-      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected: true}));
-      if (ws.project?.id !== id) return;
-      const current = ws.project.pages.find(item => item.id === page.id);
-      if (current) current.selected = Boolean(saved.selected);
+      page.selected = true;
+      ws.designQueuePageIds.add(page.id);
+      ws.designQueueKnownPageIds.add(page.id);
     }
   } catch (error) {
-    $('briefsSelectionError').textContent = tr(`未能全部选入推荐内容单元：${error.message}`, `Could not select all recommendations: ${error.message}`);
+    failure = true;
+    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存推荐内容单元选择：${error.message}`, `Could not save recommended content-unit selections: ${error.message}`));
   } finally {
     ws.pageSelectionBusy = false;
+    if (ws.project?.id === id && !failure) setSelectionStatus('');
     views.briefs.renderPages(); views.design.renderDesignTargets(); views.delivery.renderHandoff(); views.workspace.renderAvailability();
   }
 };
@@ -344,15 +366,15 @@ function renderInventoryNext() {
     : total ? tr(`共 ${total} 个候选，已选 ${selected} 个。`, `${selected} of ${total} candidates selected.`) : '';
   const noResults = analyzed && total === 0;
   const help = busy ? tr('请等待盘点或选择更新完成。', 'Wait for the scan or selection update to finish.')
-    : selected ? '' : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
-      : total ? (currentAnalysisScope() === 'single'
-        ? tr('请勾选 1 个页面以启用确认。', 'Select one page to enable confirmation.')
-        : tr('请先勾选至少 1 个页面，或点击「选择全部可用模板」以启用确认。', 'Select at least one page or choose “Select all available templates” to enable confirmation.'))
-        : tr('请先发现候选页面。', 'Discover candidate pages first.');
+    : selected ? tr('确认后将自动进入文档页并启动所选页面的源码分析。', 'Confirm to open Docs automatically and start source analysis for the selected pages.')
+      : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
+        : total ? (currentAnalysisScope() === 'single'
+          ? tr('请勾选 1 个页面以启用确认。', 'Select one page to enable confirmation.')
+          : tr('请先勾选至少 1 个页面，或点击「选择全部可用模板」以启用确认。', 'Select at least one page or choose “Select all available templates” to enable confirmation.'))
+          : tr('请先发现候选页面。', 'Discover candidate pages first.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
   $('rangeAddPage').disabled = busy || ws.analysisAdding;
-  $('confirmInventoryScope').textContent = ws.project?.analysis?.on_demand && sourcePending()
-    ? tr('确认范围并启动源码分析', 'Confirm scope and start source analysis') : tr('确认范围并进入文档', 'Confirm scope and open Docs');
+  $('confirmInventoryScope').textContent = tr('确认范围并启动源码分析', 'Confirm scope and start source analysis');
   $('confirmInventoryScope').disabled = Boolean(busy || !selected || (currentAnalysisScope() === 'single' && selected !== 1));
   const count = $('inventoryCandidateTally');
   count.hidden = !total;
@@ -582,7 +604,7 @@ function discoveryMessage(project) {
   const count = project.pages?.length || 0;
   const date = project.last_analysis_at && new Date(project.last_analysis_at);
   const time = date && Number.isFinite(date.getTime()) ? date.toLocaleString() : tr('时间未记录', 'Time not recorded');
-  const next = count ? tr('请在本页勾选页面，点击「确认范围并启动源码分析」。无需进入文档页，分析成功后将更新时间。', 'Select pages and confirm the scope here to start source analysis. No need to open Docs. The success time updates when analysis succeeds.')
+  const next = count ? tr('请在本页勾选页面，点击「确认范围并启动源码分析」。确认后将自动进入文档页，分析成功后将更新时间。', 'Select pages and confirm the scope here to start source analysis. Docs opens automatically after confirmation, and the success time updates when analysis succeeds.')
     : tr('请检查分析范围后重新发现候选。', 'Check the scope and retry discovery.');
   return tr(`已完成候选页面发现（${count} 个候选，${time}）。`, `Candidate discovery complete (${count} candidates, ${time}). `) + next;
 }
@@ -753,7 +775,7 @@ function renderInventoryStatus() {
   resultLine.hidden = !pages.length;
   resultLine.dataset.state = ready ? 'ready' : 'neutral';
   views.delivery.implementationText(resultLine.id, awaitingScope
-    ? tr(`已发现 ${pages.length} 个候选页。请勾选要设计的页面并确认范围，确认后将进入文档并核查所选页面的源码。`, `Found ${pages.length} candidate pages. Select pages and confirm the scope to open Docs and verify their source.`)
+    ? tr(`已发现 ${pages.length} 个候选页。请勾选要设计的页面并确认范围，确认后将自动进入文档并启动所选页面的源码分析。`, `Found ${pages.length} candidate pages. Select pages and confirm the scope to open Docs automatically and start source analysis for the selected pages.`)
     : pages.length ? (provisional ? tr(`已发现 ${pages.length} 个候选，源码核查尚未完成。`, `Found ${pages.length} candidates. Source verification is pending.`)
     : state === 'running' || state === 'error' ? tr(`当前显示已有的 ${pages.length} 个候选，不代表本次分析已完成。`, `Showing ${pages.length} existing candidates; this does not indicate that the current scan finished.`)
       : tr(`共 ${pages.length} 个代表模板候选。${missing ? `其中 ${missing} 个缺少可核查的源码证据。` : ''}`, `${pages.length} representative template candidates.${missing ? ` ${missing} lack verifiable source evidence.` : ''}`)) : '');
@@ -780,28 +802,29 @@ $('selectAllPageTypes').onclick = async () => {
   const select = selectable.some(page => !page.selected);
   const targets = selectable.filter(page => Boolean(page.selected) !== select);
   if (!targets.length) return;
+  let failure = false;
   ws.pageSelectionBusy = true;
-  $('briefsSelectionError').textContent = '';
+  setSelectionStatus(tr(`正在批量保存选择（${targets.length} 个）…`, `Saving selection (${targets.length} items)…`));
   views.briefs.renderPages();
   views.workspace.renderAvailability();
   try {
+    await savePageSelection(id, targets.map(page => page.id), select);
+    if (ws.project?.id !== id) return;
     for (const page of targets) {
-      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected: select}));
-      if (ws.project?.id !== id) return;
-      const current = ws.project.pages.find(item => item.id === page.id);
-      if (!current) continue;
-      current.selected = Boolean(saved.selected);
-      if (current.selected) ws.designQueuePageIds.add(page.id);
+      page.selected = select;
+      if (select) ws.designQueuePageIds.add(page.id);
       else ws.designQueuePageIds.delete(page.id);
       ws.designQueueKnownPageIds.add(page.id);
     }
   } catch (error) {
-    if (ws.project?.id === id) $('briefsSelectionError').textContent = tr(`未能更新全部内容单元选择：${error.message}`, `Could not update all content-unit selections: ${error.message}`);
+    failure = true;
+    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存内容单元选择：${error.message}`, `Could not save content-unit selections: ${error.message}`));
   } finally {
     ws.pageSelectionBusy = false;
     if (ws.project?.id === id) {
       ws.overviewPageCount = ws.project.pages.filter(page => page.selected).length;
       ws.overview = ws.overviewPageCount > 1;
+      if (!failure) setSelectionStatus('');
     }
     views.briefs.renderPages();
     views.design.renderDesignTargets();
