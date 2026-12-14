@@ -22,6 +22,52 @@ def snapshot(root):
     return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in root.rglob('*') if p.is_file()}
 
 
+def test_parallel_briefs_and_restore(project):
+    from concurrent.futures import ThreadPoolExecutor
+    data = app.project_record(project)
+    pages = [dict(data['pages'][0], id=i, document='初稿', previous_document=None) for i in ('a', 'b')]
+    app.store(project, {'pages': pages})
+    data = app.project_record(project)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda p: app.commit_document(project, data, p, p['id'], p['id']), data['pages']))
+    assert [(p['document'], p['previous_document']) for p in app.project_record(project)['pages']] == [('a','初稿'), ('b','初稿')]
+    second = app.update_page(project, 'a', {'document':'新稿'})
+    assert second['previous_document'] == 'a'
+    restored = app.update_page(project, 'a', {'document':second['previous_document'], 'expected_document':'新稿'})
+    assert restored['document'] == 'a' and restored['previous_document'] == '新稿'
+
+
+def test_protected_history(project):
+    rows = [dict(id=f'{i:010x}', filename=f'{i:010x}.png', page_id='a') for i in range(6)]
+    rows[0]['approved'] = True
+    rows.append(dict(rows[1], page_id='b'))
+    path = app.implementation_plan_file(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'designs':[rows[2]['id']]}))
+    data = {'artifacts':rows}
+    assert app.retire_artifacts(project, data, ['a']) == [rows[3]]
+    assert data['artifacts'] == rows[:3] + rows[4:]
+
+
+def test_log_quota(tmp_path, monkeypatch):
+    from frontloom import run_logs
+    monkeypatch.setenv('FRONTLOOM_RUN_LOG_MAX_BYTES', '512')
+    for i in range(30):
+        run_logs.append(tmp_path, {'index': i})
+    files = list(tmp_path.glob('run-*.jsonl'))
+    assert sum(p.stat().st_size for p in files) <= 512
+    assert max(json.loads(line)['index'] for p in files for line in p.read_text().splitlines()) == 29
+
+
+def test_brief_context():
+    from frontloom.brief_material import page_excerpts
+    rows = [dict(path=n, sha256=d, content='x'*30000, primary=n=='page.js') for n,d in
+            [('page.js','a'), ('style.css','b'), ('other.js','c'), ('copy.js','c')]]
+    result = page_excerpts(rows)
+    assert result[:2] == rows[:2]
+    assert sum(len(r.get('content','')) for r in result[2:]) == 1200
+
+
 def test_page_job_restart(project, tmp_path, monkeypatch):
     page = app.project_record(project)['pages'][0]
     pid = page['id']
@@ -31,7 +77,9 @@ def test_page_job_restart(project, tmp_path, monkeypatch):
     job_history.save(path, 'old', 'running')
     before = snapshot(tmp_path)
     assert app.get_project(project)['brief_jobs'][pid]['status'] == 'interrupted'
-    with pytest.raises(app.HTTPException, match='未完成'):
+    with pytest.raises(app.HTTPException, match='重启.*继续起草'):
+        asyncio.run(app.page_brief_status(project, pid, 'missing'))
+    with pytest.raises(app.HTTPException, match='重启.*继续起草'):
         asyncio.run(app.page_brief_status(project, pid, 'old'))
     assert snapshot(tmp_path) == before
 

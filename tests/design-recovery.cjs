@@ -51,7 +51,7 @@ const path = require('node:path');
       assert.match(await page.locator('#designTotals [data-state=failed]').innerText(), /1/);
       if (hash === 'batchDesign') {
         const retry = page.locator('#batchDesign');
-        assert.ok(await retry.evaluate(el => el.closest('details').open), `${hash} 刷新后应展开批量区`);
+        assert.ok(await retry.isVisible());
         assert.ok(await retry.isVisible());
         assert.equal(await page.evaluate(() => document.activeElement.id), 'batchDesign');
       }
@@ -76,7 +76,7 @@ const path = require('node:path');
     await page.waitForFunction(() => document.body.dataset.projectConnected === 'true');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'versionReviewTitle');
     assert.equal(await page.locator('#reviewVersions :checked').inputValue(), 'a1');
-    assert.equal(await page.locator('#batchDesign').evaluate(el => el.closest('details').open), false);
+    assert.equal(await page.locator('.design-batch summary').count(), 0);
     assert.deepEqual(writes, ['/api/projects/test/inventory-scope']);
     assert.deepEqual(errors, []);
     console.log('PASS: design recovery, retries, review selection, and read-only behavior');

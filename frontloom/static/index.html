@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=99">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=100">
 </head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -431,16 +431,13 @@
       <p id="designActiveTask" class="design-help" role="status" aria-atomic="true"></p>
       <p id="designOperationError" class="design-help" role="status" aria-atomic="true"></p>
       <p id="designCoverage" role="status"></p>
-      <details class="design-batch">
-        <summary><span data-en="Batch generation">批量生图</span> <small id="designQueueCount"></small></summary>
+      <div class="design-batch">
         <div class="design-batch-menu design-surface">
-          <ol class="design-queue-picker" id="designQueueTargets" aria-label="出图清单"></ol>
           <p id="sharedBriefDesignHint" class="design-help" role="status"></p>
           <p id="designBatchHelp" class="design-help"></p>
-          <button class="quiet" id="arrangeImages" type="button" data-en="Plan multiple images">安排多页出图</button>
           <button class="primary" id="batchDesign" type="button" disabled aria-describedby="sharedBriefDesignHint designBatchHelp">为待生成内容单元批量生图</button>
         </div>
-      </details>
+      </div>
       <p id="designImportScope" class="design-help" role="status" aria-atomic="true"></p>
       <p id="designImportFeedback" class="design-help" role="status" aria-atomic="true"></p>
       </div>
@@ -824,5 +821,5 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=99"></script>
+<script type="module" src="/static/app.js?v=100"></script>
 </body></html>

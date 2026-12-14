@@ -37,18 +37,34 @@ def append(directory, record):
             safe = _safe_record(record)
             safe['timestamp'] = now.isoformat()
             line = (json.dumps(safe, ensure_ascii=False) + '\n').encode()
+            try:
+                cap = max(1, int(os.getenv('FRONTLOOM_RUN_LOG_MAX_BYTES', LIMIT)))
+            except ValueError:
+                cap = LIMIT
             part = 0
+            volumes = []
             for entry in directory.iterdir():
                 match = NAME.fullmatch(entry.name)
                 if match and match[1] < cutoff:
                     entry.unlink()
-                elif match and match[1] == today:
-                    part = max(part, int(match[2] or 0))
+                elif match:
+                    number = int(match[2] or 0)
+                    volumes.append((match[1], number, entry, entry.stat().st_size))
+                    if match[1] == today:
+                        part = max(part, number)
             stem = f'run-{today}'
             path = directory / (stem + (f'.{part}' if part else '') + '.jsonl')
-            if path.exists() and path.stat().st_size + len(line) > LIMIT:
+            if path.exists() and path.stat().st_size + len(line) > min(LIMIT, cap // 4):
                 part += 1
                 path = directory / f'{stem}.{part}.jsonl'
+            total = sum(size for _, _, _, size in volumes)
+            for _, _, entry, size in sorted(volumes):
+                if total + min(len(line), cap) <= cap:
+                    break
+                entry.unlink()
+                total -= size
+            if len(line) > cap:
+                return
             with os.fdopen(os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), 'ab') as output:
                 output.write(line)
     except (OSError, ValueError, TypeError):

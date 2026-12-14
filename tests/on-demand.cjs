@@ -97,9 +97,7 @@ const legacy = !!process.env.BASELINE;
    }
    if (!legacy && count===7) {
      await page.click('#designNav');
-     await page.click('.design-batch summary');
-     await page.click('#arrangeImages');
-     await page.waitForFunction(()=>project.analysis.image_plan?.length===7);
+     assert(await page.isVisible('#batchDesign'));
      const summary=await page.innerText('#designCoverage');
      assert.match(summary,/未出稿 7/);
      await page.click('#reviewNav');

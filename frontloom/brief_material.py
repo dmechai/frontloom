@@ -89,6 +89,8 @@ def materials(index, root, targets, all_pages):
                 raise HTTPException(409, f"旧项目的必需证据不可读或已变化：{n}。请重新盘点。") from exc
             versions[n] = index.files[n]["sha256"]
             excerpts[n] = {"path": n, "range": [0, len(text)], "sha256": versions[n], "content": text}
+            if len(targets) == 1 and n in page['sources']:
+                excerpts[n]['primary'] = True
         neighbors[page["id"]] = index.neighbors(page, pages, reasons)
     return versions, list(excerpts.values()), neighbors
 
@@ -106,6 +108,25 @@ def shared_context(project, targets, excerpts, style):
     }
 
 
+def page_excerpts(excerpts):
+    # 保留入口及样式全文，关联脚本仅提取首尾；完整文件仍参与版本核验。
+    result, seen = [], set()
+    for item in sorted(excerpts, key=lambda row: not row.get('primary')):
+        path, text = item['path'], item['content']
+        digest = item['sha256']
+        if digest in seen:
+            result.append({'path': path, 'same_content_sha256': digest})
+            continue
+        seen.add(digest)
+        if (item.get('primary') or path.lower().endswith(('.css', '.scss', '.sass', '.less', '.vue', '.html'))
+                or len(text) <= 1200):
+            result.append(item)
+        else:
+            for start, end in ((0, 800), (len(text) - 400, len(text))):
+                result.append({**item, 'range': [start, end], 'content': text[start:end]})
+    return result
+
+
 def document_context(project, page, neighbors, excerpts, style):
     analysis = project.get("analysis", {})
     page_context = {k: page[k] for k in ("title", "path", "panelId", "purpose", "uncertainties", "evidence", "evidence_refs",
@@ -119,6 +140,6 @@ def document_context(project, page, neighbors, excerpts, style):
         "design_system": analysis.get("design_system", {}),
         "shared_design_brief": page_rules(analysis.get("design_brief", ""), page, project["pages"]),
         "other_pages": [{k: p.get(k) for k in ("title", "path")} for p in project["pages"] if p.get("path") in neighbors],
-        "source_evidence_excerpts": excerpts,
+        "source_evidence_excerpts": page_excerpts(excerpts),
         "user_style_direction": style,
     }

@@ -113,6 +113,22 @@ assert.equal($('draftSharedDesignBrief').disabled,false);
   ws.project.pages[1].analysis_status='ready';
   run('renderPageBriefBatch()');
   assert.equal($('specRetryBatch').hidden,false);
+  const imageCalls=[];
+  views.workspace.serverModelConfigured=()=>true;
+  Object.assign(env,{relayReady:()=>false,persistDesignRules:async()=>{}, stopPlanWatch:noop, watchPlan:noop});
+  run(designSource.slice(designSource.indexOf('async function runDesignBatch('),designSource.indexOf('function renderPlanProgress(')));
+  for (const p of ws.project.pages) p.document='已复核';
+  env.api=async(path,opts)=>{
+    imageCalls.push(path);
+    if(path.endsWith('/run')) {assert.equal(opts.body.plan_id,'plan');return {status:'generating'};}
+    return {plan_id:'plan',image_plan:[{page_ids:['a']},{page_ids:['b']}]};
+  };
+  await run('runDesignBatch()');
+  assert.deepEqual(imageCalls,['/projects/p/image-plan','/projects/p/image-plan/run']);
+  ws.project.plan_run=null;
+  for (const p of ws.project.pages) p.document='';
+  env.api=async path=>{if(path.includes('/jobs/')) throw Object.assign(Error('失联'),{status:404});return {job_id:'old'};};
+  await assert.rejects(run("requestPageBrief('p','a')"),/重启.*继续起草/);
   run(`briefDrafts.set(briefKey('p','b'),'手稿');renderPageBriefBatch()`);
   assert.equal($('specRetryBatch').hidden,true);
   let attempts=0;

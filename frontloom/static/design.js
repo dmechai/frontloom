@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=99';
+  button, run, views} from './core.js?v=100';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=99';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=99';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=100';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=100';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -26,8 +26,6 @@ function renderDesignTargets() {
   const targetPage = ws.project.pages.find(page => page.id === picker.value);
   $('designTargetName').textContent = targetPage?.title || tr('尚未选择内容单元', 'No content unit selected');
   $('designTargetRecommendation').textContent = targetPage?.recommended ? tr('★ AI 推荐目标 · 可随时更换', '★ AI-recommended target · change any time') : targetPage ? tr('当前设计范围中的目标', 'Target in the current scope') : previous ? tr('原目标已不在当前范围。请返回调整范围，或明确更换目标。', 'Previous target is outside the current scope. Adjust scope or explicitly choose another target.') : tr('尚无 AI 推荐目标；请先完成文档并明确选择目标。', 'No AI-recommended target yet. Complete briefs and explicitly choose a target.');
-  const queue = $('designQueueTargets');
-  queue.replaceChildren(...imagePlanFor(ws.project).map(row => node('li', row.title)));
   if (findArtifact(ws.referenceId)?.page_id !== picker.value) ws.referenceId = undefined;
   if (!picker.value) setDesignInspector(false);
   clearPrompt();
@@ -1157,6 +1155,7 @@ $('importDesign').onchange = async () => {
 };
 function addDesignVersion(payload, artifact) {
   if (ws.project.id !== payload.project_id) return;
+  if (artifact.retired_ids) ws.project.artifacts = ws.project.artifacts.filter(item => !artifact.retired_ids.includes(item.id));
   ws.project.artifacts.push(artifact);
   if ($('designTarget').value === payload.page_id) ws.reviewedDesignId = artifact.id;
   renderArtifacts();
@@ -1177,37 +1176,26 @@ function renderCoverage() {
   for (const id of ['designCoverage','reviewCoverage']) views.delivery.implementationText(id, summary);
   const retry = ws.project?.plan_run?.status === 'failed';
   const busy = ws.generating || ws.watchingPlan?.unknown || ws.submittingPlan || planActive(ws.project?.plan_run);
-  $('batchDesign').closest('details').hidden = pages.length < 2 && !retry;
-  $('designQueueCount').textContent = tr(`未出稿 ${missing}`, `${missing} missing`);
-  const block = imageBlock(pages);
+  $('batchDesign').closest('.design-batch').hidden = pages.length < 2 && !retry;
+  const block = imageBlock(pages) || (!retry && !ws.project?.analysis?.inventory_confirmed ? tr('请先确认页面范围。','Confirm page selection.')
+    : !retry && !missing ? tr('所有页面已有设计稿。','All pages have designs.')
+    : !(views.workspace.serverModelConfigured('image') || relayReady('image')) ? tr('请先配置图片模型。','Configure the image model first.')
+    : busy ? tr('正在处理出图任务…','Processing designs…') : '');
+  $('designBatchHelp').classList.remove('hidden');
   if (block || ws.submittingPlan || $('designBatchHelp').dataset.blocked) {
     $('designBatchHelp').textContent = ws.submittingPlan ? tr('正在核查源码与页面版本…','Checking source and page versions…') : block;
     $('designBatchHelp').dataset.blocked = block || ws.submittingPlan ? '1' : '';
   }
-  $('arrangeImages').disabled = Boolean(busy || !missing || block || !ws.project?.analysis?.inventory_confirmed);
-  $('batchDesign').disabled = Boolean(busy || block || !imagePlanFor(ws.project).length || (!retry && (!ws.project?.analysis?.plan_version || ws.project?.plan_run)));
-  $('batchDesign').textContent = retry ? tr('重试未完成的图', 'Retry unfinished designs') : tr('开始生成缺少的图', 'Generate missing designs');
+  $('batchDesign').disabled = Boolean(busy || block);
+  $('batchDesign').textContent = retry ? tr('重试未完成的图', 'Retry unfinished designs') : tr(`一键生成缺少的 ${missing} 张图`, `Generate ${missing} missing designs`);
 }
-$('arrangeImages').onclick = () => run($('arrangeImages'), async () => {
-  const owner = ws.project;
-  await persistDesignRules();
-  if (owner !== ws.project) return;
-  const selected_page_ids = owner.pages.filter(p => p.selected).map(p => p.id);
-  const result = await api(`/projects/${enc(owner.id)}/image-plan`, json('POST', {selected_page_ids}));
-  if (owner !== ws.project) return;
-  Object.assign(owner.analysis, result);
-  owner.plan_run = null;
-  $('designBatchHelp').textContent = result.image_plan.filter(row => !row.skip).map(row => row.title).join('、');
-  views.workspace.renderAvailability();
-}, $('designBatchHelp'));
 $('batchDesign').onclick = () => run($('batchDesign'), runDesignBatch, $('designBatchHelp'));
 async function runDesignBatch() {
-  const owner = ws.project, a = owner?.analysis, plan = imagePlanFor(owner);
+  const owner = ws.project;
   await persistDesignRules();
-  if (owner !== ws.project || !plan.length || ws.submittingPlan || ws.watchingPlan?.unknown) return;
-  if (owner.plan_run && !['done','failed'].includes(owner.plan_run.status)) return;
-  if (owner.plan_run?.status === 'done') { location.hash = 'design'; return; }
-  const targets = plan.flatMap(row => row.page_ids).map(id => owner.pages.find(p => p.id === id));
+  if (owner !== ws.project || ws.submittingPlan || ws.watchingPlan?.unknown || planActive(owner.plan_run)) return;
+  const retry = owner.plan_run?.status === 'failed' && imagePlanFor(owner).length > 0;
+  const targets = owner.pages.filter(p => p.selected);
   const feedback = document.body.dataset.workspaceStage === 'inventory' ? $('inventoryHandoffHelp') : $('designBatchHelp');
   if (!(views.workspace.serverModelConfigured('image') || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
   const reason = imageBlock(targets);
@@ -1216,10 +1204,21 @@ async function runDesignBatch() {
   if (warning && !await frontloomConfirm(warning)) return;
   if (owner !== ws.project || ws.submittingPlan || imageBlock(targets)) return;
   stopPlanWatch();
-  ws.submittingPlan = a.plan_id;
-  let submissionError;
+  const a = owner.analysis;
+  ws.submittingPlan = 'preparing';
+  let submissionError, submitted = false;
   views.workspace.renderAvailability();
   try {
+    if (!retry) {
+      const selected_page_ids = targets.map(p => p.id);
+      const result = await api(`/projects/${enc(owner.id)}/image-plan`, json('POST', {selected_page_ids}));
+      if (owner !== ws.project) return;
+      Object.assign(a, result);
+      owner.plan_run = null;
+    }
+    const plan = imagePlanFor(owner);
+    ws.submittingPlan = a.plan_id;
+    submitted = true;
     const options = json('POST', {plan_id: a.plan_id, selected_page_ids: plan.flatMap(row => row.page_ids), language: ws.language, retry: owner.plan_run?.status === 'failed'});
     if (relayReady('text')) Object.assign(options.headers, relayHeaders('text'));
     const state = await api(`/projects/${enc(owner.id)}/image-plan/run`, options, 'image');
@@ -1230,7 +1229,7 @@ async function runDesignBatch() {
     watchPlan(owner.id, a.plan_id);
   } catch (e) {
     if (ws.project?.id !== owner.id || ws.project.analysis?.plan_id !== a.plan_id) return;
-    if (!e.status || e.status >= 500) watchPlan(owner.id, a.plan_id, true);
+    if (submitted && (!e.status || e.status >= 500)) watchPlan(owner.id, a.plan_id, true);
     else submissionError = e.message;
   } finally {
     ws.submittingPlan = undefined;

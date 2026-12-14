@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=99';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=100';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft} from './inventory.js?v=99';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft} from './inventory.js?v=100';
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;
@@ -50,6 +50,7 @@ function renderPageBriefBatch() {
   const hasPages = Boolean(ws.project?.pages.some(page => page.id && page.selected));
   button.disabled = Boolean(blocked || !eligible.length || !textReady || !sharedReady);
   retry.hidden = !eligible.some(page => report?.get(page.id)?.state === 'failed');
+  retry.textContent = tr('继续起草未完成的简报', 'Continue unfinished briefs');
   retry.disabled = button.disabled;
   $('specModelSettings').hidden = !missing.length || textReady;
   views.delivery.implementationText(button.id, ws.pageBriefBatchBusy
@@ -77,7 +78,14 @@ async function requestPageBrief(projectId, pageId) {
   let result = await api(url, json('POST', {language: ws.language}), 'text');
   while (result.job_id) {
     await new Promise(resolve => setTimeout(resolve, 2000));
-    result = await api(`${url}/jobs/${enc(result.job_id)}`, {cache: 'no-store'});
+    try {
+      result = await api(`${url}/jobs/${enc(result.job_id)}`, {cache: 'no-store'});
+    } catch (error) {
+      if (error.status === 404 || error.message.includes('任务中断')) {
+        throw new Error(tr('服务可能已重启，任务中断。已保存的简报保留，可继续起草。', 'Service may have restarted. Saved briefs are safe. Resume drafting.'));
+      }
+      throw error;
+    }
   }
   return result;
 }
@@ -99,8 +107,9 @@ async function draftSpecBatch(failedOnly, control) {
   ws.pageBriefBatchCompleted = 0;
   ws.pageBriefBatchTotal = targets.length;
   for (const page of targets) pageBriefGenerating.add(page.id);
-  try {
-    for (const page of targets) {
+  const queue = targets.values();
+  async function worker() {
+    for (const page of queue) {
       if (ws.project !== owner) break;
       const current = owner.pages.find(item => item.id === page.id && item.selected);
       const reason = draftBlock(current);
@@ -124,6 +133,9 @@ async function draftSpecBatch(failedOnly, control) {
       ws.pageBriefBatchCompleted++;
       if (ws.project === owner) views.workspace.renderAvailability();
     }
+  }
+  try {
+    await Promise.all([worker(), worker()]);
   } finally {
     ws.pageBriefBatchBusy = false;
     ws.pageBriefBatchProgress = '';
@@ -458,6 +470,14 @@ function briefEditor(page) {
   const error = node('p', inventoryBriefErrors.get(key) || '', 'briefs-error');
   error.id = 'inventoryBriefError';
   error.setAttribute('role', 'alert');
+  const restore = node('button', tr('恢复上一版到编辑框', 'Load previous version'), 'quiet workspace-control');
+  restore.type = 'button';
+  restore.onclick = () => {
+    if (restore.disabled || !page.previous_document) return;
+    text.value = page.previous_document;
+    text.oninput();
+    text.focus();
+  };
   const draftHelp = node('p', '', 'briefs-meta');
   draftHelp.id = 'inventoryPageModelHelp';
   const save = node('button', tr('保存页面简报', 'Save page brief'), 'primary workspace-control');
@@ -481,8 +501,11 @@ function briefEditor(page) {
     save.setAttribute('aria-busy', String(busy() && !ws.briefWrite.asDraft));
     const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
     const hasSavedBrief = Boolean(page.document?.trim());
+    restore.hidden = !page.previous_document;
+    restore.disabled = Boolean(locked || ws.briefWrite || dirty);
     draft.hidden = hasSavedBrief;
-    draft.textContent = busy() && ws.briefWrite.asDraft ? tr('正在起草…', 'Drafting…') : tr('起草本页简报', 'Draft this page brief');
+    const interrupted = ws.project?.brief_jobs?.[page.id]?.status === 'interrupted' || inventoryBriefErrors.get(key)?.includes('任务中断');
+    draft.textContent = busy() && ws.briefWrite.asDraft ? tr('正在起草…', 'Drafting…') : interrupted ? tr('继续起草', 'Resume drafting') : tr('起草本页简报', 'Draft this page brief');
     draft.disabled = Boolean(locked || ws.briefWrite || dirty || draftBlock(page));
     draftHelp.textContent = hasSavedBrief ? '' : sourcePending(page) ? draftBlock(page)
       : dirty ? tr('已保留手工草稿，可继续编辑或保存。', 'Your manual draft is kept. Continue editing or save it.')
@@ -576,7 +599,7 @@ function briefEditor(page) {
   save.onclick = () => write(false, save);
   draft.onclick = () => write(true, draft);
   const actions = node('div', '', 'button-row');
-  actions.append(draft, save);
+  actions.append(draft, restore, save);
   toolbar.append(heading, preview);
   footer.append(actions, status);
   editor.append(toolbar);
@@ -707,7 +730,7 @@ function restoreSpec(data, switched) {
     const job = data.brief_jobs?.[page.id];
     if (job?.status === 'running') requestAnimationFrame(() => followBrief(data, page, job));
     if (page.document?.trim()) report.delete(page.id);
-    else if (['failed','interrupted'].includes(job?.status)) report.set(page.id, {title:page.title, state:'failed', reason:job.status === 'interrupted' ? tr('任务中断，可重试','Interrupted, retry available') : report.get(page.id)?.reason});
+    else if (['failed','interrupted'].includes(job?.status)) report.set(page.id, {title:page.title, state:'failed', reason:job.status === 'interrupted' ? tr('服务重启或起草中断，可继续起草','Draft interrupted, resume available') : report.get(page.id)?.reason});
   }
   if (!ws.pageBriefBatchBusy) pageBriefBatchReports.set(id, report);
   if (switched) requestAnimationFrame(() => {

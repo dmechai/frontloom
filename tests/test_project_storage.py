@@ -114,9 +114,15 @@ def test_parallel_artifacts(workspace):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         saved = list(pool.map(save, range(8)))
-    assert len(app.project_record('p')['artifacts']) == 8
+    retained = {a['id'] for a in app.project_record('p')['artifacts']}
+    retired = {key for a in saved for key in a.get('retired_ids', [])}
+    assert len(retained) == 2 and len(retired) == 6
+    assert retained | retired == {a['id'] for a in saved}
     for i, artifact in enumerate(saved):
-        assert app.artifact_prompt('p', artifact['id'])['prompt'] == str(i)
+        path = app.workspace_data() / 'projects' / 'p' / artifact['filename']
+        assert path.exists() == (artifact['id'] in retained)
+        if path.exists():
+            assert app.artifact_prompt('p', artifact['id'])['prompt'] == str(i)
 
 
 def test_poll_only_stats_and_generation_rechecks_content(workspace, monkeypatch):

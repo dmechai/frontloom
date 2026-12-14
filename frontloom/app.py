@@ -1627,6 +1627,8 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
             raise HTTPException(409, '简报已更新，请核对最新内容后再保存。')
         page['document_stale'] = False
     if 'document' in payload and payload['document'] != page.get('document'):
+        if page.get('document'):
+            page['previous_document'] = page['document']
         page.pop('document_job_id', None)
         page['document_version'] = uuid4().hex
     page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document", "design_notes"}})
@@ -1853,9 +1855,11 @@ async def page_brief_status(project_id: str, page_id: str, job_id: str) -> dict[
         if state and state['id'] == job_id:
             if state['status'] == 'ready' and page.get('document_job_id') == job_id:
                 return {'document': page['document'], 'brief_revision': brief_revision(page, project['analysis'].get('design_brief', ''))}
+            if state['status'] == 'interrupted':
+                raise HTTPException(409, '服务重启或任务中断，起草未完成。已保存的简报保留，可继续起草。')
             raise HTTPException(409, '任务未完成或简报已有更新，请刷新核对后重试。')
     if job is None or job[0] != page_brief_owner(project_id, page_id):
-        raise HTTPException(404, "找不到简报生成任务，请刷新页面查看已保存内容，或重新生成。")
+        raise HTTPException(404, "服务可能已重启，起草任务中断或已过期。请核对已保存内容，可继续起草。")
     task = job[1]
     if not task.done():
         return accepted_page_brief(job_id)
@@ -1928,6 +1932,8 @@ def commit_document(project_id, project, page, page_id, content):
                    ('inventory_confirmed', 'confirmed_page_ids', 'scope_version', 'preservation_rules', 'creative_freedom', 'design_strictness'))):
         raise HTTPException(409, "The shared design brief changed while the model was working. Retry with the latest version.")
     check_plan_write(project_id)
+    if current.get('document') and content != current['document']:
+        current['previous_document'] = current['document']
     current.update(document=content, document_stale=False, document_version=uuid4().hex, document_job_id=brief_task_id.get())
     updates = {'pages': pages}
     if context := plan_step_context.get():
@@ -1936,7 +1942,8 @@ def commit_document(project_id, project, page, page_id, content):
         updates['plan_run'] = run
     with run_logs.measure('write_ms'):
         store(project_id, updates)
-    return {"document": content, "brief_revision": brief_revision(current, project_record(project_id).get("analysis", {}).get("design_brief", ""))}
+    return {"document": content, **({'previous_document': current['previous_document']} if current.get('previous_document') else {}),
+            "brief_revision": brief_revision(current, current_analysis.get('design_brief', ''))}
 
 
 def design_request(payload: GenerateInput) -> tuple[str, dict[str, Any], Path | None]:
@@ -2091,6 +2098,31 @@ async def import_design(project_id: str, page_id: str, request: Request, notes: 
     return save_artifact(project_id, page_id, bytes(content), prompt, "import", metadata)
 
 
+def retire_artifacts(project_id, project, page_ids):
+    rows = project['artifacts']
+    candidates = [a for pid in page_ids for a in [r for r in rows if r.get('page_id') == pid][:-2]]
+    if not candidates:
+        return []
+    try:
+        plan = implementation_plan_file(project_id).read_text(encoding='utf-8')
+    except FileNotFoundError:
+        plan = ''
+    except (OSError, UnicodeError):
+        return []
+    active = ((project.get('plan_run') or {}).get('completed') or {}).values()
+    retired = []
+    for item in candidates:
+        key = item.get('id') or ''
+        name = item.get('filename')
+        if (item.get('approved') or not re.fullmatch('[0-9a-f]{10}', key) or name != f'{key}.png'
+                or key in plan or key in active or any(other is not item and
+                    (other.get('id') == key or other.get('filename') == name) for other in rows)):
+            continue
+        retired.append(item)
+    project['artifacts'] = [item for item in rows if item not in retired]
+    return retired
+
+
 @project_storage.serialized
 def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, source: str, metadata: dict[str, Any]) -> dict[str, Any]:
     project = project_record(project_id)
@@ -2116,7 +2148,8 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     members = {p['id']: p for p in project.get('pages', [])}
     shared = (project.get('analysis') or {}).get('design_brief', '')
     artifact_records = [{**artifact, 'page_id': pid, 'brief_revision': brief_revision(members[pid], shared)} for pid in linked_page_ids]
-    project.setdefault("artifacts", []).extend(artifact_records)
+    project['artifacts'] = (project.get('artifacts') or []) + artifact_records
+    retired = retire_artifacts(project_id, project, linked_page_ids)
     updates = {"artifacts": project['artifacts']}
     if context := plan_step_context.get():
         check_plan_write(project_id)
@@ -2128,6 +2161,13 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     except Exception:
         (project_dir / filename).unlink(missing_ok=True)
         raise
+    if retired:
+        artifact['retired_ids'] = [item['id'] for item in retired]
+        for item in retired:
+            try:
+                (project_dir / item['filename']).unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning('旧设计稿清理失败', exc_info=True)
     return artifact_view(artifact) | {"url": f"/api/artifacts/{project_id}/{filename}"}
 
 
