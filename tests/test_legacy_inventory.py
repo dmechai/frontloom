@@ -31,6 +31,38 @@ def test_rediscovery_clears_only_isolated_legacy_plan_gaps(legacy):
     assert saved['mixed']['inventory_failed_candidates'] == mixed['inventory_failed_candidates']
 
 
+def test_rediscovery_deduplicates_candidates_by_route_and_preserves_saved_content(legacy):
+    legacy['pages'][0].update(stable_key='old-key', selected=True, document='# 已保存简报', design_notes='保留设计备注')
+    service.save_projects({'legacy': legacy})
+    candidates = [
+        {'stable_key': 'new-key', 'path': '/', 'route': '/', 'panelId': '', 'title': '最新标题'},
+        {'stable_key': 'duplicate-key', 'path': '/', 'route': '/', 'panelId': '', 'title': '重复标题'},
+    ]
+
+    service.publish_candidates('legacy', candidates, [], None, deep=True)
+    saved = service.project_record('legacy')
+    assert len(saved['pages']) == 1
+    assert saved['pages'][0]['id'] == 'home'
+    assert saved['pages'][0]['document'] == '# 已保存简报'
+    assert saved['pages'][0]['design_notes'] == '保留设计备注'
+
+
+def test_confirm_scope_skips_selected_source_read_when_pages_are_ready(legacy):
+    legacy['analysis'].update(on_demand=True, scope_version='scope', inventory_confirmed=True,
+                              confirmed_page_ids=['home'])
+    legacy['pages'][0].update(selected=True, analysis_status='ready', document='# 已保存简报')
+    legacy['source_read_status'] = {'state': 'ready', 'scope': 'selected'}
+    service.save_projects({'legacy': legacy})
+
+    result = service.confirm_scope(
+        'legacy', service.InventoryScopeInput(selected_page_ids=['home']), SimpleNamespace(headers={})
+    )
+
+    assert result['analyzing'] is False
+    assert (service.workspace_data(), 'legacy') not in service.analysis_jobs
+    assert service.project_record('legacy')['pages'][0]['analysis_status'] == 'ready'
+
+
 def confirm():
     service.confirm_scope('legacy', service.InventoryScopeInput(selected_page_ids=['home']), SimpleNamespace(headers={}))
     return service.project_record('legacy')

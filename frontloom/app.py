@@ -45,7 +45,7 @@ from .source_requests import DOCUMENT_LIMIT, ModelRun, digest, markdown, message
 # 保留原有应用导入入口，路由与业务流程在此组合。
 from .design_helpers import (
     brief_revision, page_preservation_rules, page_view, artifact_view, normalize_image_plan,
-    fallback_image_plan, discovered_pages, merge_discovered_pages, _token_constraints,
+    fallback_image_plan, discovered_pages, merge_discovered_pages, page_identity, _token_constraints,
     design_prompt, review_is_current, normalize_design_directions,
 )
 from .implementation_sources import (
@@ -509,10 +509,11 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
         raise HTTPException(409, '已更改范围，请重新查找。')
     cleared_plan_gap = clear_legacy_image_plan_warning(project, analysis)
     prior = project['pages']
-    known = {p.get('stable_key'): p for p in prior}
+    known = {p.get('stable_key'): p for p in prior if p.get('stable_key')}
+    known.update({page_identity(p): p for p in prior})
     pages = list(prior) if deep else []
     for page in discovered_pages(candidates, prior):
-        saved = known.get(page['stable_key'])
+        saved = known.get(page.get('stable_key')) or known.get(page_identity(page))
         if saved and deep:
             continue
         pages.append((saved or {}) | page | {'analysis_status': (saved or {}).get('analysis_status', 'pending'),
@@ -1495,7 +1496,8 @@ def confirm_scope(project_id, payload, request):
             return response | {'scope_version': analysis['scope_version'], 'analyzing': True}
         active.cancel()
     updates = {'analysis': analysis, 'pages': pages}
-    needs_selected_read = bool(analysis.get('on_demand'))
+    needs_selected_read = bool(analysis.get('on_demand') and any(
+        page.get('selected') and page.get('analysis_status') != 'ready' for page in pages))
     # change_scope 会删除计划和源码覆盖信息，先核对原始记录。
     if active is None and clear_legacy_image_plan_warning(project, analysis):
         updates.update(source_read_status=project['source_read_status'], inventory_gaps=[])

@@ -94,10 +94,25 @@ def fallback_image_plan(batch_plans, scoped, language):
 
 
 def discovered_pages(candidates, previous):
-    saved = {p.get("stable_key"): p for p in previous}
-    return [p | {"id": saved.get(p["stable_key"], {}).get("id") or uuid4().hex[:10],
-                 "selected": bool(saved.get(p["stable_key"], {}).get("selected")),
-                 "confidence": "discovered"} for p in candidates]
+    saved = {p.get("stable_key"): p for p in previous if p.get("stable_key")}
+    saved.update({page_identity(p): p for p in previous})
+    seen = set()
+    result = []
+    for candidate in candidates:
+        identity = page_identity(candidate)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        prior = saved.get(candidate.get("stable_key")) or saved.get(identity, {})
+        result.append(candidate | {"id": prior.get("id") or uuid4().hex[:10],
+                                   "selected": bool(prior.get("selected")),
+                                   "confidence": "discovered"})
+    return result
+
+
+def page_identity(page):
+    path = str(page.get("path") or page.get("route") or "/").strip()
+    return (path.rstrip("/") or "/", str(page.get("panelId") or "").strip())
 
 
 def merge_discovered_pages(candidates, previous, analysis_results=(), failed_keys=()):
