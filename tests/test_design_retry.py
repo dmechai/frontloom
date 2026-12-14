@@ -24,7 +24,7 @@ def test_image_retry_replays_reference_once(status):
         result = asyncio.run(app.request_design_image('https://example.com/images/edits', files={'image': ('ref.png', image, 'image/png')}))
         assert result.status_code == 200
         assert request.await_count == 2
-        sleep.assert_awaited_once_with(1)
+        sleep.assert_awaited_once_with(45)
 
 
 @pytest.mark.parametrize('status, attempts', [(502, 2), (503, 2), (504, 2), (400, 1), (401, 1), (403, 1), (429, 1), (500, 1)])

@@ -16,20 +16,14 @@ from uuid import uuid4
 
 IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "coverage", "__pycache__", ".cache", "vendor", "assets"}
 LOCK_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock", "Gemfile.lock"}
-# 本仓库的前端资源体积较大，且首行较短，盘点自身时跳过。
-FRONTLOOM_STATIC_BUNDLES = {
-    "frontloom/static/app.js", "frontloom/static/workspace.js",
-    "frontloom/static/core.js", "frontloom/static/inventory.js",
-    "frontloom/static/briefs.js", "frontloom/static/design.js",
-    "frontloom/static/review.js", "frontloom/static/delivery.js",
-    "frontloom/static/dom.js", "frontloom/static/test-bridge.js",
-    "frontloom/static/interaction-dialog.js", "frontloom/static/style.css",
-}
+from . import route_evidence
+
+MAX_RESOURCE_BYTES = 2 * 1024 * 1024
 MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 11
+VERSION = 12
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
 LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}
@@ -49,7 +43,7 @@ def source_paths(root, *, exclude=None, probe=False, excluded=None, metadata_onl
                     or any(term in name.lower() for term in ("secret", "credential", ".env", "id_rsa"))):
                 continue
             relative = path.relative_to(root).as_posix()
-            if name in LOCK_FILES or relative in FRONTLOOM_STATIC_BUNDLES:
+            if name in LOCK_FILES:
                 if excluded is not None:
                     excluded.add(relative)
                 continue
@@ -60,6 +54,10 @@ def source_paths(root, *, exclude=None, probe=False, excluded=None, metadata_onl
                 yield relative
                 continue
             try:
+                if suffix in SCRIPT | STYLE and path.stat().st_size > MAX_RESOURCE_BYTES:
+                    if excluded is not None:
+                        excluded.add(relative)
+                    continue
                 with path.open("rb") as source:
                     first_line = source.readline(MAX_FIRST_LINE_BYTES + 2)
                 if len(first_line.removesuffix(b"\r\n").removesuffix(b"\n")) > MAX_FIRST_LINE_BYTES:
@@ -147,8 +145,14 @@ class StepNavigation:
 class Markup(HTMLParser):
     void = set("area base br col embed hr img input link meta param source track wbr".split())
 
-    def __init__(self):
+    def __init__(self, text):
         super().__init__(convert_charrefs=True)
+        self.source = text
+        self.lines = [0] + [m.end() for m in re.finditer('\n', text)]
+        self.nodes = []
+        self.open_nodes = []
+        self.anchors = []
+        self.default = ''
         self.stack = []
         self.headings, self.panels, self.links, self.refs = [], {}, [], []
         self.ids, self.handlers, self.inline = [], [], []
@@ -172,6 +176,12 @@ class Markup(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict((key, val or "") for key, val in attrs)
         identifier = a.get("id", "")
+        line, col = self.getpos()
+        start = self.lines[line-1] + col
+        node = [start, start + len(self.get_starttag_text()), tag, identifier, a.get('class', '').split()]
+        self.nodes.append(node)
+        if a.get('data-default-route'):
+            self.default = a['data-default-route']
         panel = a.get("data-panel-id") or a.get("panelid") or (
             identifier if (a.get("role") == "tabpanel" or "data-panel" in a or
                            (tag in {"section", "main", "article", "div"} and identifier.lower().endswith("panel"))) else "")
@@ -203,16 +213,17 @@ class Markup(HTMLParser):
             if a.get("aria-controls"):
                 self.route_controls[href] = a["aria-controls"].split()
             if label or href.startswith("#/"):
-                self.hash_routes[href] = label or href[1:]
+                self.hash_routes[href] = label or self.hash_routes.get(href, '')
             else:
                 canonical = a.get("data-inventory-alias-for", "").strip()
                 if canonical != href and re.fullmatch(r"#[\w/-]+", canonical):
                     self.hash_aliases[href] = canonical
             nav = next((item for _, _, _, item in reversed(self.stack) if isinstance(item, StepNavigation)), None)
+            current = a.get('aria-current')
+            entry = StepLink(href, current == 'step' or bool(nav and nav.legacy_workspace and current == 'location'),
+                             a.get('aria-label', '').strip())
+            self.anchors.append((entry, a.get('aria-labelledby', '').split()))
             if nav is not None:
-                current = a.get("aria-current")
-                is_step = current == "step" or (nav.legacy_workspace and current == "location")
-                entry = StepLink(href, is_step, a.get("aria-label", "").strip())
                 nav.links.append(entry)
         if tag in {"a", "router-link", "link", "navlink"} and href and not external(href):
             if tag == "link" and ("stylesheet" in a.get("rel", "") or PurePosixPath(href.split("?")[0]).suffix in STYLE):
@@ -225,6 +236,7 @@ class Markup(HTMLParser):
             if attr.startswith("on") and value:
                 self.handlers.extend(re.findall(r"\b([\w$]+)\s*\(", value))
         if tag not in self.void:
+            self.open_nodes.append(node)
             self.stack.append((tag, panel, a.get("role", ""), entry))
             self.label_stack.append((tag, identifier))
             self.control_stack.append((tag, a.get("aria-controls", "").split()))
@@ -237,7 +249,7 @@ class Markup(HTMLParser):
             for link in nav.links:
                 if link.href.lower().endswith("panel") or link.href in self.hash_aliases:
                     continue
-                self.hash_routes.setdefault(link.href, link.label or " ".join(link.text) or link.href[1:])
+                self.hash_routes.setdefault(link.href, '')
             if nav.legacy_workspace:
                 targets = {link.href for link in nav.links} & self.hash_routes.keys()
                 for alias, canonical in LEGACY_WORKSPACE_ALIASES.items():
@@ -255,6 +267,11 @@ class Markup(HTMLParser):
     def handle_endtag(self, tag):
         for i in range(len(self.stack)-1, -1, -1):
             if self.stack[i][0] == tag:
+                line, col = self.getpos()
+                end = self.source.find('>', self.lines[line-1] + col) + 1
+                for node in self.open_nodes[i:]:
+                    node[1] = max(node[1], end)
+                del self.open_nodes[i:]
                 del self.stack[i:]
                 del self.label_stack[i:]
                 del self.control_stack[i:]
@@ -326,7 +343,7 @@ def structure(name, text):
     embedded = ""
     parser = None
     if suffix in {".html", ".jsx", ".tsx", ".vue", ".svelte"}:
-        parser = Markup()
+        parser = Markup(text)
         # JSX 中的泛型不是 HTML；只分析看起来像标记的输入。
         try:
             parser.feed(text)
@@ -342,24 +359,30 @@ def structure(name, text):
             label = " ".join(" ".join(parser.id_text.get(ref, [])) for ref in label_refs).strip()
             if label and (not parser.panels.get(panel) or len(parser.panels.get(panel, "")) < 4):
                 parser.panels[panel] = label
-        for href, targets in parser.route_controls.items():
-            semantic = ""
-            for target in targets:
-                target_label_refs = parser.id_label_refs.get(target, [])
-                semantic = (parser.panels.get(target) or parser.id_aria_labels.get(target) or
-                            " ".join(" ".join(parser.id_text.get(ref, [])) for ref in target_label_refs) or
-                            " ".join(parser.id_text.get(target, [])))
-                if semantic.strip():
-                    break
-            if len(semantic.strip()) > 3:
-                parser.hash_routes[href] = semantic.strip()
+        parser.collect_step_routes()
+        for link, refs_for_label in parser.anchors:
+            href = link.href
+            targets = parser.route_controls.get(href, [href[1:]])
+            if href not in parser.hash_routes and not (href in parser.route_controls and set(targets).intersection(parser.ids)):
+                continue
+            accessible = ' '.join(' '.join(parser.id_text[r]) for r in refs_for_label).strip()
+            container = next((parser.panels.get(t) or parser.id_aria_labels.get(t) or
+                              ' '.join(' '.join(parser.id_text[r]) for r in parser.id_label_refs.get(t, []))
+                              for t in targets if t in parser.ids), '')
+            parser.hash_routes[href] = (parser.hash_routes.get(href) or accessible or link.label or
+                                        ' '.join(link.text) or container or href[1:])
+        if parser.hash_routes:
+            info.update(route_evidence.dom(parser))
+        if suffix == '.html':
+            refs.extend(re.findall(r'''{%\s*(?:extends|include)\s+['"]([^'"]+\.html)['"]''', text))
         embedded = "\n".join(parser.inline)
     if suffix in SCRIPT or embedded:
         js = text if suffix in SCRIPT else embedded
         imports, mounts, nav, selectors, functions = script_fields(js)
         refs.extend(imports)
         links.extend(nav)
-        info.update(selectors=distinct(selectors), functions=distinct(functions))
+        info.update(selectors=distinct(selectors), functions=distinct(functions),
+                    defaults=info.get('defaults', []) + route_evidence.defaults(js))
     if suffix in STYLE or embedded or suffix in {".vue", ".svelte"}:
         for ref in CSS_REF.findall(text if suffix != ".html" else embedded):
             if not external(ref) and not ref.startswith("#") and PurePosixPath(ref.split("?")[0]).suffix.lower() in STYLE | {""}:
@@ -374,13 +397,16 @@ def structure(name, text):
             if tpl:
                 refs.append(tpl[1])
                 mounts.append((m[1], tpl[1]))
+    if suffix in SCRIPT | STYLE:
+        if suffix in STYLE:
+            info['hidden_ids'] = re.findall(r'(?m)^\s*#([\w-]+)\s*\{\s*display:\s*none\b', text)
+        info['blocks'] = route_evidence.blocks(text, suffix in STYLE)
     if parser is not None:
         # 只有在标记中明确归属面板、且没有全局引用的字面引用才缩小范围。
         info["ref_scopes"] = {ref: sorted(scopes) for ref, scopes in parser.ref_scopes.items()
                               if "" not in scopes and ref not in refs}
         info["panel_scopes"] = parser.panel_scopes
         info["panel_in_main"] = parser.panel_in_main
-        parser.collect_step_routes()
         info["hash_routes"] = parser.hash_routes
         info["hash_aliases"] = {alias: canonical for alias, canonical in parser.hash_aliases.items()
                                 if canonical in parser.hash_routes and alias not in parser.hash_routes}
@@ -530,6 +556,10 @@ class Index:
         for name, info in self.files.items():
             own = file_route(name)
             routes = sorted(self.mounts.get(name, ())) or ([own] if own else [])
+            if not self.mounts.get(name) and name.endswith('.html') and any(
+                    parent.endswith('.html') for parent in self.reverse.get(name, ())):
+                continue
+            default = route_evidence.canonical(self.files, name)
             panels = info.get("panels") or {"": ""}
             # 有标题及主内容区的文档提供主路由证据，即使本地索引也发现了页内面板。
             if info.get("title") and any(self.interior_panel(info, panel) for panel in panels):
@@ -537,8 +567,13 @@ class Index:
             for path in routes:
                 for fragment, label in info.get("hash_routes", {}).items():
                     if "#" not in path:
-                        entries.append({"route": path + fragment, "panelId": "", "title": label, "sources": [name]})
+                        item = {"route": path + fragment, "panelId": "", "title": label, "sources": [name]}
+                        if fragment == default and path == '/':
+                            item['aliases'] = [path]
+                        entries.append(item)
                 for panel, title in panels.items():
+                    if default and path == '/' and not panel:
+                        continue
                     semantic = title or info.get("panels", {}).get(panel)
                     if panel and not semantic:
                         semantic = next((value for key, value in info.get("panels", {}).items() if key == panel), "")
@@ -557,7 +592,7 @@ class Index:
     def selection(self, page, pages):
         """显式路由挂载是边界，而非把 router 的所有 import 都当作共享依赖。"""
         roots = set(page["sources"])
-        reasons, gaps = {}, []
+        reasons, gaps = route_evidence.Selection(), []
         route_key = page["route"]
         other_roots = {n for p in pages if p["route"] != route_key for n in p["sources"]} - roots
         foreign = set(other_roots)
@@ -578,8 +613,10 @@ class Index:
         ids = {page.get("panelId", "")} - {""}
         handlers = set()
         for n in roots:
-            ids.update(self.files.get(n, {}).get("ids", []))
-            handlers.update(self.files.get(n, {}).get("handlers", []))
+            info = self.files.get(n, {})
+            scope = info.get('regions', {}).get('#' + route_key.partition('#')[2], info)
+            ids.update(scope.get('ids', []))
+            handlers.update(scope.get('handlers', []))
         for n, info in self.files.items():
             if n not in foreign and (ids.intersection(info.get("selectors", [])) or handlers.intersection(info.get("functions", []))):
                 queue.append((n, "反向事件绑定"))
@@ -607,6 +644,7 @@ class Index:
                         queue.append((parent, "导航挂载：" + n))
         if not roots:
             gaps.append({"path": route_key, "reason": "没有可核对的源文件"})
+        route_evidence.restrict(self.files, roots, route_key, reasons, gaps)
         return reasons, gaps
 
     def neighbors(self, page, pages, paths):

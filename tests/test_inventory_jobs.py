@@ -160,7 +160,7 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('legacy_markup', [False, True])
-def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(tmp_path, monkeypatch, legacy_markup):
+def test_frontloom_inventory_recovers_large_source_timeout_for_six_routes(tmp_path, monkeypatch, legacy_markup):
     pid = 'frontloom-shell'
     root = tmp_path / 'source'
     root.mkdir()
@@ -210,14 +210,14 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(
         saved = service.get_project(pid)
         assert saved['source_read_status']['state'] == 'ready'
         assert {page['path'] for page in saved['pages']} == {
-            '/', '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation',
+            '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation',
         }
         assert all(page['analysis_status'] == 'ready' for page in saved['pages'])
         assert len(saved['inventory_skipped_panels']) == 10
         assert {item['path'] for item in saved['inventory_skipped_panels']} >= {
             '/#connectPanel', '/#pagesPanel', '/#implementationSkippedPanel',
         }
-        assert {item['path']: item['canonical_path'] for item in saved['inventory_skipped_routes']} == aliases
+        assert {item['path']: item['canonical_path'] for item in saved['inventory_skipped_routes']} == aliases | {'/': '/#setup'}
         assert not saved['inventory_incomplete_candidates']
         assert oversized
         assert recovered == {ref + '.split1' + suffix for ref in oversized for suffix in 'ab'}

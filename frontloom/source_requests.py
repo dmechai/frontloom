@@ -1,6 +1,7 @@
 """业务层的文本预算和观测。渠道、协议与重试仍完全交给调用方的 chat。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -74,22 +75,36 @@ class ModelRun:
         self.count += 1
         if self.before_part:
             self.before_part(self.count)
+        queued = time.monotonic()
+        batch = self.count
+        limiter = None
+        if limit == DOCUMENT_LIMIT:
+            loop = asyncio.get_running_loop()
+            limiter = getattr(loop, '_frontloom_documents', None)
+            if limiter is None:
+                limiter = loop._frontloom_documents = asyncio.Semaphore(2)
+            await limiter.acquire()
         started = time.monotonic()
+        timings = dict(batch=batch, queue_ms=round((started-queued)*1000))
         try:
             result = await self.send(msg)
             if not isinstance(result, str) or not result.strip():
                 raise HTTPException(502, "本批没有收到有效模型正文。")
         except BaseException as exc:
             self.log(stage=stage, page=page, input_bytes=n, elapsed_ms=round((time.monotonic()-started)*1000),
-                     error_type=type(exc).__name__, status=getattr(exc, "status_code", None))
+                     error_type=type(exc).__name__, status=getattr(exc, "status_code", None),
+                     model_ms=round((time.monotonic()-started)*1000), **timings)
             raise
+        finally:
+            if limiter:
+                limiter.release()
         end = time.monotonic()
         elapsed = round((end-started)*1000)
         if self.first_upper is None:
             self.first_upper = round((end-self.started)*1000)
         # 当前渠道返回完整正文；这是首字耗时上界，不冒充流事件观测。
         self.log(stage=stage, page=page, input_bytes=n, elapsed_ms=elapsed, first_text_upper_ms=elapsed,
-                 operation_first_text_upper_ms=self.first_upper)
+                 operation_first_text_upper_ms=self.first_upper, model_ms=elapsed, **timings)
         return result
 
     def finish(self):
@@ -179,15 +194,25 @@ def context_parts(value, fits):
 async def markdown(run, stage, system, context, page=""):
     nominal = messages(system, context)
     if size(nominal) <= DOCUMENT_LIMIT:
+        run.log(stage=stage, page=page, batches=1, compressed_bytes=size(nominal))
         return await run.call(stage, DOCUMENT_LIMIT, nominal, page)
     # 长原文按有来源的章节拆开；每项要求恰好进入一个批次，不递归压缩用户原文。
     system += (" 本次只写所给章节涉及的内容，不补写其他章节。field 和 range 标明在原文中的位置。"
                "保留本片中的强制约束、用户编辑、具体值和证据引用；不要重复标题和通用引言。")
     render = lambda rows: messages(system, {"sections": rows})
     fits = lambda rows: size(render(rows)) <= DOCUMENT_LIMIT
+    parts = list(batches(context_parts(context, fits), fits))
+    run.log(stage=stage, page=page, batches=len(parts), compressed_bytes=size(nominal))
     drafts = []
-    for batch in batches(context_parts(context, fits), fits):
-        drafts.append(await run.call(stage, DOCUMENT_LIMIT, render(batch), page))
+    for i in range(0, len(parts), 2):
+        tasks = [asyncio.create_task(run.call(stage, DOCUMENT_LIMIT, render(batch), page))
+                 for batch in parts[i:i+2]]
+        try:
+            drafts.extend(await asyncio.gather(*tasks))
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     # 可无损携带全部章节时再统一行文；否则保留各章，不能用最后一批替代整份文档。
     merge = messages(system.split(" 本次只写")[0] + " 合并以下全部章节，保留每条用户约束及证据，不新增要求。",
                      {"chapters": drafts})

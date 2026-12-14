@@ -29,7 +29,8 @@ def inventory_reply(messages, inventory, features):
 
 class WorkspaceTests(unittest.TestCase):
     def test_workspace_module_graph(self):
-        from frontloom.source_index import FRONTLOOM_STATIC_BUNDLES
+        from frontloom.source_index import source_paths
+        admitted = set(source_paths(Path(module.__file__).parents[1]))
 
         static = Path(module.__file__).parent / "static"
         markup = (static / "index.html").read_text()
@@ -42,7 +43,7 @@ class WorkspaceTests(unittest.TestCase):
             if name in visited:
                 return
             if not name.startswith("vendor/"):
-                self.assertIn(f"frontloom/static/{name}", FRONTLOOM_STATIC_BUNDLES)
+                self.assertIn(f"frontloom/static/{name}", admitted)
             source = (static / name).read_text()
             for url in re.findall(r'''^import\s+(?:[^;]+?\s+from\s+)?['"]\./([^'"]+)['"]''', source, re.M):
                 dependency, _, version = url.partition("?v=")

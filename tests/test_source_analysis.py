@@ -115,7 +115,7 @@ def test_source_paths_exclude_bundles_dependency_directories_and_lock_files(tmp_
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
-    expected = {'public/index.html', 'static/index.html', 'static/app.js', 'static/boundary.js'}
+    expected = {'frontloom/static/app.js', 'frontloom/static/style.css', 'public/index.html', 'static/index.html', 'static/app.js', 'static/boundary.js'}
     assert set(source_paths(tmp_path, probe=probe)) == (expected if probe else expected | {'package.json'})
 
 
@@ -608,7 +608,7 @@ def test_semantic_page_and_controlled_panel_titles_precede_short_labels_and_site
     info = Index.scan(tmp_path).files['index.html']
     assert info['panels']['inventoryPanel'] == '源码盘点'
     assert info['panels']['implementationChecksPanel'] == '检查结果'
-    assert info['hash_routes']['#inventory'] == '源码盘点'
+    assert info['hash_routes']['#inventory'] == '盘点'
     assert next(row for row in Index.scan(tmp_path).entries() if row['panelId'] == 'inventoryPanel')['title'] == '源码盘点'
 
 

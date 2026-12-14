@@ -5,7 +5,7 @@ import json
 from hashlib import sha256
 from typing import Any
 from uuid import uuid4
-from . import project_storage
+from . import brief_material, project_storage
 from fastapi import HTTPException
 
 
@@ -104,14 +104,35 @@ def discovered_pages(candidates, previous):
             continue
         seen.add(identity)
         prior = saved.get(candidate.get("stable_key")) or saved.get(identity, {})
+        if not prior:
+            prior = next((saved[(alias, '')] for alias in candidate.get('aliases') or [] if (alias, '') in saved), {})
         candidate_title = str(candidate.get("title") or "").strip()
         prior_title = str(prior.get("title") or "").strip()
         # A rediscovery may refresh evidence, but a terse fallback must not erase a semantic title.
-        title = prior_title if len(prior_title) > len(candidate_title) and len(prior_title) > 3 else candidate_title
+        title = prior_title if not candidate.get('route_named') and len(prior_title) > len(candidate_title) and len(prior_title) > 3 else candidate_title
         result.append(candidate | {"title": title, "id": prior.get("id") or uuid4().hex[:10],
                                    "selected": bool(prior.get("selected")),
                                    "confidence": "discovered"})
     return result
+
+
+def preserve_aliases(pages, prior, artifacts, skipped):
+    """保留仍有关联的历史页，原 ID 供已有设计稿继续引用。"""
+    linked = {item.get('page_id') for item in artifacts or []}
+    linked.update(key for item in artifacts or [] for key in item.get('page_ids') or [])
+    aliases = {path: p for p in pages for path in p.get('aliases') or []}
+    current = {p['id'] for p in pages}
+    history = []
+    for old in prior:
+        target = aliases.get(old.get('path'))
+        if not target or old['id'] in current or old.get('panelId'):
+            continue
+        if old.get('document') or old.get('design_notes') or old['id'] in linked or old.get('selected'):
+            history.append(old | {'merged_into': target['id']})
+            for item in skipped:
+                if item.get('path') == old['path']:
+                    item['reason'] += '，已保留旧页和关联成果，请核对选择及历史版本'
+    return history
 
 
 def page_identity(page):
@@ -120,6 +141,7 @@ def page_identity(page):
 
 
 def merge_discovered_pages(candidates, previous, analysis_results=(), failed_keys=()):
+    previous_by_id = {page['id']: page for page in previous}
     previous_by_key = {page.get("stable_key"): page for page in previous if page.get("stable_key")}
     result_by_key = {page.get("stable_key"): page for page in analysis_results if page.get("stable_key")}
     failed_keys = set(failed_keys)
@@ -127,7 +149,11 @@ def merge_discovered_pages(candidates, previous, analysis_results=(), failed_key
     matched_ids = set()
     for discovered in discovered_pages(candidates, previous):
         stable_key = discovered.get("stable_key")
-        saved = previous_by_key.get(stable_key, {})
+        saved = previous_by_key.get(stable_key) or previous_by_id.get(discovered['id'], {})
+        if saved.get('analysis_status') == 'ready' or (saved.get('source_coverage') or {}).get('complete'):
+            merged.append(saved)
+            matched_ids.add(saved['id'])
+            continue
         result = result_by_key.get(stable_key, {})
         page = saved | discovered | result
         if saved:
@@ -165,7 +191,7 @@ def _token_constraints(tokens: dict[str, Any]) -> str:
     return "Apply these design tokens consistently:\n" + "\n".join(lines) if lines else ""
 
 
-def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
+def design_prompt(project: dict[str, Any], page_id: str, notes: str, page_ids=()) -> str:
     page = next((p for p in project.get("pages", []) if p["id"] == page_id), None)
     if page is None:
         raise HTTPException(404, "Page not found")
@@ -174,6 +200,18 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     analysis = project.get("analysis", {})
     scope_instruction = f"Focused page redesign only: {analysis.get('target_page', '')}. Do not redesign other screens; preserve their shared visual language." if analysis.get("scope") == "single" else ""
     design_system = analysis.get("design_system", {})
+    by_id = {p['id']: p for p in project['pages']}
+    modules = [by_id[key] for key in dict.fromkeys([page_id, *page_ids]) if key in by_id]
+    shared = brief_material.compact_rules(analysis, page, project['pages'])
+    briefs = []
+    for module in modules:
+        excerpt = brief_material.visual_excerpt(module.get('document', ''), 6800 // len(modules))
+        briefs.append(module['title'] + '\n' + excerpt)
+        if page_ids and module.get('design_notes') and module['design_notes'] != notes:
+            briefs.append(module['design_notes'])
+        if module is not page:
+            briefs.append(json.dumps(page_preservation_rules(project, module), ensure_ascii=False))
+    functional = '\n'.join(briefs)
     approved_page_context = [
         {"page": other.get('title', ''), "design_notes": project_storage.notes(item, other)[:700]}
         for item in project.get("artifacts", []) if item.get("approved") and item.get("page_id") != page_id
@@ -181,10 +219,10 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
     ]
     return "\n\n".join(filter(None, [
         f"Render a production-quality frontend UI screenshot for '{page['title']}' at desktop resolution (1536×1024 px). Use realistic representative content, not lorem ipsum or placeholders.",
-        f"Shared visual contract (source of truth for all shared controls and tokens):\n{analysis.get('design_brief', '')}",
+        f"Shared visual contract (source of truth for all shared controls and tokens):\n{brief_material.visual_excerpt(shared, 4900)}",
         "Follow the shared visual contract exactly for all shared elements.",
         scope_instruction,
-        f"Functional brief (implement every requirement):\n{page['document']}",
+        f"Functional brief:\n{functional}",
         f"Preservation rules (hard requirements for this page):\n{json.dumps(page_preservation_rules(project, page), ensure_ascii=False)}",
         f"Approved page-specific exceptions to the shared contract: {json.dumps(page.get('design_overrides', []), ensure_ascii=False)}",
         f"Creative freedom (areas open to redesign):\n{analysis.get('creative_freedom', '')}",

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .source_index import CODE_EXTENSIONS, address, distinct, file_route, load_json, route, save_json
+from .source_index import VERSION, CODE_EXTENSIONS, address, distinct, file_route, load_json, route, save_json
 from .source_requests import (
     BODY_LIMIT, SOURCE_LIMIT, STRUCTURE_LIMIT, batches, context_parts, digest,
     dump, messages, parse_json, size, slices,
@@ -24,12 +24,12 @@ def gap_detail(gaps):
 
 
 class Attempt:
-    """仅续用未完成的一轮。同任务、渠道和源码版本才可复用已核对的页，成功后下一轮冷读。"""
+    """同任务与同渠道复用已完整核验的区间，失效由规则和证据版本决定。"""
     def __init__(self, directory, identity):
         self.directory = directory
         self.manifest = directory / "attempt.json"
         prev = load_json(self.manifest)
-        self.token = prev["token"] if prev.get("pending") and prev.get("identity") == identity else uuid4().hex
+        self.token = prev["token"] if prev.get("identity") == identity and prev.get('token') else uuid4().hex
         self.state = {"token": self.token, "identity": identity, "pending": True}
         save_json(self.manifest, self.state)
 
@@ -158,10 +158,24 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     # 本地条目也用于核对模型候选，先校验再引用，合并时仍保持模型在前。
     local = [checked(row, "本地", n) for n, row in enumerate(local, 1)]
 
+    aliases = {alias: row['route'] for row in local for alias in row.get('aliases', [])}
+    for alias, canonical in aliases.items():
+        if skipped is not None:
+            skipped.append(dict(kind='route_alias', path=alias, title='默认入口', canonical_path=canonical,
+                                reason=f'默认入口已合并到 {canonical}'))
     for n, row in enumerate(proposed, 1):
-        add(checked(row, "模型汇总", n, local), "模型汇总", n)
+        candidate = checked(row, "模型汇总", n, local)
+        if not candidate['panelId'] and normalized_route(index, candidate['route']) in aliases:
+            continue
+        add(candidate, "模型汇总", n)
     for n, row in enumerate(local, 1):
         add(row, "本地", n)
+        if not row['panelId']:
+            path = normalized_route(index, row['route'])
+            if row.get('aliases'):
+                merged[path, '']['aliases'] = row['aliases']
+            if '#' in path:
+                merged[path, ''].update(title=row['title'], route_named=True, sources=sorted(row['sources']))
 
     # 必须有来自同一个索引文件的主路由和面板证据。模型补提名的同一面板
     # 已在上面合并来源，此处只计一次。
@@ -169,6 +183,9 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     for row in local:
         if not row["panelId"]:
             roots.setdefault(normalized_route(index, row["route"]), set()).update(row["sources"])
+    for row in local:
+        for alias in row.get('aliases', []):
+            roots.setdefault(alias, set()).update(row['sources'])
     local_routes = {(normalized_route(index, row["route"]), name)
                     for row in local if not row["panelId"] for name in row["sources"]}
     local_paths = {path for path, _ in local_routes}
@@ -450,7 +467,7 @@ class SourceCache:
         self.inflight = {}
 
     def _key(self, chunk, task):
-        return digest([chunk["path"], chunk["range"], chunk["content"], task])
+        return digest([VERSION, chunk["path"], chunk["range"], chunk["content"], task])
 
     def _file(self, key):
         return self.directory / (key + ".json")
@@ -671,7 +688,11 @@ def coverage_for(index, reasons, gaps):
     for n, why in reasons.items():
         info = index.files.get(n, {})
         length = info.get("length", 0)
-        files[n] = {"reason": why, "sha256": info.get("sha256"), "required": [[0, length]] if length else [], "read": []}
+        full = [[0, length]] if length else []
+        required = getattr(reasons, 'ranges', {}).get(n, full)
+        files[n] = {"reason": why, "sha256": info.get("sha256"), "required": required, "read": []}
+        if required != full:
+            files[n]['outside_route'] = subtract(full, required)
     return {"unit": "Unicode 字符，左闭右开；行号从 1 起", "files": files, "gaps": list(gaps), "complete": False}
 
 
@@ -730,15 +751,19 @@ def chunks_for(index, root, reasons, fits):
         def part(a, b):
             return {"ref": f"{num}:{a}:{b}", "path": name, "range": [a, b],
                     "lines": [1+bisect.bisect_left(starts, a), 1+bisect.bisect_left(starts, b-1)], "content": text[a:b]}
-        for a, b in slices(text, lambda a, b: fits([part(a, b)]), overlap=160):
-            yield part(a, b)
+        for start, stop in getattr(reasons, 'ranges', {}).get(name, [[0, len(text)]]):
+            for a, b in slices(text[start:stop], lambda a, b: fits([part(start+a, start+b)]), overlap=160):
+                yield part(start+a, start+b)
 
 
 async def analyze_page(run, index, root, page, pages, task, attempt, source_cache=None, request_limiter=None,
                        deadline=None):
     reasons, gaps = index.selection(page, pages)
     coverage = coverage_for(index, reasons, gaps)
-    version = digest([page, coverage, task])
+    if getattr(reasons, 'uncertain', []):
+        page = page | {'uncertainties': distinct((page.get('uncertainties') or []) + reasons.uncertain)}
+        coverage['pending_confirmation'] = reasons.uncertain
+    version = digest([VERSION, page, coverage, task])
     reports = []
     started = time.monotonic()
     candidate = page.get("stable_key", page.get("path", ""))
@@ -860,7 +885,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                                 f"{first['detail']} 未核实区间：{first['path']}:{first['range']}")
         if coverage["gaps"] or not reports:
             raise HTTPException(422, "没有完整、可核查的页面源码：" + (gap_detail(coverage["gaps"]) or page["path"]))
-        coverage["complete"] = True
+        coverage["complete"] = not coverage.get('pending_confirmation')
         item = {**page, **{key: distinct(v for r in reports for v in r["facts"].get(key, [])) for key in FACTS},
                 "purpose": "；".join(distinct(r["facts"]["purpose"] for r in reports if r["facts"].get("purpose"))),
                 "evidence": list(reasons), "evidence_refs": [{k: v for k, v in r.items() if k != "facts"} for r in reports],
