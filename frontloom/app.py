@@ -260,6 +260,11 @@ class InventoryScopeInput(BaseModel):
     selected_page_ids: list[str] = Field(min_length=1, max_length=50)
 
 
+class PageSelectionInput(BaseModel):
+    page_ids: list[str] = Field(min_length=1, max_length=1000)
+    selected: bool
+
+
 class GenerateInput(BaseModel):
     project_id: str
     page_id: str
@@ -1546,6 +1551,33 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
     page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document", "design_notes"}})
     store(project_id, {"pages": project["pages"]})
     return page_view(page, project.get("analysis", {}).get("design_brief", ""))
+
+
+@app.post("/api/projects/{project_id}/page-selection")
+@project_storage.serialized
+def update_page_selection(project_id: str, payload: PageSelectionInput) -> dict[str, Any]:
+    project = project_record(project_id)
+    page_ids = list(dict.fromkeys(payload.page_ids))
+    if len(page_ids) != len(payload.page_ids):
+        raise HTTPException(422, "Duplicate page IDs are not allowed.")
+    pages = project.get("pages", [])
+    by_id = {page.get("id"): page for page in pages}
+    if any(page_id not in by_id for page_id in page_ids):
+        raise HTTPException(422, "One or more pages do not belong to this project.")
+    changed = [page for page in pages if page["id"] in page_ids and bool(page.get("selected")) != payload.selected]
+    updates: dict[str, Any] = {}
+    if changed and (project.get("analysis") or {}).get("scope"):
+        analysis = project.get("analysis") or {}
+        if job_key(project_id) in plan_jobs:
+            raise HTTPException(409, '请先停止批量出图。')
+        change_scope(analysis)
+        updates.update({'analysis': analysis, 'plan_run': None})
+    for page in changed:
+        page["selected"] = payload.selected
+    if changed:
+        updates["pages"] = pages
+        store(project_id, updates)
+    return {"selected_page_ids": [page["id"] for page in pages if page.get("selected")], "updated": len(changed)}
 
 
 @app.post("/api/projects/{project_id}/design-brief")

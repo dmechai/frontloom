@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=90';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=101';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -174,22 +174,44 @@ $('inventoryClearFilter').onclick = () => {
   updateBriefsInventoryFilter();
   $('inventorySearch').focus();
 };
+async function savePageSelection(projectId, pageIds, selected) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    return await api(`/projects/${enc(projectId)}/page-selection`, {...json('POST', {page_ids: pageIds, selected}), signal: controller.signal});
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error(tr('批量保存选择超时，请检查连接后重试。', 'Saving the selection timed out. Check the connection and retry.'));
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function setSelectionStatus(message = '') {
+  $('briefsSelectionError').textContent = message;
+}
 $('selectRecommendedPages').onclick = async () => {
   if (!ws.project || ws.pageSelectionBusy) return;
   const id = ws.project.id;
   const targets = ws.project.pages.filter(page => page.recommended && !page.selected && page.id);
+  if (!targets.length) return;
+  let failure = false;
   ws.pageSelectionBusy = true;
+  setSelectionStatus(tr(`正在批量保存 ${targets.length} 个推荐内容单元…`, `Saving ${targets.length} recommended content units…`));
+  views.briefs.renderPages();
   try {
+    await savePageSelection(id, targets.map(page => page.id), true);
+    if (ws.project?.id !== id) return;
     for (const page of targets) {
-      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected: true}));
-      if (ws.project?.id !== id) return;
-      const current = ws.project.pages.find(item => item.id === page.id);
-      if (current) current.selected = Boolean(saved.selected);
+      page.selected = true;
+      ws.designQueuePageIds.add(page.id);
+      ws.designQueueKnownPageIds.add(page.id);
     }
   } catch (error) {
-    $('briefsSelectionError').textContent = tr(`未能全部选入推荐内容单元：${error.message}`, `Could not select all recommendations: ${error.message}`);
+    failure = true;
+    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存推荐内容单元选择：${error.message}`, `Could not save recommended content-unit selections: ${error.message}`));
   } finally {
     ws.pageSelectionBusy = false;
+    if (ws.project?.id === id && !failure) setSelectionStatus('');
     views.briefs.renderPages(); views.design.renderDesignTargets(); views.delivery.renderHandoff(); views.workspace.renderAvailability();
   }
 };
@@ -344,7 +366,8 @@ function renderInventoryNext() {
     : total ? tr(`共 ${total} 个候选，已选 ${selected} 个。`, `${selected} of ${total} candidates selected.`) : '';
   const noResults = analyzed && total === 0;
   const help = busy ? tr('请等待盘点或选择更新完成。', 'Wait for the scan or selection update to finish.')
-    : selected ? '' : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
+    : selected ? tr('确认后将自动进入文档页并启动所选页面的源码分析。', 'Confirm to open Docs automatically and start source analysis for the selected pages.')
+      : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
       : total ? tr('请先勾选至少一个代表模板。', 'Select at least one representative template.')
         : tr('请先分析源码，再选择代表模板。', 'Analyze the source before choosing representative templates.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
@@ -723,28 +746,29 @@ $('selectAllPageTypes').onclick = async () => {
   const select = selectable.some(page => !page.selected);
   const targets = selectable.filter(page => Boolean(page.selected) !== select);
   if (!targets.length) return;
+  let failure = false;
   ws.pageSelectionBusy = true;
-  $('briefsSelectionError').textContent = '';
+  setSelectionStatus(tr(`正在批量保存选择（${targets.length} 个）…`, `Saving selection (${targets.length} items)…`));
   views.briefs.renderPages();
   views.workspace.renderAvailability();
   try {
+    await savePageSelection(id, targets.map(page => page.id), select);
+    if (ws.project?.id !== id) return;
     for (const page of targets) {
-      const saved = await api(`/pages/${enc(id)}/${enc(page.id)}`, json('PATCH', {selected: select}));
-      if (ws.project?.id !== id) return;
-      const current = ws.project.pages.find(item => item.id === page.id);
-      if (!current) continue;
-      current.selected = Boolean(saved.selected);
-      if (current.selected) ws.designQueuePageIds.add(page.id);
+      page.selected = select;
+      if (select) ws.designQueuePageIds.add(page.id);
       else ws.designQueuePageIds.delete(page.id);
       ws.designQueueKnownPageIds.add(page.id);
     }
   } catch (error) {
-    if (ws.project?.id === id) $('briefsSelectionError').textContent = tr(`未能更新全部内容单元选择：${error.message}`, `Could not update all content-unit selections: ${error.message}`);
+    failure = true;
+    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存内容单元选择：${error.message}`, `Could not save content-unit selections: ${error.message}`));
   } finally {
     ws.pageSelectionBusy = false;
     if (ws.project?.id === id) {
       ws.overviewPageCount = ws.project.pages.filter(page => page.selected).length;
       ws.overview = ws.overviewPageCount > 1;
+      if (!failure) setSelectionStatus('');
     }
     views.briefs.renderPages();
     views.design.renderDesignTargets();

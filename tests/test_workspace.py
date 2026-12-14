@@ -1664,6 +1664,32 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertLess(scope_request, stage_switch)
                 self.assertIn("selected_page_ids, language", frontend[scope_request:stage_switch])
                 self.assertIn("无法确认页面范围，请重试。", frontend[stage_switch:stage_switch + 600])
+                self.assertIn("/page-selection`, {...json('POST'", frontend)
+                self.assertIn("AbortController", frontend)
+                self.assertIn("批量保存选择超时", frontend)
+                self.assertIn("确认范围并启动源码分析", (static / "index.html").read_text(encoding="utf-8"))
+
+    def test_batch_page_selection_updates_all_pages_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"):
+                client = TestClient(module.app)
+                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                first = client.post("/api/pages", json={"project_id": project, "title": "Home", "path": "/"}).json()["id"]
+                second = client.post("/api/pages", json={"project_id": project, "title": "About", "path": "/about"}).json()["id"]
+                cleared = client.post(f"/api/projects/{project}/page-selection", json={"page_ids": [first, second], "selected": False})
+                self.assertEqual(cleared.status_code, 200, cleared.text)
+                self.assertEqual(cleared.json()["updated"], 2)
+                saved = client.post(f"/api/projects/{project}/page-selection", json={"page_ids": [first, second], "selected": True})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["updated"], 2)
+                self.assertEqual(set(saved.json()["selected_page_ids"]), {first, second})
+                self.assertEqual(client.post(f"/api/projects/{project}/page-selection", json={"page_ids": [first, first], "selected": False}).status_code, 422)
+                self.assertEqual(client.post(f"/api/projects/{project}/page-selection", json={"page_ids": [first, "unknown"], "selected": False}).status_code, 422)
+                cleared = client.post(f"/api/projects/{project}/page-selection", json={"page_ids": [first, second], "selected": False})
+                self.assertEqual(cleared.status_code, 200, cleared.text)
+                self.assertEqual(cleared.json()["selected_page_ids"], [])
 
     def test_implementation_jobs_are_scoped_to_browser_session(self):
         first = module.browser_session.set("session-one")
