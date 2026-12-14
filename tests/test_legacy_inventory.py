@@ -32,25 +32,32 @@ def test_rediscovery_clears_only_isolated_legacy_plan_gaps(legacy):
 
 
 def test_rediscovery_deduplicates_candidates_by_route_and_preserves_saved_content(legacy):
-    legacy['pages'][0].update(stable_key='old-key', selected=True, document='# 已保存简报', design_notes='保留设计备注')
+    old_pages = [{
+        'id': f'page-{index}', 'stable_key': f'old-{index}', 'path': f'/#page-{index}',
+        'route': '/', 'panelId': f'page-{index}', 'title': f'旧命名{index}', 'selected': True,
+        'document': f'# 已保存简报 {index}', 'design_notes': f'保留设计备注 {index}',
+        'analysis_status': 'ready',
+    } for index in range(7)]
+    legacy['pages'] = old_pages
+    legacy['artifacts'] = [{'id': 'design-0', 'page_id': 'page-0', 'filename': 'old.png'}]
     service.save_projects({'legacy': legacy})
-    candidates = [
-        {'stable_key': 'new-key', 'path': '/', 'route': '/', 'panelId': '', 'title': '最新标题'},
-        {'stable_key': 'duplicate-key', 'path': '/', 'route': '/', 'panelId': '', 'title': '重复标题'},
-    ]
+    candidates = [{
+        'stable_key': f'new-{index}', 'path': f'/#page-{index}', 'route': '/',
+        'panelId': f'page-{index}', 'title': f'新命名{index}',
+    } for index in range(7)]
 
     service.publish_candidates('legacy', candidates, [], None, deep=True)
     saved = service.project_record('legacy')
-    assert len(saved['pages']) == 1
-    assert saved['pages'][0]['id'] == 'home'
-    assert saved['pages'][0]['document'] == '# 已保存简报'
-    assert saved['pages'][0]['design_notes'] == '保留设计备注'
+    assert len(saved['pages']) == 7
+    assert [page['title'] for page in saved['pages']] == [f'新命名{index}' for index in range(7)]
+    assert all(page['selected'] and page['document'] and page['design_notes'] for page in saved['pages'])
+    assert saved['artifacts'] == legacy['artifacts']
 
 
-def test_confirm_scope_skips_selected_source_read_when_pages_are_ready(legacy):
+def test_confirm_scope_skips_selected_source_read_when_materials_are_saved(legacy):
     legacy['analysis'].update(on_demand=True, scope_version='scope', inventory_confirmed=True,
-                              confirmed_page_ids=['home'])
-    legacy['pages'][0].update(selected=True, analysis_status='ready', document='# 已保存简报')
+                              confirmed_page_ids=['home'], design_brief='已保存共享方向')
+    legacy['pages'][0].update(selected=True, analysis_status='pending', document='# 已保存简报')
     legacy['source_read_status'] = {'state': 'ready', 'scope': 'selected'}
     service.save_projects({'legacy': legacy})
 
@@ -60,7 +67,7 @@ def test_confirm_scope_skips_selected_source_read_when_pages_are_ready(legacy):
 
     assert result['analyzing'] is False
     assert (service.workspace_data(), 'legacy') not in service.analysis_jobs
-    assert service.project_record('legacy')['pages'][0]['analysis_status'] == 'ready'
+    assert service.project_record('legacy')['pages'][0]['analysis_status'] == 'pending'
 
 
 def confirm():

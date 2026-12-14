@@ -515,6 +515,9 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
     for page in discovered_pages(candidates, prior):
         saved = known.get(page.get('stable_key')) or known.get(page_identity(page))
         if saved and deep:
+            index = next((index for index, prior_page in enumerate(pages) if prior_page is saved), None)
+            if index is not None:
+                pages[index] = saved | page
             continue
         pages.append((saved or {}) | page | {'analysis_status': (saved or {}).get('analysis_status', 'pending'),
                                           'discovery': 'deep' if deep else 'static'})
@@ -1496,8 +1499,10 @@ def confirm_scope(project_id, payload, request):
             return response | {'scope_version': analysis['scope_version'], 'analyzing': True}
         active.cancel()
     updates = {'analysis': analysis, 'pages': pages}
-    needs_selected_read = bool(analysis.get('on_demand') and any(
-        page.get('selected') and page.get('analysis_status') != 'ready' for page in pages))
+    selected_pages = [page for page in pages if page.get('selected')]
+    saved_materials = bool(selected_pages and (analysis.get('design_brief') or '').strip()
+                          and all((page.get('document') or '').strip() for page in selected_pages))
+    needs_selected_read = bool(analysis.get('on_demand') and not saved_materials)
     # change_scope 会删除计划和源码覆盖信息，先核对原始记录。
     if active is None and clear_legacy_image_plan_warning(project, analysis):
         updates.update(source_read_status=project['source_read_status'], inventory_gaps=[])
@@ -1517,7 +1522,7 @@ def confirm_scope(project_id, payload, request):
                 page['analysis_status'] = 'pending'
         updates['source_read_status'] = {'state': 'running', 'scope': 'selected'}
     store(project_id, updates)
-    if analysis.get('on_demand'):
+    if analysis.get('on_demand') and needs_selected_read:
         analysis_progress[owner] = {'mode': 'selected', 'stage': 'structure'}
         selected = AnalyzeInput(project_id=project_id, language=payload.language,
                                 scope=payload.scope, target_page=(analysis.get('target_page') or ''),
