@@ -2045,6 +2045,27 @@ async def generate_design(payload: GenerateInput, request: Request) -> dict[str,
         return await logged_design(payload, request, row)
 
 
+async def request_design_image(url: str, **kwargs: Any) -> httpx.Response:
+    # Only retry explicit upstream responses. Transport errors also map to 504 locally.
+    transient = {502, 503, 504}
+    response = await relay_request('POST', url, 300, check_status=False, **kwargs)
+    if response.status_code in transient:
+        await asyncio.sleep(1)
+        if 'files' in kwargs:
+            kwargs['files']['image'][1].seek(0)
+        response = await relay_request('POST', url, 300, check_status=False, **kwargs)
+    status = response.status_code
+    if status in transient:
+        reason = '响应超时' if status == 504 else '暂时不可用'
+        raise HTTPException(504 if status == 504 else 502, f'图片模型上游服务{reason}（HTTP {status}），已自动重试 1 次。')
+    if 400 <= status < 500:
+        reason = ('鉴权失败，请核对密钥与模型权限' if status in {401, 403} else
+                  '请求受限，请检查额度或稍后重试' if status == 429 else '请求被拒绝，请核对接口、模型与参数')
+        raise HTTPException(422, f'图片模型{reason}（HTTP {status}）。')
+    check_relay_response(response)
+    return response
+
+
 async def logged_design(payload, request, row):
     project = project_record(payload.project_id)
     if (project.get("analysis") or {}).get("scope") and (project.get("analysis") or {}).get("inventory_confirmed") is False:
@@ -2063,7 +2084,7 @@ async def logged_design(payload, request, row):
         parts = [{"text": prompt}]
         if reference:
             parts.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(reference.read_bytes()).decode("ascii")}})
-        response = await relay_request("POST", gemini_url(base, image_model), 300, headers={"x-goog-api-key": api_key}, json={
+        response = await request_design_image(gemini_url(base, image_model), headers={"x-goog-api-key": api_key}, json={
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
         })
@@ -2075,9 +2096,9 @@ async def logged_design(payload, request, row):
         headers = {"Authorization": f"Bearer {api_key}"}
         if reference:
             with reference.open("rb") as image:
-                response = await relay_request("POST", f"{base}/images/edits", 300, headers=headers, data={key: str(value) for key, value in parameters.items()}, files={"image": (reference.name, image, "image/png")})
+                response = await request_design_image(f"{base}/images/edits", headers=headers, data={key: str(value) for key, value in parameters.items()}, files={"image": (reference.name, image, "image/png")})
         else:
-            response = await relay_request("POST", f"{base}/images/generations", 300, headers=headers, json=parameters)
+            response = await request_design_image(f"{base}/images/generations", headers=headers, json=parameters)
     try:
         result = response.json()
         if protocol == "gemini":

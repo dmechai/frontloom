@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=101';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=102';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=101';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=101';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=102';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=102';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=101';
-import {renderVersionReview, setReviewFit} from './review.js?v=101';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=102';
+import {renderVersionReview, setReviewFit} from './review.js?v=102';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=101';
-import * as briefsView from './briefs.js?v=101';
-import * as designView from './design.js?v=101';
-import * as reviewView from './review.js?v=101';
-import * as deliveryView from './delivery.js?v=101';
-import {publishTestBridge} from './test-bridge.js?v=101';
+  restoreImplementation} from './delivery.js?v=102';
+import * as briefsView from './briefs.js?v=102';
+import * as designView from './design.js?v=102';
+import * as reviewView from './review.js?v=102';
+import * as deliveryView from './delivery.js?v=102';
+import {publishTestBridge} from './test-bridge.js?v=102';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -353,9 +353,6 @@ function renderAvailability() {
   $('regenerateCurrentDesign').disabled ||= planBusy;
   implementationText('designActiveTask', generationBusy
     ? (ws.submittingPlan ? tr('正在提交生图任务…', 'Submitting generation task…') : $('generationProgressText').textContent) : '');
-  const targetFailure = selectedPage && designFailures.get(selectedPage.id);
-  implementationText('designOperationError', targetFailure && !generationBusy
-    ? tr(`「${selectedPage.title}」的${targetFailure.payload.base_artifact_id ? '细化' : '生成'}失败：${targetFailure.reason}。可在任务进度中重试。`, `Could not ${targetFailure.payload.base_artifact_id ? 'refine' : 'generate'} “${selectedPage.title}”: ${targetFailure.reason}. Retry under Task progress.`) : '');
   $('designSidebarBase').disabled = !hasTarget;
   const reviewed = ws.project && findArtifact(ws.reviewedDesignId);
   $('designRefineCurrent').hidden = !reviewed;

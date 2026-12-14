@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=101';
+  button, run, views} from './core.js?v=102';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=101';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=101';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=102';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=102';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -951,6 +951,9 @@ function markWorkingDesignPage() {
 }
 function renderDesignTask() {
   $('designFailureList').setAttribute('aria-label', tr('失败内容单元', 'Failed content units'));
+  const singleRetry = $('designSingleRetry');
+  singleRetry.replaceChildren();
+  $('designOperationError').textContent = '';
   if (!ws.project) return;
   const pages = ws.project.pages.filter(page => page.selected);
   const job = ws.designJob?.id === ws.project.id ? ws.designJob : undefined;
@@ -1009,12 +1012,18 @@ function renderDesignTask() {
         : !page.document?.trim() && (!failure.batch || !textReady) ? tr('请先补齐当前内容单元功能文档。', 'Complete this content unit’s functional brief first.') : '';
     retry.disabled = ws.generating || ws.pageSelectionBusy || Boolean(blocked);
     retry.onclick = () => run(retry, () => generateDesign(failure.payload), $('designFeedback'));
-    row.append(locate, retry);
+    row.append(locate);
+    if (page.id === $('designTarget').value && !ws.generating && !ws.submittingPlan && !planActive(run) && !ws.watchingPlan?.unknown) {
+      const action = failure.payload.base_artifact_id ? tr('细修', 'Refinement') : tr('生成', 'Generation');
+      $('designOperationError').textContent = designFailureMessage(page.title, action, failure.reason, '0/1');
+      retry.setAttribute('aria-describedby', 'designOperationError');
+      singleRetry.append(retry);
+    } else row.append(retry);
     if (blocked) row.append(node('small', blocked));
     return row;
   }));
   if (focus) {
-    const control = [...list.querySelectorAll('button')].find(item => item.dataset.failureControl === focus && !item.disabled);
+    const control = [...singleRetry.children, ...list.querySelectorAll('button')].find(item => item.dataset.failureControl === focus && !item.disabled);
     (control || $('designTaskTitle')).focus({preventScroll: true});
   } else if (focusedRow) {
     ([...list.children].find(row => row.dataset.failedPage === focusedRow) || $('designTaskTitle')).focus({preventScroll: true});
@@ -1164,6 +1173,23 @@ function addDesignVersion(payload, artifact) {
   renderInventoryOverview();
   views.workspace.updateBriefsNavigation();
 }
+function designFailureMessage(title, action, reason, progress, image = true) {
+  const advice = image ? tr('请核对或更换图片模型，或稍后重试。', 'Check or change the image model, or retry later.')
+    : tr('请检查文档和文本模型，或稍后重试。', 'Check the brief and text model, or retry later.');
+  return tr(`「${title}」${action}失败 · 已完成 ${progress} · ${reason} ${advice}`,
+    `${action} failed for “${title}” · Completed ${progress} · ${reason} ${advice}`);
+}
+function batchFailureMessage(run) {
+  const plan = imagePlanFor(ws.project);
+  const row = plan[run.current - 1];
+  const shared = run.step === 'shared_brief';
+  const title = shared ? tr('共享设计说明', 'Shared brief') : ws.project.pages.find(p => p.id === run.page_id)?.title
+    || row?.title || tr('设计任务', 'Design task');
+  const image = !shared && run.step !== 'page_document';
+  const action = image ? tr('出图', 'Image generation') : tr('准备文档', 'Brief preparation');
+  const reason = run.failure_reason || Object.values(run.errors || {})[0] || tr('生成中断', 'Generation interrupted');
+  return designFailureMessage(title, action, reason, `${Object.keys(run.completed || {}).length}/${run.total || plan.length || '?'}`, image);
+}
 function renderCoverage() {
   const pages = ws.project?.pages.filter(p => p.selected) || [];
   const counts = [0, 0, 0, 0];
@@ -1176,6 +1202,7 @@ function renderCoverage() {
   for (const id of ['designCoverage','reviewCoverage']) views.delivery.implementationText(id, summary);
   const retry = ws.project?.plan_run?.status === 'failed';
   const busy = ws.generating || ws.watchingPlan?.unknown || ws.submittingPlan || planActive(ws.project?.plan_run);
+  views.delivery.implementationText('designBatchFailure', retry && !busy ? batchFailureMessage(ws.project.plan_run) : '');
   $('batchDesign').closest('.design-batch').hidden = pages.length < 2 && !retry;
   const block = imageBlock(pages) || (!retry && !ws.project?.analysis?.inventory_confirmed ? tr('请先确认页面范围。','Confirm page selection.')
     : !retry && !missing ? tr('所有页面已有设计稿。','All pages have designs.')
