@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=89';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=90';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -8,6 +8,20 @@ const pageBriefBatchReports = new Map();
 
 const briefKey = (projectId, pageId) => JSON.stringify([projectId, pageId]);
 const currentAnalysisScope = () => $('analysisScope').value;
+function syncInventoryDraft() {
+  const project = ws.project;
+  if (!project || currentAnalysisScope() !== 'single') {
+    ws.inventorySelectionDraft = undefined;
+    return;
+  }
+  if (ws.inventorySelectionDraft?.projectId !== project.id) {
+    const original = new Set(project.pages.filter(p => p.id && p.selected).map(p => p.id));
+    ws.inventorySelectionDraft = {projectId: project.id, original, selected: original.size === 1 ? [...original][0] : undefined};
+  }
+  const {selected} = ws.inventorySelectionDraft;
+  for (const page of project.pages) page.selected = Boolean(selected && selected === page.id);
+  return ws.inventorySelectionDraft;
+}
 function restoreInventorySelectionDraft() {
   const draft = ws.inventorySelectionDraft;
   if (!draft || draft.projectId !== ws.project?.id) return;
@@ -17,14 +31,12 @@ function restoreInventorySelectionDraft() {
 async function setAnalysisScope(scope) {
   if (scope === 'single' && currentAnalysisScope() !== 'single' && ws.project) {
     const selected = ws.project.pages.filter(page => page.id && page.selected);
-    if (selected.length > 1 && !await frontloomConfirm(tr('切换到单页分析将暂时只保留一个页面的选择；切回全站分析可恢复原选择。是否继续？', 'Single-page analysis temporarily keeps only one selection; switching back restores the whole-site selection. Continue?'))) return;
-    ws.inventorySelectionDraft = {projectId: ws.project.id, original: new Set(selected.map(page => page.id)), selected: selected[0]?.id};
-    for (const page of ws.project.pages) page.selected = page.id === selected[0]?.id;
+    if (selected.length > 1 && !await frontloomConfirm(tr('切换到单页分析后，请重新选择一个页面。切回全站分析可恢复原选择。是否继续？', 'Choose one page after switching. Switching back restores the whole-site selection. Continue?'))) return;
   } else if (scope !== 'single') restoreInventorySelectionDraft();
   $('analysisScope').value = scope === 'single' ? 'single' : 'full';
-  $('scopeFull').setAttribute('aria-pressed', String(scope !== 'single'));
-  $('scopeSingle').setAttribute('aria-pressed', String(scope === 'single'));
+  syncInventoryDraft();
   updateAnalysisScope();
+  views.briefs.renderPages();
   views.workspace.renderAvailability();
 }
 $('scopeFull').onclick = () => setAnalysisScope('full');
@@ -128,7 +140,7 @@ function updateBriefsInventoryFilter() {
   const recommendedCount = pages.filter(page => page.id && page.recommended && !page.selected).length;
   const recommend = $('selectRecommendedPages');
   recommend.classList.toggle('hidden', !recommendedCount);
-  recommend.disabled = Boolean(ws.pageSelectionBusy || selectionLocked() || ws.analysisAdding || ws.sharedBriefBusy);
+  recommend.disabled = Boolean(currentAnalysisScope() === 'single' || ws.pageSelectionBusy || selectionLocked() || ws.analysisAdding || ws.sharedBriefBusy);
   recommend.textContent = tr(`选入其余 ${recommendedCount} 个推荐项`, `Select ${recommendedCount} remaining recommendations`);
   let matches = 0;
   for (const row of $('pageList').querySelectorAll('.inventory-type')) {
@@ -702,7 +714,7 @@ function renderPageSelectionActions() {
   button.textContent = ws.pageSelectionBusy ? tr('正在更新选择…', 'Updating selection…')
     : selectAll ? tr(`选择全部可用模板（${selectable.length}）`, `Select all available templates (${selectable.length})`)
       : tr('取消全选', 'Clear all selections');
-  button.disabled = !selectable.length || ws.pageSelectionBusy || selectionLocked() || ws.analysisAdding || ws.sharedBriefBusy;
+  button.disabled = currentAnalysisScope() === 'single' || !selectable.length || ws.pageSelectionBusy || selectionLocked() || ws.analysisAdding || ws.sharedBriefBusy;
 }
 $('selectAllPageTypes').onclick = async () => {
   if (!ws.project || ws.pageSelectionBusy || selectionLocked() || ws.sharedBriefBusy) return;
@@ -882,7 +894,7 @@ $('addPageForm').onsubmit = event => {
 };
 
 export {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
-  currentAnalysisScope, inventoryEvidenceOpen, inventoryBriefErrors,
+  currentAnalysisScope, syncInventoryDraft, inventoryEvidenceOpen, inventoryBriefErrors,
   lastInventoryProjectKey, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, planActive, imagePlanFor, planMessage, renderInventoryNext,

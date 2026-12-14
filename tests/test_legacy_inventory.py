@@ -1,0 +1,65 @@
+from types import SimpleNamespace
+
+import pytest
+
+from frontloom import app as service
+
+
+MESSAGE = '出图计划补正未能完成，已保留核验通过的页面和摘要。当前计划暂不可用于出图。'
+
+
+@pytest.fixture
+def legacy(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(tmp_path))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    (tmp_path / 'index.html').write_text('<main>Home</main>')
+    return {'path': str(tmp_path), 'pages': [{'id': 'home', 'path': '/', 'title': 'Home', 'analysis_status': 'ready'}],
+            'analysis': {'scope': 'full', 'image_plan': None, 'plan_id': 'old'},
+            'source_read_status': {'state': 'incomplete', 'failed_count': 0, 'detail': MESSAGE},
+            'inventory_gaps': [{'kind': 'image_plan', 'detail': MESSAGE}]}
+
+
+def confirm():
+    service.confirm_scope('legacy', service.InventoryScopeInput(selected_page_ids=['home']), SimpleNamespace(headers={}))
+    return service.project_record('legacy')
+
+
+@pytest.mark.parametrize('plan', [None, [{'id': 'old'}]])
+def test_legacy_get_only_projects_warning_and_confirm_persists(legacy, plan):
+    legacy['analysis']['image_plan'] = plan
+    if plan:
+        legacy.pop('inventory_gaps')
+    service.save_projects({'legacy': legacy})
+    path = service.projects_file()
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    view = service.get_project('legacy')
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    assert view['inventory_job']['status'] == 'ready'
+    assert view['analysis']['inventory_legacy_notice']
+    saved = confirm()
+    assert saved['source_read_status']['state'] == 'ready'
+    assert saved['inventory_gaps'] == saved['analysis']['inventory_gaps'] == []
+    assert saved['analysis']['inventory_legacy_notice']
+    assert 'plan_id' not in saved['analysis'] and 'image_plan' not in saved['analysis']
+
+
+@pytest.mark.parametrize('field,extra', [
+    ('source_read_status', {'detail': MESSAGE + '另有源码读取失败。'}),
+    ('source_read_status', {'failed_count': 1}),
+    ('analysis', {'inventory_gaps': [{'kind': 'summary'}]}),
+    ('analysis', {'source_coverage': {'failed_candidates': 1}}),
+    ('analysis', {'incomplete_candidates': [{'path': '/missing'}]}),
+    ('page', {'analysis_error': '读取失败'}),
+    ('page', {'source_coverage': {'complete': False}}),
+    ('page', {'source_coverage': {'failed_dependencies': ['index.js']}}),
+    ('project', {'inventory_failed_candidates': [{'path': '/missing'}]}),
+])
+def test_mixed_legacy_errors_survive_open_and_confirm(legacy, field, extra):
+    legacy['analysis']['image_plan'] = [{'id': 'old'}]
+    target = {'project': legacy, 'page': legacy['pages'][0], **legacy}[field]
+    target.update(extra)
+    service.save_projects({'legacy': legacy})
+    for record in (service.get_project('legacy'), confirm(), service.get_project('legacy')):
+        assert record['source_read_status'] == legacy['source_read_status']
+        assert record['inventory_gaps'] == legacy['inventory_gaps']
+        assert 'inventory_legacy_notice' not in record['analysis']

@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=89';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=90';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope} from './inventory.js?v=89';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft} from './inventory.js?v=90';
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;
@@ -305,7 +305,7 @@ function renderPages() {
       choice.setAttribute('aria-busy', 'true');
       ws.pageSelectionBusy = true;
       if (currentAnalysisScope() === 'single') {
-        ws.inventorySelectionDraft.selected = selected ? page.id : undefined;
+        syncInventoryDraft().selected = selected ? page.id : undefined;
         for (const item of ws.project.pages) item.selected = selected && item.id === page.id;
         ws.pageSelectionBusy = false;
         choice.removeAttribute('aria-busy');

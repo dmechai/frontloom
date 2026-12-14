@@ -3811,6 +3811,10 @@ body[data-workspace-stage='inventory'] #pagesPanel .inventory-scope-line {
 #pagesPanel .inventory-scope-context code { display: block; align-content: center; font-family: var(--fl-code-font); }
 #pagesPanel #analyzeBtn { justify-self: start; }
 #pagesPanel #analyzeBtn > span { padding: 0; color: inherit; }
+@media (max-width: 649px) {
+  #pagesPanel .scope-choice-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-workspace-stage='inventory'] #workspace #pagesPanel :is(#scopeFull, #scopeSingle, #analyzeBtn) { width: 100%; min-width: 0; min-height: 44px; }
+}
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-summary-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

@@ -32,6 +32,28 @@ const legacy = !!process.env.BASELINE;
    const heights=[];
    for(const width of [375,1440]) {
      await page.setViewportSize({width,height:width===375?812:900});
+     if (!legacy) {
+       const layout = await page.evaluate(() => {
+         const buttons = ['scopeFull','scopeSingle','analyzeBtn'].map(id => {
+           const el = $(id), style = getComputedStyle(el);
+           const {top,bottom,left,right,width,height} = el.getBoundingClientRect();
+           return {id,top,width,height,visible:style.visibility==='visible' && style.display!=='none' &&
+             top>=0 && left>=0 && right<=innerWidth && bottom<=innerHeight && width>0 && height>0,
+             minHeight:parseFloat(style.minHeight)};
+         });
+         return {buttons, line:document.querySelector('.inventory-scope-line').clientWidth,
+           overflow:document.documentElement.scrollWidth-innerWidth};
+       });
+       assert.equal(layout.overflow,0);
+       assert(layout.buttons.every(b=>b.visible));
+       if (width===375) {
+         const [full,single,analyze] = layout.buttons;
+         assert(Math.abs(full.top-single.top)<0.1);
+         assert(Math.abs(full.width-single.width)<0.1);
+         assert(Math.abs(analyze.width-layout.line)<1);
+         assert(layout.buttons.every(b=>b.height>=43.99 && b.minHeight>=44));
+       }
+     }
      heights.push(await page.evaluate(()=>[document.documentElement.scrollHeight,document.documentElement.scrollWidth,Math.round($('confirmInventoryScope').getBoundingClientRect().bottom)]));
      await page.screenshot({path:`${process.env.TMPDIR}/${legacy?'old':'new'}${width}.png`,fullPage:true});
    }
@@ -88,6 +110,49 @@ const legacy = !!process.env.BASELINE;
      assert.equal(await page.evaluate(()=>project.artifacts.length),7);
    }
    await page.close();
+  }
+  if (!legacy) {
+    await connect('seven');
+    const boxes = page.locator('#pageList input[type=checkbox]');
+    const selected = () => page.evaluate(()=>project.pages.filter(p=>p.selected).map(p=>p.id));
+    const ids = await page.evaluate(()=>project.pages.map(p=>p.id));
+    await boxes.first().check();
+    await page.waitForFunction(()=>!$('confirmInventoryScope').disabled);
+    await page.click('#scopeSingle');
+    assert.deepEqual(await selected(),[ids[0]]);
+    await page.click('#scopeFull');
+    await boxes.nth(1).check();
+    await page.waitForFunction(()=>!$('confirmInventoryScope').disabled);
+    const patches = [];
+    page.on('request', r=>{if(r.method()==='PATCH') patches.push(r.url());});
+    await page.click('#scopeSingle');
+    await page.click('#interactionAccept');
+    await page.waitForFunction(()=>$('analysisScope').value==='single');
+    assert.deepEqual(await selected(),[]);
+    assert.equal(await page.locator('#pageList input:checked').count(),0);
+    assert(await page.isDisabled('#confirmInventoryScope'));
+    assert(await page.isDisabled('#selectAllPageTypes'));
+    await boxes.nth(2).check();
+    assert.deepEqual(await selected(),[ids[2]]);
+    await page.click('#scopeFull');
+    assert.deepEqual(await selected(),ids.slice(0,2));
+    await page.click('#scopeSingle');
+    await page.click('#interactionAccept');
+    await page.waitForFunction(()=>$('analysisScope').value==='single');
+    await boxes.nth(2).check();
+    await page.click('#confirmInventoryScope');
+    await page.waitForURL('**/#spec');
+    await page.waitForFunction(()=>!inventoryBusy());
+    await page.click('#inventoryNav');
+    await page.reload();
+    await page.waitForFunction(()=>project?.analysis?.scope==='single' && !projectConnecting);
+    assert.deepEqual(await selected(),[ids[2]]);
+    await boxes.first().check();
+    assert.deepEqual(await selected(),[ids[0]]);
+    await page.click('#scopeFull');
+    assert.deepEqual(await selected(),[ids[2]]);
+    assert.deepEqual(patches,[]);
+    await page.close();
   }
   if (!legacy) for(const kind of ['empty','spa']) {
     await connect(kind);

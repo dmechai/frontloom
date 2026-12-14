@@ -425,8 +425,9 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
         for item in project.get('artifacts', []) if item.get('page_id') not in retired_ids | {'direction'}
     ]
     analysis = project.get('analysis', {})
-    if clear_legacy_image_plan_warning(project, analysis):
-        store(project_id, {'analysis': analysis, 'inventory_gaps': [], 'source_read_status': project['source_read_status']})
+    # 仍在跟踪的任务保留本轮诊断，旧记录只在响应副本上转换。
+    if job_key(project_id) not in analysis_jobs:
+        clear_legacy_image_plan_warning(project, analysis)
     if project.get("source_mode") == "scratch":
         return {"id": project_id, **project, "writable": False, "inventory_job": {"status": "not_applicable"},
                 "source_read_status": {"state": "not_applicable"},
@@ -1426,18 +1427,29 @@ async def cancel_image_plan(project_id: str):
 def clear_legacy_image_plan_warning(project, analysis):
     status = project.get('source_read_status') or {}
     pages = project.get('pages') or []
-    gaps = project.get('inventory_gaps') or []
-    incomplete = project.get('inventory_incomplete_candidates') or analysis.get('incomplete_candidates') or []
-    failed = project.get('inventory_failed_candidates') or []
+    gaps = [gap for record in (project, analysis) for gap in record.get('inventory_gaps') or []]
+    coverage = analysis.get('source_coverage') or {}
     known_message = '出图计划补正未能完成，已保留核验通过的页面和摘要。当前计划暂不可用于出图。'
-    if not analysis.get('image_plan'):
+    def missing_source(data):
+        return data.get('failed_dependencies') or data.get('missing_ranges')
+
+    detail = status.get('detail') or ''
+    if (not analysis or analysis.get('on_demand') or not pages or status.get('state') != 'incomplete'
+            or status.get('failed_count') != 0 or status.get('incomplete_count')
+            or project.get('inventory_incomplete_candidates') or project.get('inventory_failed_candidates')
+            or analysis.get('incomplete_candidates') or analysis.get('failed_candidates')
+            or analysis.get('incomplete_candidate_count') or coverage.get('incomplete_pages')
+            or coverage.get('failed_candidates') or missing_source(coverage) or any(
+                p.get('analysis_status') not in (None, 'ready') or p.get('analysis_error')
+                or missing_source(p.get('source_coverage') or {})
+                or (p.get('source_coverage') or {}).get('complete') is False for p in pages)):
         return False
-    if (status.get('state') != 'incomplete' or status.get('failed_count') != 0 or not pages
-            or incomplete or failed or any(p.get('analysis_status') not in (None, 'ready') for p in pages)
-            or (gaps and any(g.get('kind') != 'image_plan' for g in gaps))
-            or not (gaps or known_message in (status.get('detail') or ''))):
+    if (detail not in ('', known_message) or not (detail or gaps)
+            or any(g.get('kind') != 'image_plan' or g.get('reason') == 'summary_unavailable'
+                   or (g.get('detail') or '') not in ('', known_message) for g in gaps)):
         return False
     project['inventory_gaps'] = []
+    analysis['inventory_gaps'] = []
     project['source_read_status'] = {'state': 'ready', 'scope': status.get('scope', analysis.get('scope', 'full'))}
     analysis.pop('image_plan', None)
     analysis.pop('plan_id', None)
@@ -1482,8 +1494,16 @@ def confirm_scope(project_id, payload, request):
         active.cancel()
     updates = {'analysis': analysis, 'pages': pages}
     needs_selected_read = bool(analysis.get('on_demand'))
+    # change_scope 会删除计划和源码覆盖信息，先核对原始记录。
+    if active is None and clear_legacy_image_plan_warning(project, analysis):
+        updates.update(source_read_status=project['source_read_status'], inventory_gaps=[])
     if not same or needs_selected_read:
+        prior_coverage = analysis.get('source_coverage')
         change_scope(analysis)
+        # 保留未解决的旧盘点证据，避免重开时将混合错误误判为纯计划告警。
+        if (not needs_selected_read and prior_coverage
+                and (project.get('source_read_status') or {}).get('state') == 'incomplete'):
+            analysis['source_coverage'] = prior_coverage
         updates['plan_run'] = None
     analysis.update(scope=payload.scope, target_page=(next((p.get('path') for p in pages if p.get('id') == selected_ids[0]), None) if payload.scope == 'single' else None))
     analysis.update(inventory_confirmed=True, confirmed_page_ids=selected_ids)
@@ -1492,11 +1512,6 @@ def confirm_scope(project_id, payload, request):
             if page['selected']:
                 page['analysis_status'] = 'pending'
         updates['source_read_status'] = {'state': 'running', 'scope': 'selected'}
-    else:
-        clear_legacy_image_plan_warning(project, analysis)
-        updates['source_read_status'] = project.get('source_read_status')
-        updates['inventory_gaps'] = project.get('inventory_gaps')
-        updates['analysis'] = analysis
     store(project_id, updates)
     if analysis.get('on_demand'):
         analysis_progress[owner] = {'mode': 'selected', 'stage': 'structure'}
