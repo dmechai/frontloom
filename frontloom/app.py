@@ -623,7 +623,8 @@ async def discover_more(payload, request, version):
     pid = payload.project_id
     root = permitted_path(project_record(pid)['path'])
     index = await scan_structure(pid, root)
-    run = ModelRun(pid, 'page_discovery', lambda messages: chat(messages, request))
+    run = ModelRun(pid, 'page_discovery', lambda messages: chat(messages, request),
+                   log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
     skipped = []
     try:
         task = {'scope': payload.scope, 'target': payload.target_page.strip() if payload.scope == 'single' else '', 'language': 'Simplified Chinese' if payload.language == 'zh' else 'English',
@@ -665,7 +666,9 @@ async def run_analysis_job(payload: AnalyzeInput, request: Request, version=None
             with run_span('盘点', payload.project_id, 'selected') as row:
                 result = await logged_inventory(payload, request, row, version=version)
         elif payload.discovery_only:
-            result = await discover_more(payload, request, version)
+            with run_span('盘点', payload.project_id, 'page_discovery', scope=payload.scope):
+                result = await discover_more(payload, request, version)
+            return {'status': 'discovered', 'result': result}
         else:
             result = await analyze_project(payload, request)
         if result.get("status") == "cancelled":
@@ -717,7 +720,7 @@ def inventory_status(project_id, project):
                     "progress": analysis_progress.get(owner, {})}
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     if saved.get("state") == "discovered":
-        return {"status": "idle", "detail": "已发现候选，尚未完成源码分析。"}
+        return {"status": "discovered", "detail": "已发现候选，尚未完成源码分析。"}
     if saved.get("state") in ("running", "failed"):
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or

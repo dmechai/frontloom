@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=95';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=96';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=95';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=95';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=96';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=96';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=95';
-import {renderVersionReview, setReviewFit} from './review.js?v=95';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=96';
+import {renderVersionReview, setReviewFit} from './review.js?v=96';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=95';
-import * as briefsView from './briefs.js?v=95';
-import * as designView from './design.js?v=95';
-import * as reviewView from './review.js?v=95';
-import * as deliveryView from './delivery.js?v=95';
-import {publishTestBridge} from './test-bridge.js?v=95';
+  restoreImplementation} from './delivery.js?v=96';
+import * as briefsView from './briefs.js?v=96';
+import * as designView from './design.js?v=96';
+import * as reviewView from './review.js?v=96';
+import * as deliveryView from './delivery.js?v=96';
+import {publishTestBridge} from './test-bridge.js?v=96';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -151,7 +151,7 @@ function updateBriefsNavigation() {
   const designs = selected.filter(hasCurrentDesign).length;
   const approved = selected.filter(page => ws.project?.artifacts?.some(item => item.page_id === page.id && isCurrentApproval(item))).length;
   const states = {
-    inventoryStageStatus: inventoryBusy() ? tr('进行中', 'In progress') : ws.project?.inventory_job?.status === 'ready' ? tr('完成', 'Complete') : ws.project?.inventory_job?.status === 'failed' ? tr('未完成', 'Incomplete') : tr('未开始', 'Not started'),
+    inventoryStageStatus: inventoryBusy() ? tr('进行中', 'In progress') : ws.project?.inventory_job?.status === 'discovered' ? tr('已发现候选', 'Candidates found') : ws.project?.inventory_job?.status === 'ready' ? tr('完成', 'Complete') : ws.project?.inventory_job?.status === 'failed' ? tr('未完成', 'Incomplete') : tr('未开始', 'Not started'),
     specStageStatus: !ws.project || !selected.length ? tr('未开始', 'Not started') : ws.project.analysis?.design_brief?.trim() && readyBriefs === selected.length ? tr('完成', 'Complete') : tr('进行中', 'In progress'),
     designStageStatus: (approved === selected.length && selected.length) ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : ws.project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
     writeStageStatus: implementationStageLabel(),

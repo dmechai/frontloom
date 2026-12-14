@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=95';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=96';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -348,9 +348,11 @@ function renderInventoryNext() {
       : total ? (currentAnalysisScope() === 'single'
         ? tr('请勾选 1 个页面以启用确认。', 'Select one page to enable confirmation.')
         : tr('请先勾选至少 1 个页面，或点击「选择全部可用模板」以启用确认。', 'Select at least one page or choose “Select all available templates” to enable confirmation.'))
-        : tr('请先分析源码，再选择代表模板。', 'Analyze the source before choosing representative templates.');
+        : tr('请先发现候选页面。', 'Discover candidate pages first.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
   $('rangeAddPage').disabled = busy || ws.analysisAdding;
+  $('confirmInventoryScope').textContent = ws.project?.analysis?.on_demand
+    ? tr('确认范围并启动源码分析', 'Confirm scope and start source analysis') : tr('确认范围并进入文档', 'Confirm scope and open Docs');
   $('confirmInventoryScope').disabled = Boolean(busy || !selected || (currentAnalysisScope() === 'single' && selected !== 1));
   const count = $('inventoryCandidateTally');
   count.hidden = !total;
@@ -563,6 +565,14 @@ function inventoryEmptyMessage() {
   if (outcome === 'ready' || ws.project.inventory_job?.status === 'ready') return tr('分析未返回可用候选。可重新分析，或返回「接入」检查服务器目录和读取权限。', 'Analysis returned no usable candidates. Run it again, or return to Setup to check the server directory and read access.');
   return tr('尚无盘点结果。点击「开始分析」，从源码归纳代表模板。', 'No results yet. Start analysis to identify representative templates from source.');
 }
+function discoveryMessage(project) {
+  const count = project.pages?.length || 0;
+  const date = project.last_analysis_at && new Date(project.last_analysis_at);
+  const time = date && Number.isFinite(date.getTime()) ? date.toLocaleString() : tr('时间未记录', 'Time not recorded');
+  const next = count ? tr('请勾选页面并点击「确认范围并启动源码分析」。分析成功后将更新上次源码分析成功时间。', 'Select pages and confirm the scope to start source analysis. The success time updates when analysis succeeds.')
+    : tr('请检查分析范围后重新发现候选。', 'Check the scope and retry discovery.');
+  return tr(`已完成候选页面发现（${count} 个候选，${time}）。`, `Candidate discovery complete (${count} candidates, ${time}). `) + next;
+}
 function renderInventoryStatus() {
   $('briefsSidebarStatus').textContent = ws.project ? tr('✓ 已接入', '✓ Connected') : tr('尚未连接项目', 'No project connected');
   $('briefsSidebarDetails').classList.toggle('hidden', !ws.project);
@@ -580,9 +590,10 @@ function renderInventoryStatus() {
   const shownState = lastState === 'running' && ws.project?.inventory_job?.status === 'failed' ? 'cancelled' : lastState;
   const statusText = statusLabels[shownState] || tr('尚无分析记录', 'No analysis recorded');
   const lastDetail = ['failed', 'cancelled', 'incomplete'].includes(shownState) ? ws.project?.last_analysis_detail : '';
-  $('inventoryLastAnalysis').textContent = `${tr('上次成功时间', 'Last successful analysis')}: ${successText} · ${tr('最近状态', 'Latest status')}: ${statusText}${lastDetail ? ` · ${lastDetail}` : ''}`;
+  $('inventoryLastAnalysis').textContent = `${tr('上次源码分析成功时间', 'Last successful source analysis')}: ${successText} · ${tr('最近状态', 'Latest status')}: ${statusText}${lastDetail ? ` · ${lastDetail}` : ''}`;
   const task = inventoryBusy() ? ws.analysisRun : ws.analysisOutcome?.owner === ws.project ? ws.analysisOutcome : null;
-  const state = task?.state || (ws.project?.inventory_job?.status === 'ready' ? 'ready' : ws.project?.inventory_job?.status === 'incomplete' ? 'incomplete' : ws.project?.inventory_job?.status === 'cancelled' ? 'cancelled' : 'idle');
+  const jobStatus = ws.project?.inventory_job?.status;
+  const state = task?.state || (['ready', 'discovered', 'incomplete', 'cancelled'].includes(jobStatus) ? jobStatus : 'idle');
   $('analysisProgress').dataset.state = state;
   const resultState = $('inventoryResultState');
   resultState.hidden = state !== 'ready' && state !== 'incomplete';
@@ -612,10 +623,11 @@ function renderInventoryStatus() {
           : progress.stage === 'page_analysis'
       ? tr(` · 已处理 ${progress.completed || 0}/${progress.total || 0} 个候选（不完整 ${progress.incomplete || 0}，失败 ${progress.failed || 0}） · 正在分析 ${progress.active || 0} 个${progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates handled (${progress.incomplete || 0} incomplete, ${progress.failed || 0} failed) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : ' · estimating remaining time'}`)
       : '';
-  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' ? (['summarizing', 'merging', 'image_plan'].includes(progress?.stage) ? `${scope}${runningDetail}` : tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`))
+  const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' && progress?.stage === 'page_discovery' ? tr('正在发现候选页面…', 'Discovering candidate pages…') : state === 'running' ? (['summarizing', 'merging', 'image_plan'].includes(progress?.stage) ? `${scope}${runningDetail}` : tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`))
     : state === 'incomplete' ? (task?.detail || ws.project?.inventory_job?.detail || tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`))
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
+    : state === 'discovered' ? discoveryMessage(ws.project)
     : state === 'ready' ? tr('✓ 分析完成', '✓ Analysis complete')
     : ws.project ? tr('尚未盘点。请选择分析范围并启动。', 'Not yet analyzed. Choose a scope and start the inventory.')
     : tr('连接项目后，选择分析范围并启动盘点。', 'Connect a project, choose an analysis scope, and start the inventory.');
@@ -657,9 +669,9 @@ function renderInventoryStatus() {
 
   const pages = ws.project?.pages || [];
   const priorCandidates = pages.length > 0;
-  $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('分析中…', 'Analyzing…')
-    : state === 'error' || state === 'cancelled' || state === 'incomplete' ? tr('重试分析', 'Retry analysis')
-      : priorCandidates ? tr('重新分析', 'Re-analyze') : tr('开始分析', 'Start analysis');
+  $('briefsAnalyzeLabel').textContent = state === 'running'
+    ? (ws.analysisRun?.progress?.stage === 'page_discovery' ? tr('发现中…', 'Discovering…') : tr('分析中…', 'Analyzing…'))
+    : priorCandidates || state !== 'idle' ? tr('重新发现候选', 'Rediscover candidates') : tr('发现候选', 'Discover candidates');
   const analysis = ws.project?.analysis;
   const choosing = analysis?.on_demand && !analysis.inventory_confirmed;
   // Static candidates get their source evidence only after scope confirmation.
@@ -693,7 +705,7 @@ function renderInventoryStatus() {
   incompleteRows.push(...failedRows, ...phaseGapRows);
   if (failedCount && !failedRows.length) incompleteRows.push(node('li', tr(`${failedCount} 个候选分析失败。`, `${failedCount} candidate(s) failed analysis.`)));
   const clean = state === 'ready' && pages.length > 0 && !missing && !incompleteRows.length;
-  const awaitingScope = clean && choosing;
+  const awaitingScope = (clean && choosing) || (state === 'discovered' && pages.length > 0);
   const ready = clean && !awaitingScope && !provisional;
   incompleteList.replaceChildren(...incompleteRows);
   incompleteList.hidden = incompleteRows.length === 0;
@@ -811,7 +823,7 @@ $('analyzeBtn').onclick = async () => {
   const id = ws.project.id;
   const previousPages = ws.project.pages.filter(page => page.id && views.design.pageDesigns(page.id).length)
     .map(page => ({id: page.id, title: page.title}));
-  const task = {id, scope, target, state: 'running'};
+  const task = {id, scope, target, state: 'running', progress: {stage: 'page_discovery'}};
   ws.analysisRun = task;
   ws.analysisOutcome = undefined;
   views.briefs.renderPages();
