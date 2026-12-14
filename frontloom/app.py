@@ -2235,7 +2235,12 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     async with asyncio.timeout_at(model_deadline):
                         if asyncio.get_running_loop().time() >= model_deadline:
                             raise TimeoutError
-                        result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                        await set_page_active(page, True)
+                        try:
+                            result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                        finally:
+                            await set_page_active(page, False)
+
                 except TimeoutError as exc:
                     implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))
                     raise HTTPException(504, f"页面「{page['title']}」的文本模型响应超时。请重试，或在模型设置中换用响应更快的模型。") from exc
@@ -2277,24 +2282,32 @@ async def logged_implementation_plan(project_id, text_channel, row):
     generated = {}
     progress_base = implementation_progress.get(key, {})
     implementation_progress[key] = {
-        "status": "running", "completed": 0, "total": len(pages), "active": 0,
+        "status": "running", "completed": 0, "generated": 0, "merged": 0, "total": len(pages), "active": 0,
         "active_pages": [], "stage": "generating", "task_id": task_id,
         "updated_at": datetime.now(timezone.utc).isoformat(), "durations": progress_base.get("durations", []),
         "started_at": progress_base.get("started_at", time.time()), "eta_seconds": None,
     }
 
-    async def run_page(index, page, design, page_source, prior_coverage):
+    async def set_page_active(page, active):
         async with progress_lock:
-            active_pages.add(page["id"])
-            implementation_progress[key].update(active=len(active_pages), active_pages=[p["title"] for p in pages if p["id"] in active_pages])
-        try:
-            async with generation_semaphore:
-                result = await generate_page_output(index, page, design, page_source, prior_coverage)
-            return result
-        finally:
-            async with progress_lock:
+            if active:
+                active_pages.add(page["id"])
+            else:
                 active_pages.discard(page["id"])
-                implementation_progress[key].update(active=len(active_pages), active_pages=[p["title"] for p in pages if p["id"] in active_pages])
+            implementation_progress[key].update(
+                active=len(active_pages),
+                active_pages=[p["title"] for p in pages if p["id"] in active_pages],
+                updated_at=datetime.now(timezone.utc).isoformat(),
+            )
+
+    async def run_page(index, page, design, page_source, prior_coverage):
+        async with generation_semaphore:
+            result = await generate_page_output(index, page, design, page_source, prior_coverage)
+            async with progress_lock:
+                state = implementation_progress[key]
+                state.update(generated=state.get("generated", 0) + 1,
+                             updated_at=datetime.now(timezone.utc).isoformat())
+            return result
 
     # Pages whose source contexts are unique can be drafted together. Any page
     # touching a file used by another selected page remains in the ordered lane.
@@ -2342,7 +2355,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         prior_durations.append(elapsed_page)
         completed = index + 1
         eta = (sum(prior_durations[-10:]) / min(10, len(prior_durations)) * (len(pages) - completed)) if len(prior_durations) >= 3 else None
-        implementation_progress[key].update(status="running", completed=completed, total=len(pages),
+        implementation_progress[key].update(status="running", completed=completed, merged=completed, total=len(pages),
             stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
             updated_at=datetime.now(timezone.utc).isoformat())
         implementation_log("page_completed", elapsed_ms=round(elapsed_page * 1000), retry_count=attempt,

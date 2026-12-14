@@ -11,7 +11,7 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
     async def exercise():
         source_root = tmp_path / 'site'
         source_root.mkdir()
-        texts = {'one.html': '<main>ONE</main>', 'two.html': '<main>TWO</main>'}
+        texts = {'one.html': '<main>ONE</main>', 'two.html': '<main>TWO</main>', 'three.html': '<main>THREE</main>'}
         for name, text in texts.items():
             (source_root / name).write_text(text)
         monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
@@ -23,6 +23,8 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
              'document': '第一份简报', 'evidence': ['one.html：页面源码']},
             {'id': 'two', 'title': '第二页', 'path': '/two', 'selected': True,
              'document': '第二份简报', 'evidence': ['two.html：页面源码']},
+            {'id': 'three', 'title': '第三页', 'path': '/three', 'selected': True,
+             'document': '第三份简报', 'evidence': ['three.html：页面源码']},
         ]
         designs = []
         for page in pages:
@@ -37,6 +39,9 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
         monkeypatch.setattr(module, 'implementation_progress', progress)
         active = peak = 0
         observed_active = []
+        intermediate = []
+        first_blocked = asyncio.Event()
+        release_first = asyncio.Event()
         replies = []
 
         async def respond(messages, channel, *, images=()):
@@ -46,9 +51,21 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
             try:
                 await asyncio.sleep(0.02)
                 state = progress[module.implementation_plan_file(project_id)]
-                observed_active.append(state['active'])
+                observed_active.append((state['active'], list(state['active_pages'])))
                 payload = json.loads(messages[1]['content'])
                 page_id = payload['target_page']['id']
+                if page_id == 'one':
+                    first_blocked.set()
+                    await release_first.wait()
+                elif page_id == 'three':
+                    await first_blocked.wait()
+                    for _ in range(100):
+                        state = progress[module.implementation_plan_file(project_id)]
+                        if state.get('generated', 0) >= 1:
+                            intermediate.append(dict(state))
+                            break
+                        await asyncio.sleep(0.001)
+                    release_first.set()
                 name = page_id + '.html'
                 replies.append(page_id)
                 return json.dumps({
@@ -63,12 +80,14 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
         result = await module.logged_implementation_plan(
             project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
         assert peak == 2
-        assert max(observed_active) == 2
+        assert max(count for count, _ in observed_active) == 2, observed_active
         state = progress[module.implementation_plan_file(project_id)]
-        assert (state['completed'], state['total'], state['active']) == (2, 2, 0)
-        assert set(replies) == {'one', 'two'}
-        assert [item['page_id'] for item in result['coverage']] == ['one', 'two']
-        assert result['diff'].index('one.html') < result['diff'].index('two.html')
+        assert (state['completed'], state['merged'], state['generated'], state['total'], state['active']) == (3, 3, 3, 3, 0)
+        assert intermediate and intermediate[0]['generated'] == 1
+        assert intermediate[0]['completed'] == intermediate[0]['merged'] == 0
+        assert set(replies) == {'one', 'two', 'three'}
+        assert [item['page_id'] for item in result['coverage']] == ['one', 'two', 'three']
+        assert result['diff'].index('one.html') < result['diff'].index('two.html') < result['diff'].index('three.html')
         assert module.implementation_plan_file(project_id).is_file()
 
     asyncio.run(exercise())
