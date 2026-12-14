@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=96';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=97';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -210,7 +210,7 @@ for (const id of ['specPageToolsToggle']) {
   };
 }
 $('briefsPreviewMode').onclick = () => { updateBriefsDocumentView('shared', false); views.briefs.renderSharedDesignBrief(); };
-$('briefsEditMode').onclick = () => { updateBriefsDocumentView('shared', true); $('sharedDesignBrief').focus(); };
+$('briefsEditMode').onclick = () => { updateBriefsDocumentView('shared', true); views.briefs.renderSharedDesignBrief(); $('sharedDesignBrief').focus(); };
 function renderBriefsPreview(value, preview = $('briefsSharedPreview')) {
   const shared = preview === $('briefsSharedPreview');
   const key = JSON.stringify([ws.language, value]);
@@ -351,7 +351,7 @@ function renderInventoryNext() {
         : tr('请先发现候选页面。', 'Discover candidate pages first.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
   $('rangeAddPage').disabled = busy || ws.analysisAdding;
-  $('confirmInventoryScope').textContent = ws.project?.analysis?.on_demand
+  $('confirmInventoryScope').textContent = ws.project?.analysis?.on_demand && sourcePending()
     ? tr('确认范围并启动源码分析', 'Confirm scope and start source analysis') : tr('确认范围并进入文档', 'Confirm scope and open Docs');
   $('confirmInventoryScope').disabled = Boolean(busy || !selected || (currentAnalysisScope() === 'single' && selected !== 1));
   const count = $('inventoryCandidateTally');
@@ -373,7 +373,10 @@ $('confirmInventoryScope').onclick = async () => {
   views.briefs.renderPages();
   renderInventoryNext();
   try {
-    const result = await api(`/projects/${enc(owner.id)}/inventory-scope`, json('POST', {selected_page_ids, language: ws.language, scope: currentAnalysisScope(), instructions: $('analysisNotes').value}), 'text');
+    const result = await api(`/projects/${enc(owner.id)}/inventory-scope`, {
+      ...json('POST', {selected_page_ids, language: ws.language, scope: currentAnalysisScope(), instructions: $('analysisNotes').value}),
+      signal: AbortSignal.timeout(30000),
+    }, 'text');
     if (ws.project !== owner) return;
     owner.analysis = {...(owner.analysis || {}), inventory_confirmed: true, confirmed_page_ids: result.selected_page_ids, scope_version: result.scope_version};
     if (result.analyzing) {
@@ -389,6 +392,9 @@ $('confirmInventoryScope').onclick = async () => {
     views.workspace.updateBriefsNavigation();
     $('specHeading').focus();
   } catch (error) {
+    if (!error.status && ws.project === owner) {
+      ws.analysisOutcome = {owner, state: 'error', disconnected: true, error: tr('范围确认结果未知，请重连核对。', 'Reconnect to verify scope.')};
+    }
     failure = error.message || tr('无法确认页面范围，请重试。', 'Could not confirm the selected pages. Please try again.');
   } finally {
     ws.pageSelectionBusy = false;
@@ -434,7 +440,7 @@ function renderSpecPages() {
   const loaded = Boolean(ws.project && !reading && (pages.length || !inventoryBusy()));
   const missing = pages.filter(page => !page.document?.trim()).length;
   $('specPageCount').hidden = $('specMissingCount').hidden = !loaded;
-  $('briefsPagePanel').hidden = !loaded || !pages.some(page => page.id === current);
+  $('briefsPagePanel').hidden = !ws.project?.analysis?.design_brief?.trim() || !loaded || !pages.some(page => page.id === current);
   views.delivery.implementationText('specPageCount', loaded ? tr(`已入选 ${pages.length} 个页面`, `${pages.length} selected`) : '');
   views.delivery.implementationText('specMissingCount', loaded ? tr(`缺稿 ${missing} 个页面`, `${missing} without a saved brief`) : '');
   views.delivery.implementationText('specPageMessage', reading ? tr('正在读取入选页面…', 'Loading selected pages…')
@@ -489,29 +495,26 @@ function renderBriefsNext() {
   const sharedSaved = Boolean(ws.project?.analysis?.design_brief?.trim());
   const pageDirty = Boolean(current && briefDrafts.has(briefKey(ws.project.id, current.id)));
   const sharedDirty = ws.sharedBriefDrafts.has(ws.project?.id);
-  const missingPages = selected.filter(page => !page.document?.trim());
-  const dirtyPages = selected.filter(page => briefDrafts.has(briefKey(ws.project.id, page.id)));
-  const handoffMaterialsReady = Boolean(selected.length && sharedSaved && !sharedDirty
-    && !missingPages.length && !dirtyPages.length);
+  const savedCount = selected.filter(page => page.document?.trim()).length;
+  const step = sharedDirty ? tr('未保存', 'Unsaved') : sharedSaved ? tr('✓ 已保存', '✓ Saved') : tr('待填写', 'Needed');
+  $('specSteps').textContent = tr(`① 项目级共享设计方向 · ${step}　② 页面简报 · 已保存 ${savedCount}/${selected.length}`, `① Shared direction · ${step}　② Page briefs · ${savedCount}/${selected.length} saved`);
+  renderSourceTask();
   const otherBusy = ws.projectConnecting || ws.pageSelectionBusy || Boolean(ws.briefWrite)
     || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.analysisAdding;
-  const busy = otherBusy || (inventoryBusy() && !handoffMaterialsReady);
+  const busy = otherBusy || inventoryBusy() || sourcePending(current) || ws.project?.analysis?.inventory_confirmed === false;
   views.delivery.implementationText('specRequestScope', current ? tr(`当前目标：${current.title}`, `Current target: ${current.title}`) + (current.path ? ` · ${current.path}` : '') : tr('尚未选择页面。', 'No page selected.'));
   const pageState = pageDirty ? tr('本页简报有未保存修改', 'Page brief has unsaved changes') : pageSaved ? tr('本页简报已保存', 'Page brief saved') : tr('本页缺稿', 'Page brief needed');
   const sharedState = sharedDirty ? tr('共享方向有未保存修改', 'Shared direction has unsaved changes') : sharedSaved ? tr('共享方向已保存', 'Shared direction saved') : tr('共享方向尚未填写', 'Shared direction needed');
   views.delivery.implementationText('specRequestDirection', current ? `${pageState} · ${sharedState}` : sharedState);
   const handoffHelp = !current ? tr('请在盘点中选择页面。', 'Choose pages in Inventory.')
-    : missingPages.length ? tr(`还有 ${missingPages.length} 个入选页面未保存简报。`, `${missingPages.length} selected page(s) still need a saved brief.`)
-      : dirtyPages.length || sharedDirty ? tr('请先保存当前页面和共享方向的修改。', 'Save the current page and shared direction changes first.')
-        : !sharedSaved ? tr('进入设计前，请先保存共享方向。', 'Save the shared direction before opening Design.')
-          : inventoryBusy() && !handoffMaterialsReady ? tr('正在核查所选源码，请稍候…', 'Checking the selected source; please wait…')
-            : otherBusy ? tr('正在更新文档材料，请稍候…', 'Updating document materials; please wait…')
-              : tr('设计使用两份文档的已保存版本。进入设计不会保存修改、生成图片或批准稿件。', 'Design uses the saved versions of both documents. Opening Design does not save edits, generate images, or approve drafts.');
+    : ws.project.analysis?.inventory_confirmed === false ? tr('请先确认页面范围。', 'Confirm page scope first.')
+    : !sharedSaved || sharedDirty ? tr('保存共享方向后即可编写页面简报。', 'Save the shared direction to write page briefs.')
+    : !pageSaved || pageDirty ? tr('请先保存当前页简报。', 'Save this page brief first.')
+    : busy ? tr('请等待当前操作完成或核对源码状态。', 'Wait or check source status.')
+    : tr('当前页简报和共享方向已保存，可进入当前页设计。其余页面可稍后补齐。', 'This page is ready for Design. Other briefs can wait.');
   views.delivery.implementationText('briefsNextHelp', handoffHelp);
-  $('specFixBrief').hidden = Boolean(busy || !current || pageSaved);
+  $('specFixBrief').hidden = Boolean(busy || !sharedSaved || !current || pageSaved);
   $('specFixBrief').onclick = () => $('briefsMarkdown')?.focus();
-  $('specFixDirection').hidden = Boolean(busy || !current || sharedSaved);
-  $('specFixDirection').onclick = () => $('briefsEditMode').click();
   $('briefsContinue').disabled = Boolean(busy || !current || !pageSaved || !sharedSaved || pageDirty || sharedDirty);
   views.delivery.implementationText('specAddHelp', !ws.project ? tr('接入项目后可补充内容单元。', 'Connect a project before adding a content unit.') : $('addPageBtn').disabled ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.') : '');
 }
@@ -525,7 +528,12 @@ $('briefsContinue').onclick = () => {
   $('design').focus();
 };
 const selectionLocked = () => inventoryBusy() && ws.analysisRun.scope !== 'selected' && !ws.project.pages.every(p => p.confidence === 'discovered');
-const sourcePending = page => ws.project?.analysis?.on_demand && (!ws.project.analysis.inventory_confirmed || (page ? page.analysis_status !== 'ready' : ws.project.pages.some(p => p.selected && p.analysis_status !== 'ready')));
+const sourcePending = page => {
+  const project = ws.project;
+  if (!project || project.source_mode === 'scratch' || !project.analysis?.on_demand) return false;
+  const notReady = item => item.analysis_status !== 'ready' || Boolean(item.analysis_error);
+  return !project.analysis.inventory_confirmed || (page ? notReady(page) : project.pages.some(p => p.selected && notReady(p)));
+};
 const inventoryBusy = () => ws.analysisRun?.id === ws.project?.id && Boolean(ws.analysisRun);
 function updateAnalysisScope() {
   const single = currentAnalysisScope() === 'single';
@@ -640,6 +648,7 @@ function renderInventoryStatus() {
     })()
     : task?.stopError ? tr(`停止请求失败：${task.stopError}`, `Stop request failed: ${task.stopError}`)
     : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
+  renderSourceTask(message);
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
   const details = $('inventoryErrorDetails');
@@ -654,7 +663,7 @@ function renderInventoryStatus() {
   task.state = 'stopping';
   renderInventoryStatus();
   try {
-    await api(`/analyze/jobs/${enc(task.id)}/cancel`, json('POST', {}));
+    await api(`/analyze/jobs/${enc(task.id)}/cancel`, {...json('POST', {}), signal: AbortSignal.timeout(15000)});
     if (task !== ws.analysisRun) return;
     task.state = 'cancelled';
     ws.analysisOutcome = {owner: ws.project, state: 'cancelled', progress: task.progress};
@@ -830,11 +839,14 @@ $('analyzeBtn').onclick = async () => {
   views.workspace.renderAvailability();
   renderInventoryStatus();
   try {
-    await api('/analyze/jobs', json('POST', {project_id: id, discovery_only: true, scope, target_page: target, instructions: $('analysisNotes').value, language: ws.language}), 'text');
+    await api('/analyze/jobs', {
+      ...json('POST', {project_id: id, discovery_only: true, scope, target_page: target, instructions: $('analysisNotes').value, language: ws.language}),
+      signal: AbortSignal.timeout(30000),
+    }, 'text');
   } catch (error) {
     if (ws.analysisRun === task) {
       ws.analysisRun = undefined;
-      showError(error.message);
+      ws.analysisOutcome = {owner: ws.project, state: 'error', error: error.message, disconnected: !error.status};
       views.workspace.renderWorkspace();
     }
     return;
@@ -842,20 +854,93 @@ $('analyzeBtn').onclick = async () => {
   await watchInventory(task, previousPages);
 };
 
-async function watchInventory(task, previousPages = []) {
+let loadingClock;
+function renderSourceTask(message) {
+  const project = ws.project;
+  const task = inventoryBusy() ? ws.analysisRun : null;
+  const reading = ws.projectConnecting || (!project && ws.specStartup === 'loading');
+  const outcome = project && ws.analysisOutcome?.owner === project ? ws.analysisOutcome : null;
+  const disconnected = !task && outcome?.disconnected;
+  const scratch = project?.source_mode === 'scratch';
+  const pending = sourcePending();
+  const failed = !task && ['incomplete', 'error', 'cancelled'].includes(outcome?.state);
+  const next = project?.analysis?.design_brief?.trim() ? tr('请继续编写页面简报。', 'Continue with page briefs.') : tr('请先生成或填写共享方向。', 'Set the shared direction first.');
+  const selected = project?.pages.filter(p => p.selected) || [];
+  const completed = selected.filter(p => p.analysis_status === 'ready').length;
+  const partial = pending && selected.length ? tr(`已核查 ${completed}/${selected.length} 页。`, `${completed}/${selected.length} pages checked. `) : '';
+  const detail = message || $('analysisProgressText').textContent;
+  $('specTask').dataset.state = reading || task ? 'busy' : disconnected || pending || failed ? 'warning' : 'ready';
+  $('sourcePreparation').textContent = reading ? tr('正在读取项目和已保存的文档，读取完成后即可操作。', 'Loading project and saved briefs…')
+    : !project ? tr('请先接入项目。', 'Connect a project first.')
+    : scratch ? tr('根据项目描述设计，无需核查源码。', 'No source check required. ') + (project.analysis?.inventory_confirmed === false ? tr('请先确认页面范围。', 'Confirm scope first.') : next)
+    : task ? [tr('正在核查源码', 'Checking source'), detail, task.stopError, tr('完成后解锁文档操作。', 'Editing unlocks when complete.')].filter(Boolean).join(' · ')
+    : disconnected ? outcome.error
+    : project.analysis?.inventory_confirmed === false ? tr('请返回盘点确认页面范围。', 'Confirm page scope in Inventory.')
+    : pending || failed ? [partial, outcome?.error || project.inventory_job?.detail, tr('源码核查未完成，请重试或返回盘点调整范围。', 'Source check incomplete. Retry or adjust scope.')].filter(Boolean).join(' ')
+    : !project.analysis?.inventory_confirmed ? tr('请返回盘点确认范围。', 'Confirm scope in Inventory.')
+    : tr('✓ 源码核查完成。', '✓ Source checked. ') + next;
+  if (reading && !loadingClock) {
+    const start = Date.now();
+    loadingClock = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - start) / 1000);
+      $('specElapsed').textContent = tr(`已等待 ${elapsed} 秒`, `${elapsed}s elapsed`);
+    }, 1000);
+  } else if (!reading) {
+    clearInterval(loadingClock);
+    loadingClock = undefined;
+    if (!task) $('specElapsed').textContent = '';
+  }
+  $('refreshSource').hidden = !task && !disconnected && !failed && !pending;
+  $('refreshSource').textContent = disconnected ? tr('重连', 'Reconnect') : tr('刷新状态', 'Refresh status');
+  $('reconnectInventory').hidden = !disconnected;
+  $('cancelSource').hidden = !task && !disconnected;
+  $('cancelSource').disabled = task?.state === 'stopping';
+  $('retrySource').hidden = Boolean(scratch || task || disconnected || project?.analysis?.inventory_confirmed === false || !(failed || pending));
+}
+const inventoryRead = path => api(path, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+$('refreshSource').onclick = $('reconnectInventory').onclick = () => {
+  if (!ws.project) return;
+  const previous = ws.analysisRun;
+  clearInterval(previous?.timer);
+  ws.analysisRun = {id: ws.project.id, state: 'running', scope: previous?.scope || ws.project.inventory_job?.scope,
+    progress: previous?.progress, started: previous?.started, previousPages: previous?.previousPages};
+  views.workspace.renderAvailability();
+  watchInventory(ws.analysisRun);
+};
+$('cancelSource').onclick = () => {
+  if (!inventoryBusy()) $('refreshSource').click();
+  $('stopAnalysis').click();
+};
+$('retrySource').onclick = () => {
+  location.hash = 'inventory';
+  if (ws.project?.analysis?.on_demand) $('confirmInventoryScope').click();
+  else $('analyzeBtn').click();
+};
+async function watchInventory(task, previousPages = task.previousPages || []) {
+  task.previousPages = previousPages;
   const {id} = task;
   const current = () => ws.analysisRun === task && ws.project?.id === id;
+  const started = task.started ??= Date.now();
+  let lastChange = started, signature, failures = 0;
   const timer = task.timer = setInterval(() => {
     if (!current()) return;
-    const start = task.progress?.started_at;
+    const start = task.progress?.started_at || started / 1000;
     const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - start));
-    $('briefsElapsed').textContent = !start ? tr('查询进度中…', 'Checking progress…') : tr(`已等待 ${elapsed} 秒`, `${elapsed}s elapsed`);
+    $('specElapsed').textContent = $('briefsElapsed').textContent = tr(`已等待 ${elapsed} 秒`, `${elapsed}s elapsed`);
   }, 1000);
   try {
     while (current()) {
+      if (Date.now() - lastChange >= 300000 || Date.now() - started >= 1920000) {
+        throw new Error(tr('核查长时间未更新，请重连确认后台状态。', 'No recent progress. Reconnect to check status.'));
+      }
       let job;
       try {
-        job = await api(`/analyze/jobs/${enc(id)}`, {cache: 'no-store'});
+        job = await inventoryRead(`/analyze/jobs/${enc(id)}`);
+        if (!job.status) throw new Error('Missing inventory status');
+        const p = job.progress || {};
+        const next = JSON.stringify([job.candidate_key, job.candidate_count, p.stage, p.completed, p.summary_completed, p.merge_round, p.image_plan_completed]);
+        if (next !== signature) lastChange = Date.now();
+        signature = next;
         task.progress = job.progress || task.progress;
         if (!current()) return;
         if (job.status === 'cancelled') {
@@ -865,19 +950,23 @@ async function watchInventory(task, previousPages = []) {
         }
         if (job.status !== 'running') break;
         if (job.candidate_count !== ws.project.pages.length || job.candidate_key !== ws.project.inventory_job?.candidate_key) {
-          const data = await api(`/projects/${enc(id)}`);
+          const data = await inventoryRead(`/projects/${enc(id)}`);
+          if (data.id !== id) throw new Error('Invalid project');
           if (current()) views.workspace.openProject(data);
         }
+        failures = 0;
         task.reconnecting = false;
       } catch {
         if (!current()) return;
+        if (++failures >= 4) throw new Error(tr('连续四次无法获取进度，后台可能仍在运行，请重连。', 'Four failed checks. Reconnect to check the job.'));
         task.reconnecting = true;
       }
       renderInventoryStatus();
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
     if (current()) {
-      const data = await api(`/projects/${enc(id)}`);
+      const data = await inventoryRead(`/projects/${enc(id)}`);
+      if (data.id !== id || data.inventory_job?.status === 'running') throw new Error(tr('请重连核对任务状态。', 'Reconnect to check status.'));
       if (current()) {
         const newPageIds = new Set((data.pages || []).map(page => page.id));
         const removedPages = previousPages.filter(page => page.id && !newPageIds.has(page.id));
@@ -890,7 +979,7 @@ async function watchInventory(task, previousPages = []) {
       }
     }
   } catch (error) {
-    if (current()) ws.analysisOutcome = {owner: ws.project, state: 'error', error: error.message};
+    if (current()) ws.analysisOutcome = {owner: ws.project, state: 'error', disconnected: true, error: error.message};
   } finally {
     clearInterval(timer);
     if (current()) {

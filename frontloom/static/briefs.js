@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=96';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=97';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft} from './inventory.js?v=96';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft} from './inventory.js?v=97';
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;
@@ -14,9 +14,19 @@ function updateBriefsSelection() {
   renderInventoryNext();
   updateBriefsInventoryFilter();
 }
+function draftBlock(page) {
+  if (!page?.selected) return tr('未入选', 'Not selected');
+  if (page.document?.trim()) return tr('已有简报', 'Already saved');
+  if (briefDrafts.has(briefKey(ws.project.id, page.id))) return tr('有未保存草稿', 'Unsaved draft');
+  if (ws.project.analysis?.inventory_confirmed === false) return tr('请先确认范围', 'Confirm scope first');
+  if (sourcePending(page)) return tr('源码未就绪', 'Source pending');
+  if (!sharedDirectionReady()) return tr('请先保存共享方向', 'Save shared direction first');
+  if (!(ws.config?.ai_configured || relayReady('text'))) return tr('文本模型未就绪', 'Text model unavailable');
+  return '';
+}
 function specBatchPages() {
   const missing = ws.project?.pages.filter(page => page.id && page.selected && !page.document?.trim()) || [];
-  const eligible = missing.filter(page => !briefDrafts.has(briefKey(ws.project.id, page.id)));
+  const eligible = missing.filter(page => !draftBlock(page));
   return {missing, eligible};
 }
 $('headerToggle').onclick = event => {
@@ -26,29 +36,6 @@ $('headerToggle').onclick = event => {
 function sharedDirectionReady() {
   return Boolean(ws.project?.analysis?.design_brief?.trim()) && !ws.sharedBriefDrafts.has(ws.project.id);
 }
-function directionShortcut(button, needed, pageId, batch = false) {
-  button.hidden = !needed || sharedDirectionReady();
-  button.textContent = ws.sharedBriefDrafts.has(ws.project?.id) ? tr('去保存修改', 'Save changes')
-    : batch ? tr('批量填写共享方向', 'Set shared direction for batch') : tr('先填写共享方向', 'Set shared direction');
-  button.onclick = () => {
-    $('returnToDraft').hidden = false;
-    $('returnToDraft').dataset.page = pageId || '';
-    $('briefsEditMode').click();
-    $('sharedDesignBrief').scrollIntoView({block: 'center'});
-  };
-}
-$('returnToDraft').onclick = () => {
-  const pageId = $('returnToDraft').dataset.page;
-  $('returnToDraft').hidden = true;
-  if (pageId) chooseSpecPage(pageId);
-  const target = pageId ? document.querySelector('[data-draft-brief]') : $('draftMissingPageBriefs');
-  if (!target) return;
-  target.scrollIntoView({block: 'center'});
-  if (target.disabled) {
-    target.parentElement.tabIndex = -1;
-    target.parentElement.focus({preventScroll: true});
-  } else target.focus({preventScroll: true});
-};
 function renderPageBriefBatch() {
   const button = $('draftMissingPageBriefs');
   const retry = $('specRetryBatch');
@@ -57,23 +44,22 @@ function renderPageBriefBatch() {
   const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
   const sharedReady = sharedDirectionReady();
   const selectedCount = ws.project?.pages.filter(page => page.id && page.selected).length || 0;
-  $('specBatchActions').hidden = selectedCount <= 1;
-  directionShortcut($('batchDirection'), eligible.length, undefined, true);
+  $('specBatchActions').hidden = selectedCount <= 1 || !sharedReady;
   const blocked = !ws.project || ws.projectConnecting || ws.pageSelectionBusy || ws.pageBriefBatchBusy || ws.briefWrite || inventoryBusy() || ws.sharedBriefBusy || ws.analysisAdding;
   const hasPages = Boolean(ws.project?.pages.some(page => page.id && page.selected));
   button.disabled = Boolean(blocked || !eligible.length || !textReady || !sharedReady);
   retry.hidden = !eligible.some(page => report?.get(page.id)?.state === 'failed');
   retry.disabled = button.disabled;
-  $('specModelSettings').hidden = !eligible.length || textReady;
+  $('specModelSettings').hidden = !missing.length || textReady;
   views.delivery.implementationText(button.id, ws.pageBriefBatchBusy
     ? tr(`正在起草（${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal}）`, `Drafting (${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal})`)
-    : tr('起草全部缺稿', 'Draft all missing briefs'));
+    : tr(`生成缺失的 ${eligible.length} 份简报`, `Draft ${eligible.length} missing briefs`));
   views.delivery.implementationText('inventoryBatchHelp', !eligible.length ? '' : !textReady
     ? tr('文本模型未就绪，仍可手写并保存。', 'The text model is not ready. Manual editing and saving are available.')
     : !sharedReady ? tr('自动起草需要已保存的共享方向。', 'AI drafting needs a saved shared direction.') : '');
   views.delivery.implementationText('pageBriefCoverage', ws.projectConnecting || !hasPages ? '' : ws.pageBriefBatchBusy ? ws.pageBriefBatchProgress
     : !missing.length ? tr('所有入选页面均已有简报。', 'All selected pages have briefs.')
-      : eligible.length !== missing.length ? tr(`可起草 ${eligible.length} 份，跳过 ${missing.length - eligible.length} 份未保存草稿。`, `${eligible.length} eligible. ${missing.length - eligible.length} unsaved drafts will be skipped.`) : '');
+      : missing.filter(page => !eligible.includes(page)).map(page => `${page.title} · ${draftBlock(page)}`).join('；'));
   const results = $('specBatchResults');
   const entries = [...(report?.values() || [])];
   const signature = JSON.stringify([ws.language, entries]);
@@ -103,7 +89,7 @@ async function draftSpecBatch(failedOnly, control) {
   if (!targets.length || !await frontloomConfirm(tr(`将向已配置的文本模型发送 ${targets.length} 个页面的相关输入，并保存生成的简报。继续？`, `Send relevant inputs for ${targets.length} pages to the configured text model and save the generated briefs?`))) return;
   const report = failedOnly ? new Map(previous) : new Map();
   if (!failedOnly) for (const page of missing) {
-    if (!eligible.includes(page)) report.set(page.id, {title: page.title, state: 'skipped', reason: tr('有未保存草稿', 'Unsaved draft')});
+    if (!eligible.includes(page)) report.set(page.id, {title: page.title, state: 'skipped', reason: draftBlock(page)});
   }
   pageBriefBatchReports.set(owner.id, report);
   ws.pageBriefBatchBusy = true;
@@ -114,8 +100,9 @@ async function draftSpecBatch(failedOnly, control) {
     for (const page of targets) {
       if (ws.project !== owner) break;
       const current = owner.pages.find(item => item.id === page.id && item.selected);
-      if (!current || current.document?.trim() || briefDrafts.has(briefKey(owner.id, page.id))) {
-        report.set(page.id, {title: page.title, state: 'skipped'});
+      const reason = draftBlock(current);
+      if (reason) {
+        report.set(page.id, {title: page.title, state: 'skipped', reason});
       } else {
         ws.pageBriefBatchProgress = tr(`正在起草 ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}：${page.title}`, `Drafting ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}: ${page.title}`);
         views.workspace.renderAvailability();
@@ -166,7 +153,8 @@ function renderPages() {
     return;
   }
   const id = ws.project.id;
-  const active = editable.find(page => page.id === briefFocus.get(id)) || editable.find(page => page.selected) || editable[0];
+  const active = editable.find(page => page.selected && page.id === briefFocus.get(id))
+    || editable.find(page => page.selected && !page.document?.trim()) || editable.find(page => page.selected) || editable[0];
   if (active) briefFocus.set(id, active.id);
   else briefFocus.delete(id);
   const body = node('ul', '', 'briefs-column-list');
@@ -465,9 +453,6 @@ function briefEditor(page) {
   const error = node('p', inventoryBriefErrors.get(key) || '', 'briefs-error');
   error.id = 'inventoryBriefError';
   error.setAttribute('role', 'alert');
-  const direction = node('button', '', 'quiet workspace-control');
-  direction.type = 'button';
-  direction.id = 'pageDirection';
   const draftHelp = node('p', '', 'briefs-meta');
   draftHelp.id = 'inventoryPageModelHelp';
   const save = node('button', tr('保存页面简报', 'Save page brief'), 'primary workspace-control');
@@ -483,18 +468,18 @@ function briefEditor(page) {
   const busy = () => ws.briefWrite?.key === key;
   function update() {
     const dirty = text.value !== (page.document || '');
-    const locked = inventoryBusy() || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.projectConnecting;
+    const locked = inventoryBusy() || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.projectConnecting
+      || ws.pageSelectionBusy || ws.analysisAdding || ws.project?.analysis?.inventory_confirmed === false;
     const sharedReady = sharedDirectionReady();
-    directionShortcut(direction, !page.document?.trim(), page.id);
-    save.disabled = !dirty || locked || Boolean(ws.briefWrite);
+    save.disabled = !sharedReady || sourcePending(page) || !dirty || locked || Boolean(ws.briefWrite);
     save.textContent = busy() && !ws.briefWrite.asDraft ? tr('保存中…', 'Saving…') : inventoryBriefErrors.has(key) && dirty ? tr('重试保存', 'Retry save') : tr('保存本页简报', 'Save this page brief');
     save.setAttribute('aria-busy', String(busy() && !ws.briefWrite.asDraft));
     const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
     const hasSavedBrief = Boolean(page.document?.trim());
     draft.hidden = hasSavedBrief;
     draft.textContent = busy() && ws.briefWrite.asDraft ? tr('正在起草…', 'Drafting…') : tr('起草本页简报', 'Draft this page brief');
-    draft.disabled = sourcePending(page) || locked || Boolean(ws.briefWrite) || !sharedReady || !textReady || dirty || hasSavedBrief;
-    draftHelp.textContent = hasSavedBrief ? ''
+    draft.disabled = Boolean(locked || ws.briefWrite || dirty || draftBlock(page));
+    draftHelp.textContent = hasSavedBrief ? '' : sourcePending(page) ? draftBlock(page)
       : dirty ? tr('已保留手工草稿，可继续编辑或保存。', 'Your manual draft is kept. Continue editing or save it.')
         : !textReady ? tr('文本模型未就绪，可打开模型设置，或继续手写。', 'Open Model settings to check the text model, or continue writing manually.')
           : !sharedReady ? tr('自动起草需先保存共享方向。', 'AI drafting needs a saved shared direction.')
@@ -526,13 +511,14 @@ function briefEditor(page) {
     if (ws.briefWrite || ws.sharedBriefBusy || ws.pageBriefBatchBusy || inventoryBusy() || ws.project?.id !== id) return;
     if (asDraft && draft.disabled) return;
     if (!asDraft && save.disabled) return;
-    if (asDraft && !ws.project?.analysis?.design_brief?.trim()) {
+    if (!sharedDirectionReady() || sourcePending(page) || (asDraft && draftBlock(page))) {
       error.textContent = tr('请先保存共享设计方向，再自动起草内容单元文档。', 'Save the shared direction before drafting a content-unit brief with AI.');
       return;
     }
     if (asDraft && !await frontloomConfirm(text.value.trim()
       ? tr('向配置的文本模型发送此内容单元的相关输入，替换当前内容并保存 AI 草稿？', 'Send relevant content-unit inputs to the configured text model, replace the current content, and save the AI draft?')
       : tr('向配置的文本模型发送此内容单元的相关输入，并保存 AI 草稿？', 'Send relevant content-unit inputs to the configured text model and save the AI draft?'))) return;
+    if (ws.project?.id !== id || (asDraft && draftBlock(page))) return;
     const submitted = text.value;
     ws.briefWrite = {key, asDraft};
     error.textContent = '';
@@ -573,7 +559,7 @@ function briefEditor(page) {
   save.onclick = () => write(false, save);
   draft.onclick = () => write(true, draft);
   const actions = node('div', '', 'button-row');
-  actions.append(direction, draft, save);
+  actions.append(draft, save);
   toolbar.append(heading, preview);
   footer.append(actions, status);
   editor.append(toolbar);
@@ -607,6 +593,9 @@ function openDesignRevision(pageId) {
   $('designNotes').focus({preventScroll: true});
   $('designNotes').scrollIntoView({block: 'center'});
 }
+const draftBases = new Map();
+const pendingChecks = new Map();
+const sharedRevision = analysis => analysis?.shared_revision || analysis?.design_brief || '';
 function renderSharedDesignBrief() {
   const textarea = $('sharedDesignBrief');
   if (!textarea) return;
@@ -616,12 +605,20 @@ function renderSharedDesignBrief() {
   if ((textarea.dataset.projectId !== String(id ?? '') || document.activeElement !== textarea) && textarea.value !== value) textarea.value = value;
   textarea.dataset.projectId = String(id ?? '');
   const dirty = Boolean(id && textarea.value !== saved);
-  const locked = ws.projectConnecting || inventoryBusy() || ws.pageBriefBatchBusy || ws.pageSelectionBusy || Boolean(ws.briefWrite) || ws.analysisAdding;
+  const locked = ws.projectConnecting || inventoryBusy() || ws.pageBriefBatchBusy || ws.pageSelectionBusy
+    || Boolean(ws.briefWrite) || ws.analysisAdding || ws.project?.analysis?.inventory_confirmed === false;
   const failed = Boolean($('sharedDesignBriefError').textContent && !$('sharedDesignBriefError').classList.contains('hidden'));
   textarea.readOnly = Boolean(!ws.project || ws.projectConnecting || inventoryBusy() || ws.sharedBriefBusy === 'draft');
   $('briefsEditMode').disabled = !ws.project || ws.projectConnecting;
   $('sharedDesignBriefStatus').dataset.state = ws.sharedBriefBusy ? 'busy' : failed ? 'error' : dirty ? 'dirty' : saved.trim() ? 'saved' : 'empty';
-  if (!ws.briefsSharedEditing) renderBriefsPreview(value);
+  const checking = pendingChecks.has(id);
+  $('checkSharedResult').hidden = !checking;
+  $('checkSharedResult').disabled = Boolean(ws.sharedBriefBusy);
+  $('briefsEditMode').textContent = saved.trim() ? tr('编辑', 'Edit') : tr('手动填写', 'Write manually');
+  $('briefsPreviewMode').hidden = !ws.briefsSharedEditing;
+  $('saveSharedDesignBrief').hidden = !ws.briefsSharedEditing && !dirty;
+  $('briefsSharedPreview').hidden = !value.trim();
+  if (!ws.briefsSharedEditing) $('briefsSharedPreview').textContent = value.trim().slice(0, 180) + (value.trim().length > 180 ? '…' : '');
   const affected = (ws.project?.pages || []).filter(page => ws.project.artifacts.some(item => item.page_id === page.id && (item.approved ? !views.design.isCurrentApproval(item) : item.brief_revision != null && item.brief_revision !== page.brief_revision)));
   $('briefsReviewNotice').classList.toggle('hidden', !affected.length);
   const review = tr(`${affected.length} 个内容单元需复审：共享总纲或逐个内容单元文档已更新，不必自动重新生成。`, `${affected.length} content units need review: the shared or content-unit brief changed. Regeneration is not required.`);
@@ -645,7 +642,7 @@ function renderSharedDesignBrief() {
       return item;
     }));
   }
-  $('draftSharedDesignBrief').disabled = sourcePending() || !id || !ws.project.analysis || !ws.project.pages.length || locked || ws.sharedBriefBusy || !(ws.config?.ai_configured || relayReady('text'));
+  $('draftSharedDesignBrief').disabled = checking || dirty || sourcePending() || !id || !ws.project.analysis || !ws.project.pages.length || locked || ws.sharedBriefBusy || !(ws.config?.ai_configured || relayReady('text'));
   const briefAutoFailed = ws.project?.analysis?.design_brief_status === 'failed';
   const failureNotice = $('sharedBriefAutoFailure');
   failureNotice.hidden = !briefAutoFailed;
@@ -653,10 +650,10 @@ function renderSharedDesignBrief() {
     $('sharedBriefAutoFailureText').textContent = saved.trim()
       ? tr('盘点已完成，但新版设计总纲自动生成失败。当前旧总纲仍会继续用于设计与生图；重试可按最新盘点结果更新。', 'Inventory completed, but automatic brief generation failed. The existing brief remains active for design and image generation; retry to update it from the latest inventory.')
       : tr('盘点已完成，但设计总纲自动生成失败。目前没有可供设计与生图使用的总纲；请重试生成。', 'Inventory completed, but automatic brief generation failed. No shared brief is available for design or image generation; retry to generate one.');
-    $('retrySharedBriefAutoFailure').disabled = locked || ws.sharedBriefBusy || !(ws.config?.ai_configured || relayReady('text'));
   }
-  $('draftSharedDesignBrief').textContent = tr(saved.trim() ? 'AI 精修设计总纲' : '生成设计总纲', saved.trim() ? 'Refine design brief with AI' : 'Generate design brief');
-  $('saveSharedDesignBrief').disabled = Boolean(!id || !dirty || locked || ws.sharedBriefBusy);
+  $('draftSharedDesignBrief').textContent = ws.sharedBriefBusy === 'draft' ? tr('正在生成…', 'Generating…')
+    : saved.trim() ? tr('AI 精修共享方向', 'Refine shared direction') : tr('AI 生成共享方向并保存', 'Generate and save with AI');
+  $('saveSharedDesignBrief').disabled = Boolean(!id || !dirty || !value.trim() || sourcePending() || locked || ws.sharedBriefBusy);
   $('saveSharedDesignBrief').textContent = ws.sharedBriefBusy === 'save' ? tr('保存中…', 'Saving…') : failed ? tr('重试保存共享方向', 'Retry saving shared direction') : tr('保存共享方向', 'Save shared direction');
   $('saveSharedDesignBrief').setAttribute('aria-busy', String(ws.sharedBriefBusy === 'save'));
   views.delivery.implementationText('sharedDesignBriefStatus', !ws.project ? tr('○ 连接项目后可编辑共享方向。', '○ Connect a project to edit the shared direction.')
@@ -665,7 +662,8 @@ function renderSharedDesignBrief() {
         : dirty ? tr('共享方向有未保存修改', 'Shared direction has unsaved changes')
           : saved.trim() ? tr('共享方向已保存', 'Shared direction saved')
             : tr('尚未填写共享方向。', 'No shared direction yet.'));
-  if (ws.project && (!ws.project.analysis || !ws.project.pages.length)) views.delivery.implementationText('inventorySharedModelHelp', tr('自动起草需要可用的盘点结果。', 'AI drafting requires inventory results.'));
+  if (ws.project?.analysis?.inventory_confirmed === false) views.delivery.implementationText('inventorySharedModelHelp', tr('请先确认页面范围。', 'Confirm page scope first.'));
+  else if (ws.project && (!ws.project.analysis || !ws.project.pages.length)) views.delivery.implementationText('inventorySharedModelHelp', tr('自动起草需要可用的盘点结果。', 'AI drafting requires inventory results.'));
   else if (locked || ws.sharedBriefBusy) views.delivery.implementationText('inventorySharedModelHelp', tr('请等待当前操作完成。', 'Wait for the current operation to finish.'));
   $('sharedDesignBriefError').textContent ||= '';
 }
@@ -673,6 +671,9 @@ $('sharedDesignBrief').oninput = () => {
   if (!ws.project) return;
   if (ws.sharedBriefBusy !== 'save' && $('sharedDesignBrief').value === (ws.project.analysis?.design_brief || '')) ws.sharedBriefDrafts.delete(ws.project.id);
   else ws.sharedBriefDrafts.set(ws.project.id, $('sharedDesignBrief').value);
+  if (ws.sharedBriefDrafts.has(ws.project.id)) {
+    if (!draftBases.has(ws.project.id)) draftBases.set(ws.project.id, sharedRevision(ws.project.analysis));
+  } else draftBases.delete(ws.project.id);
   $('sharedDesignBriefError').textContent = '';
   $('sharedDesignBriefError').classList.add('hidden');
   views.workspace.renderAvailability();
@@ -680,12 +681,18 @@ $('sharedDesignBrief').oninput = () => {
 async function saveSharedDesignBrief(value) {
   const id = ws.project?.id;
   if (!id) return;
-  await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: value}));
+  await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: value, expected_revision: draftBases.get(id) ?? sharedRevision(ws.project.analysis)}));
   if (ws.project?.id !== id) return;
-  const data = await api(`/projects/${enc(id)}`, {cache: 'no-store'});
+  const data = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
   if (ws.project?.id !== id) return;
+  if (data.id !== id || data.analysis?.design_brief !== value) throw new Error(tr('项目版本已变化，请核对后重试。', 'Check the latest project version.'));
   const pending = ws.sharedBriefDrafts.get(id);
-  if (pending === value || pending === data.analysis?.design_brief) ws.sharedBriefDrafts.delete(id);
+  if (pending === value || pending === data.analysis?.design_brief) {
+    ws.sharedBriefDrafts.delete(id);
+    draftBases.delete(id);
+    pendingChecks.delete(id);
+    updateBriefsDocumentView('page', false);
+  } else draftBases.set(id, sharedRevision(data.analysis));
   const field = $('sharedDesignBrief');
   field.value = ws.sharedBriefDrafts.get(id) ?? data.analysis?.design_brief ?? '';
   views.workspace.openProject(data);
@@ -700,13 +707,23 @@ $('saveSharedDesignBrief').onclick = async () => {
   views.workspace.renderAvailability();
   try {
     await saveSharedDesignBrief($('sharedDesignBrief').value);
-    if (ws.project?.id === id && !$('returnToDraft').hidden && sharedDirectionReady()) {
-      ws.sharedBriefBusy = false;
-      views.workspace.renderAvailability();
-      $('returnToDraft').click();
-    }
   } catch (error) {
-    if (ws.project?.id === id) notice(errorArea, tr(`无法确认总纲已保存：${error.message}。请检查后重试。`, `Could not verify the shared brief was saved: ${error.message}. Check the issue and retry.`));
+    if (ws.project?.id !== id) return;
+    if (error.status === 409) {
+      const latest = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)}).catch(() => null);
+      if (latest?.id === id && ws.project?.id === id) {
+        const saved = latest.analysis?.design_brief || '';
+        const accept = await frontloomConfirm(tr(`共享方向已更新。保留手稿并以此版本为基础继续编辑？下次保存会替换该版本。\n\n${saved}`, `Keep your draft and edit against this newer version? Saving will replace it.\n\n${saved}`));
+        if (ws.project?.id !== id) return;
+        if (accept) {
+          draftBases.set(id, sharedRevision(latest.analysis));
+          views.workspace.openProject(latest);
+          notice(errorArea, tr('手稿已保留，请核对后手动保存。', 'Draft kept. Review before saving.'));
+          return;
+        }
+      }
+    }
+    if (ws.project?.id === id) notice(errorArea, error.message);
   } finally {
     ws.sharedBriefBusy = false;
     views.workspace.renderAvailability();
@@ -715,52 +732,68 @@ $('saveSharedDesignBrief').onclick = async () => {
     }
   }
 };
+async function verifyShared(id, requestId) {
+  const data = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+  if (ws.project?.id !== id) return;
+  if (data.id !== id) throw new Error(tr('无法核对保存结果', 'Cannot check save'));
+  const matched = data.analysis?.shared_request_id === requestId;
+  pendingChecks.delete(id);
+  if (matched) {
+    $('sharedStyleNotes').value = '';
+    $('sharedDesignBriefError').textContent = '';
+    $('sharedDesignBriefError').classList.add('hidden');
+    if (!ws.sharedBriefDrafts.has(id)) updateBriefsDocumentView('page', false);
+  }
+  views.workspace.openProject(data);
+  if (!matched) throw new Error(tr('尚未查到本次保存，已读取最新版本，请核对后再操作。', 'Check latest version before retrying.'));
+}
+$('checkSharedResult').onclick = async () => {
+  const id = ws.project.id;
+  try { await verifyShared(id, pendingChecks.get(id)); }
+  catch (error) { if (ws.project?.id === id) notice($('sharedDesignBriefError'), error.message); }
+  views.workspace.renderAvailability();
+};
 $('draftSharedDesignBrief').onclick = async () => {
   if ($('draftSharedDesignBrief').disabled || ws.sharedBriefBusy) return;
   const existing = Boolean(ws.project?.analysis?.design_brief?.trim());
   const dirty = ws.sharedBriefDrafts.has(ws.project.id);
   const send = tr('将把最新盘点结果、现有总纲及你的修改想法发送给文本模型，生成并保存新版总纲。', 'Send the latest inventory, existing brief, and your refinement ideas to the text model.');
-  const replacement = existing || dirty ? tr('AI 将结合最新盘点结果与现有总纲进行重写；成功后替换当前总纲，不覆盖内容单元文档。', 'AI will use the latest inventory and existing brief; success replaces the shared brief, not content-unit briefs.') : '';
-  if (!await frontloomConfirm([send, replacement].filter(Boolean).join('\n\n'))) return;
+  const owner = ws.project;
+  const replacement = existing || dirty ? tr('成功后替换共享方向，相关设计稿须复核，不覆盖页面简报。', 'Replacing the shared direction requires design review and keeps page briefs.') : '';
+  if (!await frontloomConfirm([send, replacement].filter(Boolean).join('\n\n')) || owner !== ws.project || $('draftSharedDesignBrief').disabled) return;
   const id = ws.project.id;
   const notes = $('sharedStyleNotes').value.trim();
   ws.sharedBriefBusy = 'draft';
   $('sharedDesignBriefError').textContent = '';
   $('sharedDesignBriefError').classList.add('hidden');
-  $('draftSharedDesignBrief').textContent = tr('正在生成设计总纲…', 'Generating shared design brief…');
-  notice($('sharedDesignBriefStatus'), tr('正在结合源码盘点生成总纲；完成后可编辑和保存。', 'Generating the shared brief from the inventory. You can edit it after generation.'));
-  renderSharedDesignBrief();
+  const requestId = crypto.getRandomValues(new Uint32Array(4)).join('-');
   views.workspace.renderAvailability();
   try {
-    const result = await api(`/projects/${enc(id)}/design-brief`, json('POST', {language: ws.language, style_notes: notes}), 'text');
-    if (ws.project?.id !== id) return;
-    const content = result.design_brief;
-    await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: content}));
-    if (ws.project?.id !== id) return;
-    const data = await api(`/projects/${enc(id)}`);
-    if (ws.project?.id !== id) return;
-    ws.sharedBriefDrafts.delete(id);
-    $('sharedStyleNotes').value = '';
-    views.workspace.openProject(data);
-    ws.briefsSharedEditing = false;
-    updateBriefsDocumentView('shared');
-    notice($('sharedDesignBriefStatus'), tr('✓ 设计总纲已生成并保存；内容单元功能文档未覆盖。', '✓ Shared brief generated and saved; content-unit briefs were not overwritten.'));
+    try {
+      await api(`/projects/${enc(id)}/design-brief`, json('POST', {language: ws.language, style_notes: notes,
+        expected_revision: sharedRevision(owner.analysis), request_id: requestId}), 'text');
+    } catch (error) {
+      if (error.status && error.status < 500) throw error;
+    }
+    pendingChecks.set(id, requestId);
+    await verifyShared(id, requestId);
   } catch (error) {
-    if (ws.project?.id === id) notice($('sharedDesignBriefError'), tr(`总纲生成或保存失败：${error.message}。可检查后重试。`, `Could not generate or save the brief: ${error.message}. Check and retry.`));
+    if (ws.project?.id === id) notice($('sharedDesignBriefError'), pendingChecks.has(id)
+      ? tr('生成结果待核对，请检查连接后点击「核对保存结果」。', 'Reconnect and check the saved version.') : error.message);
   } finally {
     ws.sharedBriefBusy = false;
-    $('draftSharedDesignBrief').textContent = tr('生成设计总纲', 'Generate design brief');
     renderSharedDesignBrief();
     views.workspace.renderAvailability();
   }
-};async function savePage(page, changes) {
+};
+async function savePage(page, changes) {
   Object.assign(page, await api(`/pages/${enc(ws.project.id)}/${enc(page.id)}`, json('PATCH', changes)));
   if (Object.hasOwn(changes, 'selected') && ws.project?.analysis?.scope) {
     ws.project.analysis.inventory_confirmed = false;
     delete ws.project.analysis.confirmed_page_ids;
   }
 }
-$('retrySharedBriefAutoFailure').onclick = () => $('draftSharedDesignBrief').click();
+
 $('retryDesignBriefFromInventory').onclick = () => {
   location.hash = '#briefsSharedPanel';
   updateBriefsDocumentView('shared', true);

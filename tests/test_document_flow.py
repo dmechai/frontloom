@@ -1,0 +1,102 @@
+import json
+import re
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from frontloom import app
+from frontloom.project_repository import projects_file
+
+
+@pytest.fixture
+def scratch(tmp_path, monkeypatch):
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path / 'data')
+    return app.create_scratch_project(app.ScratchProjectInput(title='书店', purpose='展示书籍和购买记录'))['id']
+
+
+@pytest.mark.parametrize('count', [1, 2])
+def test_scratch_document_flow(scratch, count, monkeypatch):
+    monkeypatch.setattr(app, 'checked_source', lambda *_: pytest.fail('无源码项目不应读取源码'))
+    if count == 2:
+        app.add_page(app.PageInput(project_id=scratch, title='订单'))
+    ids = [page['id'] for page in app.get_project(scratch)['pages']]
+    scope = app.confirm_scope(scratch, app.InventoryScopeInput(selected_page_ids=ids), SimpleNamespace(headers={}))
+    assert not scope['analyzing']
+    app.save_design_brief(scratch, app.DesignBriefUpdate(expected_revision='', design_brief='浅色'))
+    app.update_page(scratch, ids[0], {'document': '书籍封面'})
+    view = app.get_project(scratch)
+    assert view['analysis']['design_brief'] == '浅色'
+    assert [p['document'] for p in view['pages']] == ['书籍封面'] + [''] * (count - 1)
+
+
+@pytest.mark.parametrize('legacy', [None, ''])
+def test_shared_conflict_and_read_only_reconciliation(scratch, legacy):
+    project = app.project_record(scratch)
+    project['analysis'].update(shared_revision=legacy, design_brief='旧方向')
+    app.store(scratch, {'analysis': project['analysis']})
+    app.commit_shared(scratch, project, project['analysis'], '新方向', None, 'request-1')
+    path = projects_file()
+    before = path.stat().st_mtime_ns, path.read_bytes()
+    view = app.get_project(scratch)['analysis']
+    assert view['shared_request_id'] == 'request-1'
+    with pytest.raises(app.HTTPException) as exc:
+        app.save_design_brief(scratch, app.DesignBriefUpdate(expected_revision='旧方向', design_brief='冲突'))
+    assert exc.value.status_code == 409
+    assert (path.stat().st_mtime_ns, path.read_bytes()) == before
+    app.save_design_brief(scratch, app.DesignBriefUpdate(expected_revision=view['shared_revision'], design_brief='手写'))
+    assert app.get_project(scratch)['analysis']['shared_request_id'] is None
+
+
+@pytest.mark.parametrize('change', ['legacy', 'shared', 'page', 'approval', 'reverted'])
+def test_reject_stale_proposal(scratch, change, tmp_path, monkeypatch):
+    project = app.project_record(scratch)
+    page = project['pages'][0]
+    page['document'] = '初稿'
+    designs = [{'id': 'same', 'page_id': page['id']}]
+    app.store(scratch, {'pages': [page], 'artifacts': designs})
+
+    def approve():
+        revision = app.brief_revision(page, project['analysis']['design_brief'])
+        app.approve_artifact(scratch, 'same', app.ApprovalInput(brief_revision=revision))
+        return app.project_record(scratch)['artifacts']
+
+    designs = approve()
+    plan = {'token': 'token', 'designs': ['same']}
+    if change != 'legacy':
+        plan['basis'] = app.proposal_basis(project, designs)
+    if change == 'shared':
+        project['analysis']['design_brief'] = '新方向'
+    if change == 'page':
+        page['document'] = '改稿'
+    app.store(scratch, {'pages': [page], 'analysis': project['analysis']})
+    if change == 'reverted':
+        for text in ['改稿', '初稿']:
+            app.update_page(scratch, page['id'], {'document': text})
+        project = app.project_record(scratch)
+    elif change != 'legacy':
+        designs = approve()
+    path = tmp_path / 'plan.json'
+    path.write_text(json.dumps(plan))
+    monkeypatch.setattr(app, 'implementation_plan_file', lambda _: path)
+    monkeypatch.setattr(app, 'implementation_project', lambda _: (project, tmp_path, designs))
+    with pytest.raises(app.HTTPException) as exc:
+        app.logged_apply(scratch, app.ApplyImplementationInput(token='token'), None)
+    assert exc.value.status_code == 409
+
+
+def test_docs_controls_and_versions():
+    static = Path(__file__).parents[1] / 'frontloom/static'
+    html = (static / 'index.html').read_text()
+    assert html.index('id="specTask"') < html.index('id="briefsSharedPanel"') < html.index('id="briefsPagePanel"')
+    assert html.count('id="draftSharedDesignBrief"') == 1
+    assert html.index('id="draftSharedDesignBrief"') < html.index('spec-refinement')
+    for file in [static / 'index.html', *static.glob('*.js'), *static.glob('*.css')]:
+        source = file.read_text()
+        assert set(re.findall(r'\?v=(\w+)', source)) <= {'97'}
+        assert not any(key in source for key in ('pageDirection', 'batchDirection', 'returnToDraft'))
+
+
+def test_document_interactions():
+    subprocess.run(['node', str(Path(__file__).with_name('document-flow.cjs'))], check=True, timeout=10)

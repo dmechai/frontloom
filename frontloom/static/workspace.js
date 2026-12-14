@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=96';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=97';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=96';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=96';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=97';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=97';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=96';
-import {renderVersionReview, setReviewFit} from './review.js?v=96';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=97';
+import {renderVersionReview, setReviewFit} from './review.js?v=97';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=96';
-import * as briefsView from './briefs.js?v=96';
-import * as designView from './design.js?v=96';
-import * as reviewView from './review.js?v=96';
-import * as deliveryView from './delivery.js?v=96';
-import {publishTestBridge} from './test-bridge.js?v=96';
+  restoreImplementation} from './delivery.js?v=97';
+import * as briefsView from './briefs.js?v=97';
+import * as designView from './design.js?v=97';
+import * as reviewView from './review.js?v=97';
+import * as deliveryView from './delivery.js?v=97';
+import {publishTestBridge} from './test-bridge.js?v=97';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -299,7 +299,6 @@ function renderAvailability() {
   $('generateBtn').textContent = ws.designMode === 'refine' ? tr('按参考图细修', 'Refine reference') : tr('生成设计稿', 'Generate design');
   $('generateBtn').setAttribute('aria-busy', String(ws.generating));
   $('saveDesignNotes').hidden = $('saveDesignNotes').disabled = !selectedPage || $('designNotes').value === (selectedPage.design_notes || '');
-  $('sourcePreparation').textContent = sourcePending() ? inventoryBusy() ? tr('正在核查所选源码，完成后即可起草。', 'Checking selected sources before drafting.') : tr('依据未就绪。请返回盘点核对路径并重新确认范围。', 'Check paths and reconfirm scope in Inventory.') : '';
   const hasTarget = Boolean(selectedPage?.selected && selectedPage.document?.trim());
   const detectedExisting = Boolean(ws.project?.source?.indexed_files > 0 && ws.project?.pages?.length);
   if (ws.designScenario === 'auto') setDesignScenario(detectedExisting ? 'iterate' : 'new');
@@ -422,7 +421,6 @@ function translate() {
   $('briefsSharedModes').setAttribute('aria-label', tr('共享设计方向显示方式', 'Shared direction display mode'));
   $('sharedStyleNotes').previousElementSibling.textContent = tr('希望 AI 结合哪些想法精修现有总纲（可选）', 'Ideas for refining the existing brief (optional)');
   $('sharedStyleNotes').placeholder = tr('例如：保持品牌稳重感，减少渐变；在现有总纲基础上修改', 'For example: keep the brand restrained and reduce gradients; refine the existing brief.');
-  $('draftSharedDesignBrief').textContent = tr('AI 精修设计总纲', 'Refine design brief with AI');
   updateBriefsDocumentView();
   renderProjectForm();
   renderProjectHistory();
@@ -742,7 +740,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
       } catch (error) {
         if (error.status !== 403) throw error;
         accessError = error;
-        data = await api(`/projects/${enc(saved.id)}${restoringDesign ? '' : '?refresh=true'}`, {cache: 'no-store'});
+        data = await api(`/projects/${enc(saved.id)}${restoringDesign ? '' : '?refresh=true'}`, {cache: 'no-store', signal: AbortSignal.timeout(30000)});
       }
     } else {
       data = await api('/projects', json('POST', {path, writable}));
@@ -793,7 +791,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
 function openProject(data) {
   if (ws.project?.id !== data.id) {
     ws.designRulesSave = {projectId: data.id, pending: undefined, inFlight: false, revision: 0};
-    updateBriefsDocumentView('shared', true);
+    updateBriefsDocumentView('shared', ws.sharedBriefDrafts.has(data.id));
     for (const id of ['specPageToolsToggle']) {
       const toggle = $(id);
       $(toggle.getAttribute('aria-controls')).hidden = true;
@@ -850,7 +848,8 @@ function openProject(data) {
   if (ws.project?.analysis?.plan_id !== data.analysis?.plan_id) $('generationProgress').classList.add('hidden');
   if (ws.project?.id !== data.id) {
     $('deliveryStatus').textContent = '';
-    $('returnToDraft').hidden = true;
+    $('sharedDesignBriefError').textContent = '';
+    $('sharedDesignBriefError').classList.add('hidden');
     clearInterval(ws.analysisRun?.timer);
     ws.analysisRun = undefined;
     $('briefsElapsed').textContent = '';

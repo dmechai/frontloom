@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=96">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=97">
 </head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -118,10 +118,44 @@
   </aside>
   <div class="briefs-main">
   <div class="spec-only spec-intro spec-document-intro">
-    <div><p id="sourcePreparation" role="status"></p><h1 id="specHeading" tabindex="-1" data-en="Docs">文档</h1>
-    <p data-en="Turn inventory results into briefs you can review one by one, and maintain the project's shared design direction.">将源码盘点结果转化为可逐项审阅的内容单元简报，并维护项目级共享设计方向。</p></div>
+    <div><h1 id="specHeading" tabindex="-1" data-en="Docs">文档</h1>
+    <p id="specSteps"></p></div>
     <div class="spec-counts" role="status" aria-atomic="true"><span id="specPageCount" class="workspace-badge" hidden></span><span id="specMissingCount" class="workspace-badge" data-state="attention" hidden></span></div>
   </div>
+  <div id="specTask" class="spec-only">
+    <strong id="sourcePreparation" role="status">正在读取项目和文档…</strong>
+    <span id="specElapsed"></span>
+    <button id="refreshSource" class="quiet" hidden>刷新状态</button>
+    <button id="cancelSource" class="quiet" hidden data-en="Cancel">取消</button>
+    <button id="retrySource" class="quiet" hidden data-en="Retry">重试</button>
+  </div>
+      <section id="briefsSharedPanel" class="spec-only spec-surface spec-document-direction" tabindex="-1" aria-labelledby="sharedDesignBriefTitle">
+        <div class="spec-line">
+          <h2 id="sharedDesignBriefTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3a7 7 0 1 0 0 14h1.2a1.4 1.4 0 0 0 1.1-2.3 1.4 1.4 0 0 1 1.1-2.3H15a2 2 0 0 0 2-2A7 7 0 0 0 10 3zM6 9h.1M9 6.5h.1M13 7.5h.1"/></svg><span data-en="① Project-wide shared design direction">① 项目级共享设计方向</span></h2>
+          <div id="briefsSharedModes" class="briefs-mode-buttons" role="group" aria-label="共享设计方向显示方式">
+          <button id="draftSharedDesignBrief" class="primary briefs-primary" type="button" disabled aria-describedby="sharedDesignBriefStatus inventorySharedModelHelp">AI 生成共享方向并保存</button>
+          <button id="briefsPreviewMode" class="quiet" type="button" aria-pressed="true" aria-controls="briefsSharedPreview" data-en="Preview">预览</button>
+          <button id="briefsEditMode" class="quiet" type="button" aria-pressed="false" aria-controls="briefsSharedEdit" data-en="Edit">编辑</button>
+        </div>
+      </div>
+        <p class="spec-meta" data-en="Switching pages leaves this direction in place. Use it for shared visual, navigation, control, and accessibility rules.">切换页面不会切换这份方向。请在这里记录共用的视觉、导航、控件与无障碍约束。</p>
+        <div id="sharedBriefAutoFailure" class="shared-brief-auto-failure" role="alert" hidden>
+          <p id="sharedBriefAutoFailureText"></p>
+        </div>
+        <p id="sharedDesignBriefError" class="briefs-error hidden" role="alert"></p>
+        <div id="briefsSharedPreview" class="briefs-preview" role="region" aria-labelledby="sharedDesignBriefTitle" tabindex="0"></div>
+        <div id="briefsSharedEdit" class="hidden">
+          <label class="briefs-editor-label" for="sharedDesignBrief" data-en="Shared direction (Markdown)">共享方向（Markdown）</label>
+          <textarea id="sharedDesignBrief" class="briefs-text workspace-control" rows="6" aria-describedby="sharedDesignBriefStatus sharedDesignContractHint sharedDesignBriefError" data-placeholder-en="Describe the rules that apply across selected pages." placeholder="填写各入选页面共用的设计规则。"></textarea>
+          <p id="sharedDesignContractHint" class="briefs-meta" data-en="This is the visual contract for every content unit: define shared tokens and control rules (including button sizing and disclosure indicators), responsive/accessibility rules, then list content-unit-specific layout differences. Content-unit briefs describe function only; approved images may vary composition but must not redefine shared controls.">这是所有内容单元共用的视觉契约：明确共享设计 token 和控件规则（包括按钮尺寸、展开标记）、响应式与无障碍要求，再列出各内容单元专属布局差异。逐个内容单元文档只写功能；确认图可以有不同布局，但不能另行定义全站控件。</p>
+        </div>
+        <div class="spec-line spec-editor-footer"><button id="checkSharedResult" type="button" class="quiet" hidden data-en="Check saved version">核对保存结果</button><button id="saveSharedDesignBrief" class="primary workspace-control" type="button" disabled aria-describedby="sharedDesignBriefStatus sharedDesignBriefError" data-en="Save shared direction">保存共享方向</button><p id="sharedDesignBriefStatus" class="spec-state" role="status" aria-atomic="true"></p></div>
+        <details class="workspace-evidence spec-refinement"><summary data-en="AI refinement options">AI 精修选项</summary><div class="shared-style-controls">
+          <label for="sharedStyleNotes" data-en="Optional ideas for refining the existing brief">希望 AI 结合哪些想法精修现有总纲（可选）</label>
+          <textarea id="sharedStyleNotes" rows="3" data-placeholder-en="Describe changes to make; AI will refine the existing brief." placeholder="例如：保持品牌稳重感，减少渐变；在现有总纲基础上修改"></textarea>
+        </div></details>
+        <p id="inventorySharedModelHelp" class="briefs-meta"></p>
+      </section>
   <div id="briefs" class="briefs-intro" tabindex="-1">
     <svg class="briefs-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 3h12l6 6v18a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" fill="#d5f3e3" stroke="currentColor" stroke-width="2"/><path d="M20 3v7h6M11 14h10m-10 5h10m-10 5h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     <div><h1 id="briefsTitle" data-en="Source inventory">源码盘点</h1><p data-en="Check the source evidence and choose representative templates that need their own design. Confirm the scope to write briefs for the selected pages.">核对源码证据，选择需要单独设计的代表模板。确认后，为入选页面编写简报。</p></div>
@@ -164,6 +198,7 @@
         <div class="briefs-analysis-state">
           <div id="analysisProgress" data-state="idle"><p id="analysisProgressText" role="status" aria-atomic="true">连接项目后，选择分析范围并启动盘点。</p><progress id="briefsAnalysisMeter" class="hidden" max="100" aria-label="源码盘点进度"></progress><button id="stopAnalysis" class="quiet" type="button" hidden aria-label="停止盘点">停止盘点</button></div>
           <p id="briefsElapsed" class="briefs-meta"></p>
+          <button id="reconnectInventory" class="quiet" hidden data-en="Reconnect">重连</button>
           <p id="inventoryLastAnalysis" class="briefs-meta" role="status" aria-live="polite"></p>
           <p id="briefsAnalysisError" class="briefs-error" role="alert"></p>
           <details id="inventoryErrorDetails" hidden><summary id="inventoryErrorDetailsLabel"></summary><p id="inventoryErrorDetail"></p></details>
@@ -212,7 +247,6 @@
       <p id="specPageMessage" class="spec-meta" role="status" aria-atomic="true"></p>
       <div id="specPageChoices" role="radiogroup" aria-labelledby="specPagesTitle"></div>
       <div id="specBatchActions" class="spec-side-actions">
-        <button class="quiet workspace-control" id="batchDirection" type="button" hidden></button>
         <button class="quiet workspace-control" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">起草全部缺稿</button>
         <p id="pageBriefCoverage" class="spec-meta" role="status" aria-atomic="true"></p>
         <ul id="specBatchResults" class="spec-batch-results" hidden></ul>
@@ -251,37 +285,9 @@
     <div class="inventory-column">
     <div class="briefs-document spec-documents">
       <section id="briefsPagePanel" class="spec-surface spec-document-editor" tabindex="-1" aria-labelledby="briefsEditorTitle" aria-describedby="specUnitBriefHint" hidden>
-        <h2 id="briefsEditorTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 17H4V3h8l3 3v3M11 3v4h4M7 10h4M7 13h2M12 16l.5-2.5L16 10l2 2-3.5 3.5z"/></svg><span data-en="Page brief">页面简报</span></h2>
+        <h2 id="briefsEditorTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 17H4V3h8l3 3v3M11 3v4h4M7 10h4M7 13h2M12 16l.5-2.5L16 10l2 2-3.5 3.5z"/></svg><span data-en="② Page brief">② 页面简报</span></h2>
         <p id="specUnitBriefHint" class="spec-meta" data-en="Describe this unit's function. Reference images can vary the layout, but must follow the shared control rules.">只说明当前内容单元的功能。确认图可采用不同布局，但须遵循共享控件规则。</p>
         <div id="briefsEditor"></div>
-      </section>
-      <section id="briefsSharedPanel" class="spec-surface spec-document-direction" tabindex="-1" aria-labelledby="sharedDesignBriefTitle">
-        <div class="spec-line">
-          <h2 id="sharedDesignBriefTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3a7 7 0 1 0 0 14h1.2a1.4 1.4 0 0 0 1.1-2.3 1.4 1.4 0 0 1 1.1-2.3H15a2 2 0 0 0 2-2A7 7 0 0 0 10 3zM6 9h.1M9 6.5h.1M13 7.5h.1"/></svg><span data-en="Project-wide shared design direction">项目级共享设计方向</span></h2>
-          <div id="briefsSharedModes" class="briefs-mode-buttons" role="group" aria-label="共享设计方向显示方式">
-          <button id="briefsPreviewMode" class="quiet" type="button" aria-pressed="true" aria-controls="briefsSharedPreview" data-en="Preview">预览</button>
-          <button id="briefsEditMode" class="quiet" type="button" aria-pressed="false" aria-controls="briefsSharedEdit" data-en="Edit">编辑</button>
-        </div>
-      </div>
-        <p class="spec-meta" data-en="Switching pages leaves this direction in place. Use it for shared visual, navigation, control, and accessibility rules.">切换页面不会切换这份方向。请在这里记录共用的视觉、导航、控件与无障碍约束。</p>
-        <div id="sharedBriefAutoFailure" class="shared-brief-auto-failure" role="alert" hidden>
-          <p id="sharedBriefAutoFailureText"></p>
-          <button id="retrySharedBriefAutoFailure" class="quiet" type="button">重试生成设计总纲</button>
-        </div>
-        <p id="sharedDesignBriefError" class="briefs-error hidden" role="alert"></p>
-        <div id="briefsSharedPreview" class="briefs-preview" role="region" aria-labelledby="sharedDesignBriefTitle" tabindex="0"></div>
-        <div id="briefsSharedEdit" class="hidden">
-          <label class="briefs-editor-label" for="sharedDesignBrief" data-en="Shared direction (Markdown)">共享方向（Markdown）</label>
-          <textarea id="sharedDesignBrief" class="briefs-text workspace-control" rows="6" aria-describedby="sharedDesignBriefStatus sharedDesignContractHint sharedDesignBriefError" data-placeholder-en="Describe the rules that apply across selected pages." placeholder="填写各入选页面共用的设计规则。"></textarea>
-          <p id="sharedDesignContractHint" class="briefs-meta" data-en="This is the visual contract for every content unit: define shared tokens and control rules (including button sizing and disclosure indicators), responsive/accessibility rules, then list content-unit-specific layout differences. Content-unit briefs describe function only; approved images may vary composition but must not redefine shared controls.">这是所有内容单元共用的视觉契约：明确共享设计 token 和控件规则（包括按钮尺寸、展开标记）、响应式与无障碍要求，再列出各内容单元专属布局差异。逐个内容单元文档只写功能；确认图可以有不同布局，但不能另行定义全站控件。</p>
-        </div>
-        <div class="spec-line spec-editor-footer"><button id="returnToDraft" class="quiet workspace-control" type="button" hidden data-en="Back to drafting">返回起草</button><button id="saveSharedDesignBrief" class="primary workspace-control" type="button" disabled aria-describedby="sharedDesignBriefStatus sharedDesignBriefError" data-en="Save shared direction">保存共享方向</button><p id="sharedDesignBriefStatus" class="spec-state" role="status" aria-atomic="true"></p></div>
-        <details class="workspace-evidence spec-refinement"><summary data-en="AI refinement options">AI 精修选项</summary><div class="shared-style-controls">
-          <label for="sharedStyleNotes" data-en="Optional ideas for refining the existing brief">希望 AI 结合哪些想法精修现有总纲（可选）</label>
-          <textarea id="sharedStyleNotes" rows="3" data-placeholder-en="Describe changes to make; AI will refine the existing brief." placeholder="例如：保持品牌稳重感，减少渐变；在现有总纲基础上修改"></textarea>
-          <button id="draftSharedDesignBrief" class="primary briefs-primary" type="button" disabled aria-describedby="sharedDesignBriefStatus inventorySharedModelHelp">AI 精修设计总纲</button>
-        </div>
-        <p id="inventorySharedModelHelp" class="briefs-meta"></p></details>
       </section>
       <div class="spec-extras">
         <button id="specPageToolsToggle" class="quiet workspace-control workspace-disclosure" type="button" aria-expanded="false" aria-controls="specPageTools" data-en="More page options">更多页面选项</button>
@@ -310,7 +316,7 @@
       <p id="specRequestScope" class="spec-meta"></p>
       <p id="specRequestDirection" class="spec-meta"></p>
       <p id="briefsNextHelp" class="spec-meta" role="status" aria-atomic="true"></p>
-      <div class="button-row"><button id="specFixBrief" class="quiet workspace-control" type="button" hidden data-en="Edit this page brief">编辑本页简报</button><button id="specFixDirection" class="quiet workspace-control" type="button" hidden data-en="Edit shared direction">编辑共享方向</button></div>
+      <div class="button-row"><button id="specFixBrief" class="quiet workspace-control" type="button" hidden data-en="Edit this page brief">编辑本页简报</button></div>
     </div>
     <button class="primary workspace-control" id="briefsContinue" type="button" disabled aria-describedby="specRequestScope specRequestDirection briefsNextHelp"><span aria-hidden="true">↗</span><span data-en="Open Design">进入设计</span></button>
   </section>
@@ -818,5 +824,5 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=96"></script>
+<script type="module" src="/static/app.js?v=97"></script>
 </body></html>

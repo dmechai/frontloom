@@ -2038,6 +2038,19 @@ body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff > div { fl
 
 /* Document composition inside the existing pages workspace. */
 #pagesPanel .spec-only { display: none; }
+body[data-workspace-stage='spec'] #pagesPanel #specTask {
+  display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:16px;
+  border-inline-start:5px solid #197455; background:#e9f8ef; color:#124c36;
+  border-radius:10px; margin-bottom:16px; overflow-wrap:anywhere; line-height:1.55;
+}
+#pagesPanel #specTask[data-state='busy'] { background:#e5f1ff; color:#134780; border-color:#216bba; }
+#pagesPanel #specTask[data-state='warning'] { background:#fff1d6; color:#793c00; border-color:#af5900; }
+#sourcePreparation { flex:1 1 270px; }
+#specElapsed { font-variant-numeric:tabular-nums; font-weight:700; }
+#pagesPanel #briefsSharedPanel { margin-bottom:18px; }
+#pagesPanel #briefsSharedModes { flex-wrap:wrap; gap:8px; }
+#pagesPanel :is(#specTask,#briefsSharedModes) button { min-height:44px; white-space:normal; }
+#pagesPanel #briefsSharedPreview { overflow-wrap:anywhere; white-space:pre-line; }
 body[data-workspace-stage='spec'] #pagesPanel {
   display: block;
   max-width: 1480px;

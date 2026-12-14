@@ -71,10 +71,10 @@ const legacy = !!process.env.BASELINE;
    assert.equal(facts,legacy?7:count);
    if(!legacy) assert(await page.evaluate(()=> !project.analysis.image_plan && project.analysis.source_coverage.complete));
    if (!legacy && count===1) {
-     await page.click('#pageDirection');
+     await page.click('#briefsEditMode');
      await page.fill('#sharedDesignBrief','统一使用绿色高对比按钮');
      await page.click('#saveSharedDesignBrief');
-     await page.waitForFunction(()=>$('returnToDraft').hidden);
+     await page.waitForFunction(()=>$('briefsSharedEdit').classList.contains('hidden'));
      await page.fill('#briefsMarkdown','展示时间列表与确认按钮');
      await page.click('[data-brief-control^="save:"]');
      await page.click('#briefsContinue');

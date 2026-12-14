@@ -62,10 +62,11 @@ def test_rediscovery_deduplicates_candidates_by_route_and_preserves_saved_conten
     assert saved['artifacts'] == legacy['artifacts']
 
 
-def test_confirm_scope_skips_selected_source_read_when_materials_are_saved(legacy):
+@pytest.mark.parametrize('saved', [False, True])
+def test_reconfirm_ready_source_independent_of_documents(legacy, saved):
     legacy['analysis'].update(on_demand=True, scope_version='scope', inventory_confirmed=True,
-                              confirmed_page_ids=['home'], design_brief='已保存共享方向')
-    legacy['pages'][0].update(selected=True, analysis_status='pending', document='# 已保存简报')
+                              confirmed_page_ids=['home'], design_brief='已保存共享方向' if saved else '')
+    legacy['pages'][0].update(selected=True, analysis_status='ready', document='# 已保存简报' if saved else '')
     legacy['source_read_status'] = {'state': 'ready', 'scope': 'selected'}
     service.save_projects({'legacy': legacy})
 
@@ -75,7 +76,19 @@ def test_confirm_scope_skips_selected_source_read_when_materials_are_saved(legac
 
     assert result['analyzing'] is False
     assert (service.workspace_data(), 'legacy') not in service.analysis_jobs
-    assert service.project_record('legacy')['pages'][0]['analysis_status'] == 'pending'
+    assert service.project_record('legacy')['pages'][0]['analysis_status'] == 'ready'
+
+
+def test_saved_materials_do_not_hide_pending_source(legacy, monkeypatch):
+    legacy['analysis'].update(on_demand=True, scope_version='scope', inventory_confirmed=True,
+                              confirmed_page_ids=['home'], design_brief='已保存共享方向')
+    legacy['pages'][0].update(selected=True, analysis_status='pending', document='# 已保存简报')
+    legacy['source_read_status'] = {'state': 'ready', 'scope': 'selected'}
+    service.save_projects({'legacy': legacy})
+    monkeypatch.setattr(service.jobs, 'start', lambda table, key, work: work.close())
+    monkeypatch.setattr(service, 'analysis_progress', {})
+    assert service.confirm_scope('legacy', service.InventoryScopeInput(selected_page_ids=['home']),
+                                 SimpleNamespace(headers={}))['analyzing']
 
 
 def confirm():

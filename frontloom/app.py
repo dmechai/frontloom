@@ -222,13 +222,16 @@ class AnalyzeInput(BaseModel):
 
 
 class BriefInput(BaseModel):
+    expected_revision: str | None = None
+    request_id: str | None = Field(default=None, max_length=80)
     language: Literal["zh", "en"] = "zh"
     style_preferences: list[str] = Field(default_factory=list, max_length=12)
     style_notes: str = Field(default="", max_length=4000)
 
 
 class DesignBriefUpdate(BaseModel):
-    design_brief: str = Field(max_length=30000)
+    expected_revision: str
+    design_brief: str = Field(min_length=1, max_length=30000)
 
 
 class DesignRulesUpdate(BaseModel):
@@ -1523,7 +1526,8 @@ def confirm_scope(project_id, payload, request):
     if not selected_ids or len(selected_ids) > 100:
         raise HTTPException(422, '请选择 1 至 100 页。')
     active = analysis_jobs.get(owner)
-    same = analysis.get('inventory_confirmed') and selected_ids == analysis.get('confirmed_page_ids') and analysis.get('scope', 'full') == payload.scope
+    same = (analysis.get('inventory_confirmed') and set(selected_ids) == set(analysis.get('confirmed_page_ids') or [])
+            and analysis.get('scope', 'full') == payload.scope)
     response = {'inventory_confirmed': True, 'selected_page_ids': selected_ids}
     if active and not active.done():
         if same and analysis_progress.get(owner, {}).get('mode') == 'selected':
@@ -1531,9 +1535,12 @@ def confirm_scope(project_id, payload, request):
         active.cancel()
     updates = {'analysis': analysis, 'pages': pages}
     selected_pages = [page for page in pages if page.get('selected')]
-    saved_materials = bool(selected_pages and (analysis.get('design_brief') or '').strip()
-                          and all((page.get('document') or '').strip() for page in selected_pages))
-    needs_selected_read = bool(analysis.get('on_demand') and not saved_materials)
+    read_state = (project.get('source_read_status') or {}).get('state')
+    reusable = (same and read_state == 'ready'
+                and (analysis.get('source_coverage') or {}).get('complete') is not False
+                and all(page.get('analysis_status') == 'ready' and not page.get('analysis_error')
+                        for page in selected_pages))
+    needs_selected_read = bool(project.get('source_mode') != 'scratch' and analysis.get('on_demand') and not reusable)
     # change_scope 会删除计划和源码覆盖信息，先核对原始记录。
     if active is None and clear_legacy_image_plan_warning(project, analysis):
         updates.update(source_read_status=project['source_read_status'], inventory_gaps=[])
@@ -1581,9 +1588,17 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
             raise HTTPException(409, '请先停止批量出图。')
         change_scope(analysis)
         store(project_id, {'analysis': analysis, 'plan_run': None})
+    if 'document' in payload and payload['document'] != page.get('document'):
+        page['document_version'] = uuid4().hex
     page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document", "design_notes"}})
     store(project_id, {"pages": project["pages"]})
     return page_view(page, project.get("analysis", {}).get("design_brief", ""))
+
+
+def check_shared_revision(analysis, expected):
+    # 旧项目尚未分配版本，以原文作为首次比较依据。
+    if expected != (analysis.get('shared_revision') or analysis.get('design_brief') or ''):
+        raise HTTPException(409, '共享方向已在其他窗口更新，请核对最新内容后再保存。')
 
 
 @app.post("/api/projects/{project_id}/design-brief")
@@ -1593,6 +1608,8 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
     if not analysis or not project.get("pages"):
         raise HTTPException(422, "Run source inventory and identify page types before drafting the shared design brief.")
     root = None if project.get("source_mode") == "scratch" else permitted_path(project["path"])
+    if payload.expected_revision is not None:
+        check_shared_revision(analysis, payload.expected_revision)
     run = brief_run(project_id, "shared_brief", request)
     try:
         targets = brief_material.scoped_pages(project)
@@ -1617,15 +1634,15 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
             await asyncio.to_thread(page_analysis.verify_versions, index, root, versions)
     finally:
         run.finish()
-    return commit_shared(project_id, project, analysis, content, root)
+    return commit_shared(project_id, project, analysis, content, root, payload.request_id)
 
 
 @project_storage.serialized
-def commit_shared(project_id, project, analysis, content, root):
+def commit_shared(project_id, project, analysis, content, root, request_id=None):
     current = project_record(project_id)
     if current.get("analysis") != analysis or current.get("pages") != project.get("pages"):
         raise HTTPException(409, "The inventory or page briefs changed while the shared design brief was being drafted. Retry using the latest project context.")
-    analysis["design_brief"] = content
+    analysis.update(design_brief=content, shared_revision=uuid4().hex, shared_request_id=request_id)
     if root:
         analysis['design_brief_metadata'], analysis['design_brief_fingerprint'] = checked_source(project_id, root)
     else:
@@ -1673,6 +1690,7 @@ def decide_design_conflict(project_id: str, payload: DesignConflictDecision) -> 
             overrides.append(decision)
     elif payload.decision == "update_contract":
         block = f"\n\n## Confirmed contract update: {payload.element}\n{payload.contract}\nAccepted design: {payload.design}"
+        analysis.update(shared_revision=uuid4().hex, shared_request_id=None)
         analysis["design_brief"] = (analysis.get("design_brief", "") + block)[-30000:]
         for artifact in project.get("artifacts", []):
             artifact["approved"] = False
@@ -1689,10 +1707,13 @@ def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, 
     analysis = project.get("analysis", {})
     if not analysis:
         raise HTTPException(422, "Run source inventory before saving the shared design brief.")
+    check_shared_revision(analysis, payload.expected_revision)
+    if not payload.design_brief.strip():
+        raise HTTPException(422, '请填写共享方向。')
     if project.get('source_mode') != 'scratch' and not analysis.get('design_brief_fingerprint'):
         root = permitted_path(project['path'])
         analysis['design_brief_metadata'], analysis['design_brief_fingerprint'] = checked_source(project_id, root)
-    analysis["design_brief"] = payload.design_brief
+    analysis.update(design_brief=payload.design_brief, shared_revision=uuid4().hex, shared_request_id=None)
     store(project_id, {"analysis": analysis})
     return {"design_brief": payload.design_brief}
 
@@ -1825,7 +1846,7 @@ def commit_document(project_id, project, page, page_id, content):
                    ('inventory_confirmed', 'confirmed_page_ids', 'scope_version', 'preservation_rules', 'creative_freedom', 'design_strictness'))):
         raise HTTPException(409, "The shared design brief changed while the model was working. Retry with the latest version.")
     check_plan_write(project_id)
-    current.update(document=content, document_stale=False)
+    current.update(document=content, document_stale=False, document_version=uuid4().hex)
     updates = {'pages': pages}
     if context := plan_step_context.get():
         _, run, _ = context
@@ -2061,7 +2082,7 @@ def approve_artifact(project_id: str, artifact_id: str, payload: ApprovalInput |
     expected = payload.brief_revision if payload else artifact.get("brief_revision")
     if revision != expected:
         raise HTTPException(409, "The functional brief changed. Review the latest version before confirming.")
-    artifact["reviewed_revision"] = revision
+    artifact.update(reviewed_revision=revision, approval_version=uuid4().hex)
     for sibling in project["artifacts"]:
         if sibling["page_id"] == artifact["page_id"]:
             sibling["approved"] = sibling["id"] == artifact_id
@@ -2135,6 +2156,16 @@ def implementation_plan_file(project_id: str) -> Path:
     if session != "shared":
         base = base / "implementation-sessions" / session
     return base / "projects" / project_id / "implementation.json"
+
+
+def proposal_basis(project, designs):
+    analysis = project.get('analysis') or {}
+    shared = analysis.get('design_brief') or ''
+    pages = {page['id']: page for page in project['pages']}
+    return digest([shared, analysis.get('shared_revision'), [
+        [item['page_id'], brief_revision(pages[item['page_id']], shared),
+         pages[item['page_id']].get('document_version'), item.get('reviewed_revision'), item.get('approval_version')]
+        for item in designs]])
 
 
 implementation_lock = Lock()
@@ -2413,6 +2444,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         plan_path.parent.mkdir(parents=True, exist_ok=True)
         with run_logs.measure('write_ms'):
             plan_path.write_text(json.dumps({
+                "basis": proposal_basis(project, designs),
                 "source_version": source_version,
                 "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
                 "coverage": coverage_report,
@@ -2608,13 +2640,14 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
 
 
 def logged_apply(project_id, payload, row):
-    with implementation_lock:
-        _, root, designs = implementation_project(project_id)
+    with implementation_lock, project_storage.write_lock():
+        project, root, designs = implementation_project(project_id)
         plan_path = implementation_plan_file(project_id)
         if not plan_path.is_file():
             raise HTTPException(409, "Generate and review a code proposal first.")
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
-        if plan["token"] != payload.token or plan["designs"] != [item["id"] for item in designs]:
+        if (plan.get('basis') != proposal_basis(project, designs) or plan['token'] != payload.token
+                or plan['designs'] != [item['id'] for item in designs]):
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
         if plan.get('source_version') and checked_source(project_id, root)[1] != plan['source_version']:
             raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')

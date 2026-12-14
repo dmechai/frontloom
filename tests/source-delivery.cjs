@@ -54,10 +54,10 @@ assert(base);
           assert.match(await page.textContent('#scratchUploadFeedback'), /已提取页面线索/);
           await page.goto(base + '/#spec');
         }
-        await page.click('#pageDirection');
+        await page.click('#briefsEditMode');
         await page.fill('#sharedDesignBrief','统一使用绿色高对比按钮');
         await page.click('#saveSharedDesignBrief');
-        await page.waitForFunction(() => document.querySelector('#returnToDraft').hidden);
+        await page.waitForFunction(() => document.querySelector('#briefsSharedEdit').classList.contains('hidden'));
         await page.fill('#briefsMarkdown','展示时间列表与确认按钮');
         await page.click('[data-brief-control^="save:"]');
         await page.click('#briefsContinue');

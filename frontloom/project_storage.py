@@ -12,6 +12,10 @@ from uuid import uuid4
 _lock = RLock()
 
 
+def write_lock():
+    return _lock
+
+
 def serialized(fn):
     """仅用于同步读改写，不跨 await 持锁。"""
     @wraps(fn)

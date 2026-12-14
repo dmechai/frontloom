@@ -367,15 +367,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     ], artifacts: [], analysis: {}};
     renderPages();
     if (!$('specBatchActions').hidden) throw new Error('The batch area must be hidden for one selected page.');
-    if ($('pageDirection').hidden || !$('pageDirection').textContent.includes('先填写共享方向')) {
+    if ($('draftSharedDesignBrief').closest('details') || !$('briefsEditMode')) {
       throw new Error('The single-page shared-direction entry is missing.');
     }
     project.pages.push({id: 'two', title: '第二页', selected: true, document: ''});
     renderPages();
-    if ($('specBatchActions').hidden) throw new Error('The batch area must be visible for multiple selected pages.');
-    if ($('batchDirection').hidden || !$('batchDirection').textContent.includes('批量填写共享方向')) {
-      throw new Error('The batch shared-direction entry is missing or ambiguous.');
-    }
+    if (!$('specBatchActions').hidden) throw new Error('Shared direction must come first.');
+    project.analysis.design_brief = '已保存';
+    renderPages();
+    if ($('specBatchActions').hidden) throw new Error('Batch drafting must unlock after saving.');
     result.textContent = 'PASS';
   } catch (error) {
     result.textContent = `FAIL: ${error.stack || error}`;

@@ -1735,6 +1735,7 @@ class WorkspaceTests(unittest.TestCase):
             second.write_text("old second")
             plan_path = root / "implementation.json"
             plan_path.write_text(json.dumps({
+                "basis": module.proposal_basis({"pages": []}, []),
                 "token": "apply-token", "designs": [], "coverage": [],
                 "files": {
                     "first.html": {"before": module.sha256(b"old first").hexdigest(), "after": "written first"},
