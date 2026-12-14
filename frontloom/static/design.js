@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=98';
+  button, run, views} from './core.js?v=99';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=98';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=98';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=99';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=99';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -265,7 +265,7 @@ function hasStaleDesign(page) {
 function isCurrentApproval(artifact) {
   if (!artifact.approved) return false;
   const page = designPage(artifact);
-  return Boolean(page?.document?.trim() && (artifact.reviewed_revision ?? artifact.brief_revision) === page.brief_revision);
+  return Boolean(!page?.document_stale && page?.document?.trim() && (artifact.reviewed_revision ?? artifact.brief_revision) === page.brief_revision);
 }
 function imageURL(artifact) {
   return `/api/artifacts/${enc(ws.project.id)}/${enc(artifact.filename)}`;
@@ -382,6 +382,7 @@ function updateReviewApproval(control, item) {
 function designApprovalHelp(item) {
   const page = item ? designPage(item) : ws.project?.pages.find(entry => entry.id === $('designTarget').value);
   if (!page) return tr('请先选择已保存功能文档的内容单元。', 'Choose a content unit with a saved functional brief first.');
+  if (page.document_stale) return tr('请先复核并保存本页简报。','Review and save this page brief first.');
   if (!item && !page.document?.trim()) return tr(`「${page.title}」缺少功能文档。请先保存文档，再生成或导入。`, `“${page.title}” needs a functional brief before you can generate or import a draft.`);
   if (!item) return tr(`「${page.title}」暂无设计稿。可生成或导入图片。`, `“${page.title}” has no draft. Generate one or import an image.`);
   const label = `${page.title} · ${designVersionName(item)}`;
@@ -1069,15 +1070,29 @@ function finishDesignJob(id, timer, message, failed) {
   }
   $('acceptDesignConfirm').onclick = () => { const resolve = confirmResolve; confirmResolve = undefined; $('designConfirmDialog').close(); resolve?.(true); };
   $('cancelDesignConfirm').onclick = () => $('designConfirmDialog').close();
-  async function generateDesign(payload = ws.project && designPayload()) {
+function imageBlock(pages) {
+  const project = ws.project, a = project?.analysis;
+  if (!project || a?.inventory_confirmed === false || !pages.length || pages.some(p => !p?.selected)) return tr('请先确认页面范围。','Confirm the page selection.');
+  if (ws.analysisRun || ws.sharedBriefBusy || ws.briefWrite || ws.pageBriefBatchBusy || pages.some(p => sourcePending(p))) return tr('请等待源码核查和文档任务完成。','Wait for source checks and document jobs.');
+  if (a?.design_brief_stale) return tr('请到文档页刷新共享方向的源码依据。','Refresh the source basis in Documents.');
+  if (!a?.design_brief?.trim()) return tr('请先保存共享方向。','Save the shared direction.');
+  const missing = pages.filter(p => !p.document?.trim() || p.document_stale);
+  return missing.length ? tr(`请复核并保存页面简报：${missing.map(p=>p.title).join('、')}`, `Review and save briefs: ${missing.map(p=>p.title).join(', ')}`) : '';
+}
+function imageVersionNotice(pages) {
+  const changes = pages.filter(p => briefDrafts.has(briefKey(ws.project.id,p.id))).map(p => p.title);
+  if (ws.sharedBriefDrafts.has(ws.project.id)) changes.unshift(tr('共享方向','Shared direction'));
+  return changes.length ? tr(`本次使用已保存版本，不包含未保存修改：${changes.join('、')}`, `Using saved versions only. Excluding edits to ${changes.join(', ')}`) : '';
+}
+async function generateDesign(payload = ws.project && designPayload()) {
   if (!ws.project || !payload || payload.project_id !== ws.project.id || ws.generating || ws.submittingPlan || planActive(ws.project.plan_run) || ws.watchingPlan?.unknown || !(views.workspace.serverModelConfigured('image') || relayReady('image')) || !ws.project.analysis?.design_brief?.trim()) return;
   const selectedPage = ws.project.pages.find(page => page.id === payload.page_id && page.selected);
-  if (!selectedPage?.document?.trim() || (payload.base_artifact_id && !payload.prompt.trim())) return;
+  if (imageBlock([selectedPage]) || (payload.base_artifact_id && !payload.prompt.trim())) return;
   const base = payload.base_artifact_id && findArtifact(payload.base_artifact_id);
   if (payload.base_artifact_id && base?.page_id !== selectedPage.id) return;
   const message = base ? tr(`细修「${selectedPage.title}」的${designVersionName(base)}？`, `Refine ${designVersionName(base)} for “${selectedPage.title}”?`)
     : tr(`为「${selectedPage.title}」生成一张图？`, `Generate one image for “${selectedPage.title}”?`);
-  if (!await confirmDesignAction({title: base ? tr('确认细修设计稿', 'Confirm design refinement') : tr('确认启动生图', 'Confirm image generation'), summary: message, details: base ? `${tr('细修底稿：', 'Reference: ')}${designVersionName(base)}` : '', provider: designProviderNotice()})) return;
+  if (!await confirmDesignAction({title: base ? tr('确认细修设计稿', 'Confirm design refinement') : tr('确认启动生图', 'Confirm image generation'), summary: [message, imageVersionNotice([selectedPage])].filter(Boolean).join('\n'), details: base ? `${tr('细修底稿：', 'Reference: ')}${designVersionName(base)}` : '', provider: designProviderNotice()})) return;
   const id = payload.project_id;
   setDesignInspector(false);
   $('generationProgressText').textContent = base ? tr(`正在细修：${selectedPage.title}`, `Refining: ${selectedPage.title}`) : tr(`正在生成：${selectedPage.title}`, `Generating: ${selectedPage.title}`);
@@ -1164,8 +1179,13 @@ function renderCoverage() {
   const busy = ws.generating || ws.watchingPlan?.unknown || ws.submittingPlan || planActive(ws.project?.plan_run);
   $('batchDesign').closest('details').hidden = pages.length < 2 && !retry;
   $('designQueueCount').textContent = tr(`未出稿 ${missing}`, `${missing} missing`);
-  $('arrangeImages').disabled = Boolean(busy || !missing || sourcePending() || !ws.project?.analysis?.inventory_confirmed);
-  $('batchDesign').disabled = Boolean(busy || !imagePlanFor(ws.project).length || (!retry && (!ws.project?.analysis?.plan_version || ws.project?.plan_run)));
+  const block = imageBlock(pages);
+  if (block || ws.submittingPlan || $('designBatchHelp').dataset.blocked) {
+    $('designBatchHelp').textContent = ws.submittingPlan ? tr('正在核查源码与页面版本…','Checking source and page versions…') : block;
+    $('designBatchHelp').dataset.blocked = block || ws.submittingPlan ? '1' : '';
+  }
+  $('arrangeImages').disabled = Boolean(busy || !missing || block || !ws.project?.analysis?.inventory_confirmed);
+  $('batchDesign').disabled = Boolean(busy || block || !imagePlanFor(ws.project).length || (!retry && (!ws.project?.analysis?.plan_version || ws.project?.plan_run)));
   $('batchDesign').textContent = retry ? tr('重试未完成的图', 'Retry unfinished designs') : tr('开始生成缺少的图', 'Generate missing designs');
 }
 $('arrangeImages').onclick = () => run($('arrangeImages'), async () => {
@@ -1187,10 +1207,14 @@ async function runDesignBatch() {
   if (owner !== ws.project || !plan.length || ws.submittingPlan || ws.watchingPlan?.unknown) return;
   if (owner.plan_run && !['done','failed'].includes(owner.plan_run.status)) return;
   if (owner.plan_run?.status === 'done') { location.hash = 'design'; return; }
-  const needsText = !a.design_brief?.trim() || plan.some(row => row.page_ids.some(id => !owner.pages.find(p => p.id === id)?.document?.trim()));
+  const targets = plan.flatMap(row => row.page_ids).map(id => owner.pages.find(p => p.id === id));
   const feedback = document.body.dataset.workspaceStage === 'inventory' ? $('inventoryHandoffHelp') : $('designBatchHelp');
   if (!(views.workspace.serverModelConfigured('image') || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
-  if (needsText && !(ws.config?.ai_configured || relayReady('text'))) { feedback.textContent = tr('准备设计说明需要文本模型，出图建议已保留。', 'Preparing briefs requires a text model. Your plan is saved.'); return; }
+  const reason = imageBlock(targets);
+  if (reason) { feedback.textContent = reason; return; }
+  const warning = imageVersionNotice(targets);
+  if (warning && !await frontloomConfirm(warning)) return;
+  if (owner !== ws.project || ws.submittingPlan || imageBlock(targets)) return;
   stopPlanWatch();
   ws.submittingPlan = a.plan_id;
   let submissionError;
@@ -1290,7 +1314,7 @@ $('planQueryNow').onclick = () => ws.watchingPlan?.query();
 window.addEventListener('online', () => ws.watchingPlan?.query());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) ws.watchingPlan?.query(); });
 
-export {renderDesignTargets, selectDesignTarget, setDesignInspector, setDesignMode,
+export {imageBlock, renderDesignTargets, selectDesignTarget, setDesignInspector, setDesignMode,
   clearDesignDirections, setDesignScenario, findArtifact, hasCurrentDesign,
   hasStaleDesign, isCurrentApproval, imageURL, previewImage, previewReviewVersion,
   pageDesigns, designVersionName, designNeedsReview, designCanApprove,

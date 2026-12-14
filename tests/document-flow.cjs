@@ -18,7 +18,10 @@ const views = {workspace:{renderAvailability:noop, renderWorkspace:noop, openPro
   projectSourceState:()=>ws.project.source_mode, scratchProject:()=>ws.project.source_mode==='scratch',
   noSourceLabel:()=>'', updateBriefsNavigation:noop}, delivery:{implementationText:(id,t)=>$(id).textContent=t},
   design:{selectDesignTarget:id=>assert.equal(id,'a')}};
+const storage = new Map();
 const env = vm.createContext({$,ws,views,node,window:node(),document:{body:node()},location:{},
+  sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
+  AbortController,requestAnimationFrame:fn=>fn(),
   crypto:require('node:crypto').webcrypto, notice:(el,msg)=>el.textContent=msg,
   frontloomConfirm:async()=>true, tr:t=>t, enc:encodeURIComponent,json:(method,body)=>({method,body}),
   Date:{now:()=>clock}, setInterval:noop, clearInterval:noop, setTimeout:fn=>{clock+=2000;fn();},
@@ -31,6 +34,24 @@ for (const name of ['inventory','briefs']) {
 run(`renderInventoryNext=()=>{}; renderInventoryStatus=()=>{}; briefFocus.set('p','a');
   views.briefs={renderSharedDesignBrief}; renderSharedDesignBrief(); renderBriefsNext(); renderPageBriefBatch();`);
 assert.equal($('briefsPagePanel').hidden,true);
+run(`briefDrafts.set(briefKey('p','a'),'未提交'); keepPage('p',ws.project.pages[0]);
+  ws.sharedBriefDrafts.set('p','手写方向');draftBases.set('p','旧依据');keepShared('p');
+  localSpec('p','report',[['a',{title:'首页',state:'failed',reason:'失败'}]]);
+  $('specPageTools').hidden=false;rememberSpec();briefFocus.clear();briefDrafts.clear();ws.sharedBriefDrafts.clear();draftBases.clear();
+  restoreSpec({id:'other',pages:ws.project.pages},true)`);
+assert.equal(run('briefDrafts.size+ws.sharedBriefDrafts.size'),0);
+run(`restoreSpec(ws.project,true)`);
+assert.equal(run(`briefDrafts.get(briefKey('p','a'))`),'未提交');
+assert.equal(run(`briefFocus.get('p')`),'a');
+assert.equal(run(`pageBriefBatchReports.get('p').get('a').state`),'failed');
+assert.equal(run(`draftBases.get('p')`),'旧依据');
+assert.equal($('specPageTools').hidden,false);
+const designSource=fs.readFileSync(`${__dirname}/../frontloom/static/design.js`,'utf8');
+run(designSource.slice(designSource.indexOf('function imageBlock('),designSource.indexOf('async function generateDesign(')));
+assert.match(run('imageBlock(ws.project.pages)'),/共享方向/);
+assert.match(run('imageVersionNotice(ws.project.pages)'),/已保存版本.*共享方向.*首页/);
+run(`briefDrafts.clear();ws.sharedBriefDrafts.clear();pageBriefBatchReports.clear();draftBases.clear();pageBases.clear();`);
+storage.clear();
 assert.match($('sourcePreparation').textContent,/无需核查/);
 assert.equal($('specBatchActions').hidden,true);
 assert.equal($('draftSharedDesignBrief').disabled,false);
@@ -104,5 +125,14 @@ assert.equal($('draftSharedDesignBrief').disabled,false);
   env.api=async()=>({status:'running',candidate_count:2,progress:{completed:1,total:2}});
   await run(`watchInventory(ws.analysisRun={id:'p',state:'running'})`);
   assert.match(ws.analysisOutcome.error,/长时间/);
+  let polls=0;
+  env.api=async(path,options)=>{
+    assert.equal(options.method,undefined);
+    if (path.includes('/jobs/')) return ++polls===1 ? {job_id:'running'} : {document:'已完成'};
+    return {id:'p',pages:[{id:'a',document:'已完成'}],brief_jobs:{a:{status:'ready'}}};
+  };
+  await run(`followBrief(ws.project,ws.project.pages[0],{id:'running',status:'running'})`);
+  assert.equal(polls,2);
+  assert.equal(ws.project.pages[0].document,'已完成');
   assert.equal(ws.analysisRun,undefined);
 })().catch(error=>{console.error(error);process.exitCode=1;});

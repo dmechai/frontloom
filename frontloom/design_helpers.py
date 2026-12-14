@@ -200,4 +200,4 @@ def review_is_current(project: dict[str, Any], artifact: dict[str, Any]) -> bool
     if not artifact.get("approved"):
         return False
     page = next((page for page in project.get("pages", []) if page["id"] == artifact["page_id"]), None)
-    return bool(page and page.get("document", "").strip() and (artifact.get("reviewed_revision") or artifact.get("brief_revision")) == brief_revision(page, project.get("analysis", {}).get("design_brief", "")))
+    return bool(page and not page.get('document_stale') and page.get("document", "").strip() and (artifact.get("reviewed_revision") or artifact.get("brief_revision")) == brief_revision(page, project.get("analysis", {}).get("design_brief", "")))

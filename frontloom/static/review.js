@@ -1,8 +1,8 @@
-import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=98';
-import {briefKey, planActive} from './inventory.js?v=98';
+import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=99';
+import {briefKey, planActive} from './inventory.js?v=99';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=98';
+  generateDesign} from './design.js?v=99';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -264,8 +264,7 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
   regeneration.hidden = !mismatch && !failure && !active;
   const generationBlock = regeneration.hidden ? '' : active || ws.generating || ws.submittingPlan || planActive(ws.project.plan_run) || ws.watchingPlan?.unknown || ws.approvalBusy
     ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
-    : !savedBrief || !ws.project.analysis?.design_brief?.trim() ? tr('请先保存页面简报和共享设计方向。', 'Save the page brief and shared direction first.')
-      : !views.workspace.serverModelConfigured('image') && !relayReady('image') ? tr('图片模型未就绪，请查看模型设置。', 'The image model is unavailable. Check Model settings.') : '';
+    : views.design.imageBlock([page]) || (!views.workspace.serverModelConfigured('image') && !relayReady('image') ? tr('图片模型未就绪，请查看模型设置。', 'The image model is unavailable. Check Model settings.') : '');
   regeneration.disabled = Boolean(generationBlock);
   views.delivery.implementationText('reviewGenerationHelp', generationBlock);
   views.delivery.implementationText('reviewGenerationState', active ? $('generationProgressText').textContent : failure ? tr(`生成失败：${failure.reason}`, `Generation failed: ${failure.reason}`) : '');

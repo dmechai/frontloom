@@ -173,6 +173,8 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
             run['deadline'] = 1
             module.store(pid, {'plan_run': run})
             assert (await module.plan_run_status(pid))['status'] == 'failed'
+            assert module.project_record(pid)['plan_run'] == run
+            module.reconcile_plan(pid, run)
         await asyncio.wait_for(first_job, 2)
         failed = module.project_record(pid)['plan_run']
         assert (failed['status'], failed['step'], failed['current'], failed['page_id']) == ('failed', 'page_document', 2, '1')
@@ -190,6 +192,6 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         legacy = dict(status='preparing', current=2, errors={'1': '已有错误'}, completed=failed['completed'])
         module.store(pid, {'plan_run': legacy})
         assert (await module.plan_run_status(pid))['failure_reason'] == '已有错误'
-        assert module.project_record(pid)['plan_run'] == legacy | {'status': 'failed', 'failure_reason': '已有错误'}
+        assert module.project_record(pid)['plan_run'] == legacy
 
     asyncio.run(scenario())

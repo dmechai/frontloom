@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, confirmedImplementationScopes, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=98';
-import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=98';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=99';
+import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=99';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, imageURL, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=98';
-import {reviewBriefVersion} from './review.js?v=98';
+  renderArtifacts} from './design.js?v=99';
+import {reviewBriefVersion} from './review.js?v=99';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -170,6 +170,11 @@ function updateImplementationPlanTask(proposal) {
 
 function implementationPlanError(kind) {
   return {
+    interrupted: tr('代码生成已中断，请核对后重新生成。','Code generation interrupted. Review and retry.'),
+    legacy_plan: tr('保留有旧版方案，但缺少差异或校验记录，请重新生成。','Legacy proposal lacks review data. Regenerate it.'),
+    complete: tr('上次写回已完成，请验证项目。','Last write completed. Verify the project.'),
+    write_interrupted: tr('写回结果不明，请逐文件核对后再操作。','Write result uncertain. Check files first.'),
+    cancelled: tr('已停止，可重新生成。','Stopped. You can regenerate.'),
     unknown: tr('暂时无法确认后台任务状态。请先查询任务；已选范围仍保留。', 'The background task could not be verified. Check its status first. Your selected scope is kept.'),
     material: tr('生成依据已变更或无法访问。请从接入或材料来源重新核对，再重试。', 'An input changed or could not be accessed. Recheck Setup and the input views, then retry.'),
     model: tr('文本模型未能处理生成请求。请核对渠道和图片输入能力后重试。', 'The text model could not process the request. Check its channel and image-input support, then retry.'),
@@ -886,6 +891,8 @@ async function restoreImplementation(id, manual = false) {
   try {
     const result = await implementationJobStatus(id);
     if (ws.project !== owner || ws.implementation !== previous) return;
+    if (['interrupted','legacy_plan','complete','cancelled','write_interrupted'].includes(result?.status)) throw implementationJobError(result.status);
+    if (['partial_failure','write_failed'].includes(result?.status)) throw implementationJobError('write_interrupted');
     if (result?.status === 'failed') throw new Error(typeof result.detail === 'string' ? result.detail : '');
     if (result?.status === 'idle') {
       ws.implementationGenerationIssue = manual ? {id, kind: 'service'} : undefined;

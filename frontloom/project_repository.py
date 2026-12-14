@@ -121,16 +121,18 @@ def verify_source(path: Path) -> dict[str, int]:
     return {"readable": True, "indexed_files": len(files)}
 
 
-def source_metadata(root: Path) -> tuple[str, int]:
+def source_metadata(root: Path, *, strong=False) -> tuple[str, int]:
     from .app import settings
 
     snapshot = sha256()
     count = 0
     for name in source_paths(root, exclude=settings.data_dir.resolve(), metadata_only=True):
         stat = (root / name).stat()
+        if strong:
+            snapshot.update(f'{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}\0'.encode())
         snapshot.update(f'{name}\0{stat.st_mtime_ns}:{stat.st_size}\0'.encode())
         count += 1
-    return snapshot.hexdigest(), count
+    return ('v2:' if strong else '') + snapshot.hexdigest(), count
 
 
 source_checks = {}
@@ -139,9 +141,14 @@ source_checks = {}
 def checked_source(project_id, root):
     from .app import workspace_data
 
-    metadata, _ = source_metadata(root)
+    metadata, count = source_metadata(root, strong=True)
+    if not count:
+        raise HTTPException(422, '没有可读源码，请检查项目目录。')
+    cached = source_checks.get((workspace_data(), project_id))
+    if cached and cached[0] == metadata:
+        return cached
     actual = source_tree_fingerprint(root)
-    if metadata != source_metadata(root)[0]:
+    if metadata != source_metadata(root, strong=True)[0]:
         raise HTTPException(409, 'Source changed during verification. Retry.')
     source_checks[workspace_data(), project_id] = (metadata, actual)
     return metadata, actual
@@ -153,7 +160,7 @@ def verify_generation(project_id, project, root=None):
     expected = project.get('analysis', {}).get('design_brief_fingerprint')
     actual = checked_source(project_id, root or permitted_path(project['path']))[1]
     if expected and actual != expected:
-        raise HTTPException(409, 'Source changed. Refresh the shared design brief before generating.')
+        raise HTTPException(409, '源码已变化，请到文档页核对共享方向，点击「刷新源码依据并保存」。')
     return actual
 
 

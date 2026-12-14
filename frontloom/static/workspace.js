@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=98';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=99';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=98';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=98';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=99';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=99';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=98';
-import {renderVersionReview, setReviewFit} from './review.js?v=98';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=99';
+import {renderVersionReview, setReviewFit} from './review.js?v=99';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=98';
-import * as briefsView from './briefs.js?v=98';
-import * as designView from './design.js?v=98';
-import * as reviewView from './review.js?v=98';
-import * as deliveryView from './delivery.js?v=98';
-import {publishTestBridge} from './test-bridge.js?v=98';
+  restoreImplementation} from './delivery.js?v=99';
+import * as briefsView from './briefs.js?v=99';
+import * as designView from './design.js?v=99';
+import * as reviewView from './review.js?v=99';
+import * as deliveryView from './delivery.js?v=99';
+import {publishTestBridge} from './test-bridge.js?v=99';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -263,9 +263,10 @@ function renderAvailability() {
   renderPageBriefBatch();
   renderPageSelectionActions();
   const hasSharedBrief = Boolean(ws.project?.analysis?.design_brief?.trim());
-  const canGenerate = imageOk && hasSharedBrief;
   const pageNotes = $('designNotes').value.trim();
   const selectedPage = ws.project?.pages.find(page => page.id === $('designTarget').value);
+  const imageBlock = designView.imageBlock([selectedPage]);
+  const canGenerate = imageOk && hasSharedBrief && !imageBlock;
   const missingNotes = ws.designMode === 'refine' && !pageNotes;
   const sharedStyleText = ws.project?.analysis?.design_system?.mood || ws.project?.analysis?.design_brief || '';
   const styleTokens = sharedStyleText.toLowerCase().match(/#[0-9a-f]{3,8}|\b(?:minimal|playful|formal|warm|冷淡|简约|活泼|正式|温暖|克制|渐变|圆角)\b/g) || [];
@@ -276,7 +277,7 @@ function renderAvailability() {
   $('designStyleConflict').textContent = conflicts.length ? tr(`可能与总纲中的风格关键词冲突：${[...new Set(conflicts)].join('、')}。请明确当前内容单元是否作为例外继续。`, `Possible style conflict with shared brief: ${[...new Set(conflicts)].join(', ')}. Explicitly treat this content unit as an exception before continuing.`) : '';
 
   $('sharedBriefDesignHint').textContent = hasSharedBrief
-    ? tr('使用已保存的共享总纲和各内容单元的功能文档。缺少功能文档时，先调用文本模型起草。', 'Uses the saved shared brief and each content unit’s brief. A text model drafts missing content-unit briefs first.')
+    ? tr('单页和批量均使用已保存的共享方向与目标页面简报。', 'Single and batch generation use saved briefs and direction.')
     : tr('请先在「内容单元与功能文档」生成或保存共享设计总纲，再开始生图。', 'Draft or save the shared design brief in Content units and briefs before generating images.');
   $('sharedBriefDesignHint').classList.toggle('warning', !hasSharedBrief);
   const singleScope = currentAnalysisScope() === 'single';
@@ -338,7 +339,7 @@ function renderAvailability() {
     : tr('当前目标暂无可用设计稿，可先生成或导入。', 'No usable design exists for the current target. Generate or import one first.');
   $('designGenerateHelp').textContent = !ws.project ? tr('请先接入目标项目。', 'Connect a project first.')
     : !selectedPage?.selected ? tr('请先选择目标内容单元。', 'Select a target content unit first.')
-    : !hasTarget ? tr('请先保存所选内容单元的功能文档。', 'Save the selected content unit’s functional brief first.')
+    : imageBlock ? imageBlock
     : directionMissing ? tr('请先生成并选中一个设计方向，再生成设计稿。', 'Generate and select a direction before creating a design.')
     : !imageOk ? $('imageModelHint').textContent : !hasSharedBrief ? $('sharedBriefDesignHint').textContent
       : ws.generating ? tr('已有生图任务，请等待完成。', 'Wait for the current design task to finish.')
@@ -434,6 +435,7 @@ let projectListState = 'loading';
 function scratchProject() { return projectSourceState(ws.project) === 'scratch'; }
 function noSourceLabel() { return tr('无源码 · 可设计和导出', 'No source · Design and export'); }
 function deliveryGuide() {
+  if (scratchProject()) return tr('无源码项目以导出批准稿收尾。下载后请检查资料包，无需生成代码或写回。', 'Export approved designs to finish this no-source project. Check the download. No code generation or write-back is needed.');
   return tr('可直接导出设计资料。需要代码差异时，请在接入页另行连接可读源码目录，导入设计稿并重新核对批准。', 'Export directly. For a code diff, connect a readable directory in Setup, import the designs and approve them again.');
 }
 function deliveryLabel(count, pending) {
@@ -790,6 +792,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
 }
 function openProject(data) {
   if (ws.project?.id !== data.id) {
+    briefsView.rememberSpec();
     ws.designRulesSave = {projectId: data.id, pending: undefined, inFlight: false, revision: 0};
     updateBriefsDocumentView('shared', ws.sharedBriefDrafts.has(data.id));
     for (const id of ['specPageToolsToggle']) {
@@ -854,6 +857,7 @@ function openProject(data) {
     ws.analysisRun = undefined;
     $('briefsElapsed').textContent = '';
   }
+  briefsView.restoreSpec(data, ws.project?.id !== data.id);
   ws.project = data;
   syncInventoryDraft();
   const job = data.inventory_job;

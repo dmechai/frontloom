@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=98';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=99';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -411,6 +411,9 @@ function specPageState(page) {
   if (ws.briefWrite?.key === key || pageBriefGenerating.has(page.id)) return ['busy', tr('◷ 处理中', '◷ Working')];
   if (inventoryBriefErrors.has(key)) return ['error', tr('! 保存失败', '! Save failed')];
   if (briefDrafts.has(key)) return ['dirty', tr('● 未保存', '● Unsaved')];
+  const state = ws.project.brief_jobs?.[page.id]?.status;
+  if (state === 'running') return ['busy', tr('◷ 后台起草中', 'Drafting')];
+  if (!page.document && ['interrupted','failed'].includes(state)) return ['error', state === 'interrupted' ? tr('已中断，可重试','Interrupted, retry') : tr('起草失败，可重试','Failed, retry')];
   if (page.document?.trim() && page.document_stale) return ['review', tr('已保存 · 待复核', 'Saved · Review needed')];
   return page.document?.trim() ? ['saved', tr('已保存', 'Saved')] : ['empty', tr('缺稿', 'Brief needed')];
 }
@@ -491,7 +494,7 @@ function renderBriefsNext() {
   renderSpecPages();
   const selected = ws.project?.pages.filter(page => page.id && page.selected) || [];
   const current = selected.find(page => page.id === briefFocus.get(ws.project?.id));
-  const pageSaved = Boolean(current?.document?.trim());
+  const pageSaved = Boolean(current?.document?.trim() && !current.document_stale);
   const sharedSaved = Boolean(ws.project?.analysis?.design_brief?.trim());
   const pageDirty = Boolean(current && briefDrafts.has(briefKey(ws.project.id, current.id)));
   const sharedDirty = ws.sharedBriefDrafts.has(ws.project?.id);
@@ -501,7 +504,7 @@ function renderBriefsNext() {
   renderSourceTask();
   const otherBusy = ws.projectConnecting || ws.pageSelectionBusy || Boolean(ws.briefWrite)
     || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.analysisAdding;
-  const busy = otherBusy || inventoryBusy() || sourcePending(current) || ws.project?.analysis?.inventory_confirmed === false;
+  const busy = otherBusy || ws.project?.analysis?.design_brief_stale || inventoryBusy() || sourcePending(current) || ws.project?.analysis?.inventory_confirmed === false;
   views.delivery.implementationText('specRequestScope', current ? tr(`当前目标：${current.title}`, `Current target: ${current.title}`) + (current.path ? ` · ${current.path}` : '') : tr('尚未选择页面。', 'No page selected.'));
   const pageState = pageDirty ? tr('本页简报有未保存修改', 'Page brief has unsaved changes') : pageSaved ? tr('本页简报已保存', 'Page brief saved') : tr('本页缺稿', 'Page brief needed');
   const sharedState = sharedDirty ? tr('共享方向有未保存修改', 'Shared direction has unsaved changes') : sharedSaved ? tr('共享方向已保存', 'Shared direction saved') : tr('共享方向尚未填写', 'Shared direction needed');
@@ -509,6 +512,8 @@ function renderBriefsNext() {
   const handoffHelp = !current ? tr('请在盘点中选择页面。', 'Choose pages in Inventory.')
     : ws.project.analysis?.inventory_confirmed === false ? tr('请先确认页面范围。', 'Confirm page scope first.')
     : !sharedSaved || sharedDirty ? tr('保存共享方向后即可编写页面简报。', 'Save the shared direction to write page briefs.')
+    : ws.project.analysis?.design_brief_stale ? tr('请刷新共享方向的源码依据。','Refresh the shared direction source basis.')
+    : current.document_stale ? tr('源码已变化，请复核本页简报。','Review this brief after source changes.')
     : !pageSaved || pageDirty ? tr('请先保存当前页简报。', 'Save this page brief first.')
     : busy ? tr('请等待当前操作完成或核对源码状态。', 'Wait or check source status.')
     : tr('当前页简报和共享方向已保存，可进入当前页设计。其余页面可稍后补齐。', 'This page is ready for Design. Other briefs can wait.');
