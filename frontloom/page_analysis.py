@@ -386,8 +386,7 @@ def focused(pages, target):
     if len(options) != 1:
         if not options:
             return []
-        names = "、".join(p["title"] + " (" + p["path"] + ")" for p in options)
-        raise HTTPException(409, "单页目标匹配到多个候选，请补充更具体的页面名称或路径：" + names)
+        return options
     return options
 
 

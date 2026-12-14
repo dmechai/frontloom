@@ -32,7 +32,15 @@ def test_single_scope_discovery_prompt_carries_target_and_redesign_goal(tmp_path
     assert '突出库存与购买入口' in calls[0][0]['content']
 
 
+def test_single_target_multiple_matches_returns_candidates_without_conflict():
+    pages = [
+        {"title": "订单列表", "path": "/#orders", "route": "/", "panelId": "orders", "stable_key": "orders"},
+        {"title": "订单详情", "path": "/#order-detail", "route": "/", "panelId": "order-detail", "stable_key": "detail"},
+    ]
+    assert analysis.focused(pages, "订单") == pages
 
+
+def test_discovery_publishes_local_candidates_before_model_calls(tmp_path):
     (tmp_path / 'index.html').write_text('<html><head><title>Home</title></head><body><main>Welcome</main></body></html>')
     index = Index.scan(tmp_path)
     calls = 0

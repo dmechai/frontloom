@@ -3999,8 +3999,6 @@ body[data-workspace-stage='inventory'] #pagesPanel .inventory-row-grid { grid-te
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff { position:sticky; bottom:0; z-index:4; padding:10px; background:var(--white); box-shadow:0 -4px 16px #20302012; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 #scopeTally { white-space:nowrap; }
-#missingPages summary { cursor:pointer; font-weight:600; padding-block:10px; }
-#missingPages p, #sourcePreparation { font-size:14px; }
 #designPanel :is(#designCoverage,#reviewCoverage) { font-size:14px; line-height:1.6; }
 #designPanel .design-batch[hidden], #designPanel #saveDesignNotes[hidden] { display:none; }
 @media(max-width:620px) {

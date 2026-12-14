@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=87';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=89';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -8,7 +8,19 @@ const pageBriefBatchReports = new Map();
 
 const briefKey = (projectId, pageId) => JSON.stringify([projectId, pageId]);
 const currentAnalysisScope = () => $('analysisScope').value;
-function setAnalysisScope(scope) {
+function restoreInventorySelectionDraft() {
+  const draft = ws.inventorySelectionDraft;
+  if (!draft || draft.projectId !== ws.project?.id) return;
+  for (const page of ws.project.pages) page.selected = draft.original.has(page.id);
+  ws.inventorySelectionDraft = undefined;
+}
+async function setAnalysisScope(scope) {
+  if (scope === 'single' && currentAnalysisScope() !== 'single' && ws.project) {
+    const selected = ws.project.pages.filter(page => page.id && page.selected);
+    if (selected.length > 1 && !await frontloomConfirm(tr('切换到单页分析将暂时只保留一个页面的选择；切回全站分析可恢复原选择。是否继续？', 'Single-page analysis temporarily keeps only one selection; switching back restores the whole-site selection. Continue?'))) return;
+    ws.inventorySelectionDraft = {projectId: ws.project.id, original: new Set(selected.map(page => page.id)), selected: selected[0]?.id};
+    for (const page of ws.project.pages) page.selected = page.id === selected[0]?.id;
+  } else if (scope !== 'single') restoreInventorySelectionDraft();
   $('analysisScope').value = scope === 'single' ? 'single' : 'full';
   $('scopeFull').setAttribute('aria-pressed', String(scope !== 'single'));
   $('scopeSingle').setAttribute('aria-pressed', String(scope === 'single'));
@@ -312,12 +324,7 @@ function renderInventoryNext() {
   const total = pages.length;
   const selected = pages.filter(page => page.id && page.selected).length;
   const busy = ws.projectConnecting || ws.pageSelectionBusy || selectionLocked();
-  const missing = $('missingPages');
-  missing.hidden = !ws.project || views.workspace.scratchProject() || views.workspace.projectSourceState(ws.project) !== 'readable';
-  if (missing.dataset.owner !== ws.project?.id || total <= 1) missing.open = total <= 1;
-  missing.dataset.owner = ws.project?.id || '';
   $('manualCandidate').disabled = busy || ws.analysisAdding;
-  $('discoverMore').disabled = $('analyzeBtn').disabled;
   $('scopeTally').textContent = tr(`已选 ${selected} / ${total}`, `${selected} of ${total} selected`);
   const analyzed = $('analysisProgress').dataset.state === 'ready';
   const tally = total && selected === total
@@ -651,9 +658,10 @@ function renderInventoryStatus() {
   incompleteRows.push(...failedRows, ...phaseGapRows);
   incompleteList.replaceChildren(...incompleteRows);
   incompleteList.hidden = incompleteRows.length === 0;
-  $('inventorySummaryPanel').dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
+  const legacyNotice = analysis?.inventory_legacy_notice;
+  $('inventorySummaryPanel').dataset.state = legacyNotice ? 'neutral' : ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
   const mark = $('inventorySummaryMark');
-  mark.dataset.state = ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
+  mark.dataset.state = legacyNotice ? 'neutral' : ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
   views.delivery.implementationText(mark.id, state === 'incomplete' ? tr('部分完成', 'Partially complete')
     : state === 'ready' ? (ready ? tr('分析完成', 'Analysis complete') : pages.length ? tr('结果需核对', 'Results need verification') : tr('无可用候选', 'No usable candidates'))
       : state === 'running' ? tr('分析中', 'Analyzing')
@@ -664,7 +672,7 @@ function renderInventoryStatus() {
   const analyzedScope = analysis?.scope === 'single' && analysis.target_page
     ? tr(`目标页面：${analysis.target_page}。`, `Target page: ${analysis.target_page}.`)
     : analysis?.scope === 'full' ? tr('分析范围：整个前端。', 'Analysis scope: full frontend.') : '';
-  const lead = [analyzedScope,
+  const lead = [analyzedScope, legacyNotice || '',
     Number.isInteger(coverage) && coverage >= 0 ? tr(`覆盖 ${coverage} 个文件片段。`, `Covered ${coverage} file excerpts.`) : tr('覆盖量未报告。', 'Coverage count unavailable.'),
     missing ? tr(`${missing} 个候选缺少可核查的源码证据。`, `${missing} candidate(s) lack verifiable source evidence.`) : '',
     provisional ? tr('候选仍待源码核查。', 'Candidate evidence still needs verification.') : ''
@@ -733,7 +741,6 @@ $('selectAllPageTypes').onclick = async () => {
   }
 };
 
-$('discoverMore').onclick = () => $('analyzeBtn').click();
 $('manualCandidate').onclick = () => $('pageDialog').showModal();
 $('analyzeBtn').onclick = async () => {
   if (!ws.project || $('analyzeBtn').disabled || ws.analysisRun || ws.briefWrite || ws.analysisAdding) return;

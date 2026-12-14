@@ -425,6 +425,8 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
         for item in project.get('artifacts', []) if item.get('page_id') not in retired_ids | {'direction'}
     ]
     analysis = project.get('analysis', {})
+    if clear_legacy_image_plan_warning(project, analysis):
+        store(project_id, {'analysis': analysis, 'inventory_gaps': [], 'source_read_status': project['source_read_status']})
     if project.get("source_mode") == "scratch":
         return {"id": project_id, **project, "writable": False, "inventory_job": {"status": "not_applicable"},
                 "source_read_status": {"state": "not_applicable"},
@@ -519,8 +521,7 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
                      or p.get('design_notes') or p.get('discovery') == 'deep' or p.get('selected')))
         change_scope(analysis)
     analysis.setdefault('scope_version', uuid4().hex)
-    analysis.update(scope=scope, target_page=target or None, on_demand=True,
-                    instructions=analysis.get('instructions', ''))
+    analysis['on_demand'] = True
     store(pid, {'pages': pages, 'analysis': analysis, 'plan_run': None,
                 'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
                 'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],
@@ -1429,6 +1430,8 @@ def clear_legacy_image_plan_warning(project, analysis):
     incomplete = project.get('inventory_incomplete_candidates') or analysis.get('incomplete_candidates') or []
     failed = project.get('inventory_failed_candidates') or []
     known_message = '出图计划补正未能完成，已保留核验通过的页面和摘要。当前计划暂不可用于出图。'
+    if not analysis.get('image_plan'):
+        return False
     if (status.get('state') != 'incomplete' or status.get('failed_count') != 0 or not pages
             or incomplete or failed or any(p.get('analysis_status') not in (None, 'ready') for p in pages)
             or (gaps and any(g.get('kind') != 'image_plan' for g in gaps))
@@ -1436,6 +1439,9 @@ def clear_legacy_image_plan_warning(project, analysis):
         return False
     project['inventory_gaps'] = []
     project['source_read_status'] = {'state': 'ready', 'scope': status.get('scope', analysis.get('scope', 'full'))}
+    analysis.pop('image_plan', None)
+    analysis.pop('plan_id', None)
+    analysis.pop('plan_version', None)
     analysis['inventory_legacy_notice'] = '已保留核验通过的页面和摘要。需要出图时，请在设计页重新生成计划。'
     return True
 
@@ -1475,7 +1481,7 @@ def confirm_scope(project_id, payload, request):
             return response | {'scope_version': analysis['scope_version'], 'analyzing': True}
         active.cancel()
     updates = {'analysis': analysis, 'pages': pages}
-    needs_selected_read = analysis.get('on_demand') or not analysis.get('scope')
+    needs_selected_read = bool(analysis.get('on_demand'))
     if not same or needs_selected_read:
         change_scope(analysis)
         updates['plan_run'] = None
@@ -1494,7 +1500,9 @@ def confirm_scope(project_id, payload, request):
     store(project_id, updates)
     if analysis.get('on_demand'):
         analysis_progress[owner] = {'mode': 'selected', 'stage': 'structure'}
-        selected = AnalyzeInput(project_id=project_id, language=payload.language, instructions=payload.instructions)
+        selected = AnalyzeInput(project_id=project_id, language=payload.language,
+                                scope=payload.scope, target_page=(analysis.get('target_page') or ''),
+                                instructions=payload.instructions)
         jobs.start(analysis_jobs, owner, run_analysis_job(selected, request, analysis['scope_version'], selected=True))
     return response | {'scope_version': analysis.get('scope_version'), 'analyzing': bool(needs_selected_read)}
 

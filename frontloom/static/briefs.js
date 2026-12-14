@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=87';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=89';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage} from './inventory.js?v=87';
+  inventoryEmptyMessage, currentAnalysisScope} from './inventory.js?v=89';
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;
@@ -304,6 +304,15 @@ function renderPages() {
       error.textContent = '';
       choice.setAttribute('aria-busy', 'true');
       ws.pageSelectionBusy = true;
+      if (currentAnalysisScope() === 'single') {
+        ws.inventorySelectionDraft.selected = selected ? page.id : undefined;
+        for (const item of ws.project.pages) item.selected = selected && item.id === page.id;
+        ws.pageSelectionBusy = false;
+        choice.removeAttribute('aria-busy');
+        views.briefs.renderPages();
+        views.workspace.renderAvailability();
+        return;
+      }
       const previousSelection = page.selected;
       const optimistic = document.body.dataset.workspaceStage === 'inventory';
       if (optimistic) {
