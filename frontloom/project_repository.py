@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -161,6 +162,25 @@ def store(project_id: str, record: dict[str, Any]) -> None:
     from .app import project_record
 
     project = project_record(project_id)
+    record = dict(record)
+    analysis_success = bool(record.pop('_analysis_success', False))
+    if 'source_read_status' in record:
+        status = record.get('source_read_status') or {}
+        state = status.get('state')
+        if state in {'incomplete', 'failed', 'cancelled', 'discovered'} or (state == 'ready' and analysis_success):
+            now = datetime.now(timezone.utc).isoformat()
+            project['last_analysis_status'] = 'success' if state == 'ready' else state
+            project['last_analysis_at'] = now
+            project['last_analysis_detail'] = status.get('detail') or ''
+            if state == 'ready' and analysis_success:
+                project['last_analysis_success_at'] = now
+        elif state == 'empty':
+            project['last_analysis_status'] = 'discovered'
+            project['last_analysis_at'] = datetime.now(timezone.utc).isoformat()
+            project['last_analysis_detail'] = status.get('detail') or ''
+        elif state == 'running':
+            project['last_analysis_status'] = 'running'
+            project['last_analysis_at'] = datetime.now(timezone.utc).isoformat()
     project.update(record)
     projects = load_projects()
     projects[project_id] = project

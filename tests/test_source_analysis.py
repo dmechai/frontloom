@@ -598,6 +598,25 @@ def test_step_navigation_keeps_named_routes_without_promoting_toc_links(tmp_path
     assert {page['route'] for page in index.entries()} == {'/', '/#first', '/#second'}
 
 
+def test_semantic_page_and_controlled_panel_titles_precede_short_labels_and_site_title(tmp_path):
+    (tmp_path / 'index.html').write_text('''
+      <title>Front Loom — 前端设计工作台</title>
+      <a href="#inventory" aria-controls="inventoryPanel" data-inventory-route="盘点">盘点</a>
+      <main><section id="inventoryPanel" aria-labelledby="inventoryTitle"><h1 id="inventoryTitle">源码盘点</h1></section>
+      <section id="implementationChecksPanel"><button aria-controls="implementationChecksPanel">检查结果</button></section></main>
+    ''')
+    info = Index.scan(tmp_path).files['index.html']
+    assert info['panels']['inventoryPanel'] == '源码盘点'
+    assert info['panels']['implementationChecksPanel'] == '检查结果'
+    assert info['hash_routes']['#inventory'] == '源码盘点'
+    assert next(row for row in Index.scan(tmp_path).entries() if row['panelId'] == 'inventoryPanel')['title'] == '源码盘点'
+
+
+def test_inventory_skipped_rows_render_a_separator_between_route_and_reason():
+    script = (Path(__file__).parents[1] / 'frontloom/static/inventory.js').read_text()
+    assert "node('span', ` · ${item.reason}`)" in script
+
+
 def test_unverified_aliases_and_independent_hash_routes_are_preserved(tmp_path):
     (tmp_path / 'index.html').write_text('''
         <title>Home</title><main><h1>Home</h1></main>

@@ -26,6 +26,26 @@ def record(text):
             'artifacts': [{'id': 'art', 'page_id': 'home', 'prompt': text}]}
 
 
+def test_analysis_status_and_success_time_survive_store_and_legacy_records(workspace):
+    app.save_projects({'p': {'source_mode': 'scratch', 'name': 'legacy', 'pages': []}})
+    legacy = app.project_record('p')
+    assert legacy.get('last_analysis_success_at') is None
+    app.store('p', {'source_read_status': {'state': 'ready'}})
+    assert app.project_record('p').get('last_analysis_success_at') is None
+    app.store('p', {'source_read_status': {'state': 'ready'}, '_analysis_success': True})
+    first = app.project_record('p')
+    success_at = first['last_analysis_success_at']
+    assert first['last_analysis_status'] == 'success'
+    app.store('p', {'source_read_status': {'state': 'failed', 'detail': '模型失败'}})
+    after_failure = app.project_record('p')
+    assert after_failure['last_analysis_success_at'] == success_at
+    assert after_failure['last_analysis_status'] == 'failed'
+    assert after_failure['last_analysis_detail'] == '模型失败'
+    reloaded = app.load_projects()['p']
+    assert reloaded['last_analysis_success_at'] == success_at
+    assert reloaded['last_analysis_status'] == 'failed'
+
+
 def test_legacy_read_and_lazy_migration(workspace):
     index = app.projects_file()
     data = record('Render a production-quality frontend UI screenshot\n\n备注')

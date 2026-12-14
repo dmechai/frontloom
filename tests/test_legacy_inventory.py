@@ -25,10 +25,18 @@ def test_rediscovery_clears_only_isolated_legacy_plan_gaps(legacy):
     for pid in ('legacy', 'mixed'):
         service.publish_candidates(pid, [], [], None, deep=True)
     saved = service.load_projects()
-    assert saved['legacy']['source_read_status']['state'] == 'ready'
+    assert saved['legacy']['source_read_status']['state'] == 'discovered'
+    assert saved['legacy']['last_analysis_status'] == 'discovered'
+    assert not saved['legacy'].get('last_analysis_success_at')
     assert saved['legacy']['inventory_gaps'] == []
     assert saved['mixed']['inventory_gaps'] == mixed['inventory_gaps']
     assert saved['mixed']['inventory_failed_candidates'] == mixed['inventory_failed_candidates']
+
+
+def test_rediscovery_preserves_a_better_saved_page_title():
+    prior = [{'id': 'p', 'stable_key': 'stable', 'path': '/#inventory', 'panelId': '', 'title': '源码盘点'}]
+    candidate = {'stable_key': 'stable', 'path': '/#inventory', 'panelId': '', 'title': '盘点'}
+    assert service.discovered_pages([candidate], prior)[0]['title'] == '源码盘点'
 
 
 def test_rediscovery_deduplicates_candidates_by_route_and_preserves_saved_content(legacy):

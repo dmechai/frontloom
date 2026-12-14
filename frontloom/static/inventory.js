@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=94';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=95';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -106,7 +106,7 @@ function renderInventoryOverview() {
     : '');
   $('inventorySkippedList').replaceChildren(...skipped.map(item => {
     const row = node('li', '');
-    row.append(node('span', `${item.title} · ${item.path}`), node('span', item.reason));
+    row.append(node('span', `${item.title} · ${item.path}`), node('span', ` · ${item.reason}`));
     return row;
   }));
   const list = $('inventoryDocumentList');
@@ -572,6 +572,15 @@ function renderInventoryStatus() {
   $('briefsSidebarAccess').textContent = ws.project ? views.workspace.projectAccessLabel(ws.project.writable) : '—';
   const context = ws.project ? tr(`当前项目：${ws.project.name} · 源码盘点`, `Project: ${ws.project.name} · source inventory`) : tr('尚未连接项目', 'No project connected');
   if ($('briefsProjectContext').textContent !== context) $('briefsProjectContext').textContent = context;
+  const lastSuccess = ws.project?.last_analysis_success_at;
+  const lastState = ws.project?.last_analysis_status || '';
+  const statusLabels = {success: tr('成功', 'Succeeded'), failed: tr('失败', 'Failed'), cancelled: tr('中断', 'Interrupted'), incomplete: tr('部分完成', 'Partially complete'), running: tr('进行中', 'Running'), discovered: tr('仅发现候选，尚未完成源码分析', 'Candidates discovered; source analysis not completed')};
+  const parsedSuccess = lastSuccess ? new Date(lastSuccess) : null;
+  const successText = parsedSuccess && !Number.isNaN(parsedSuccess.getTime()) ? parsedSuccess.toLocaleString() : tr('暂无成功时间记录', 'No successful run recorded');
+  const shownState = lastState === 'running' && ws.project?.inventory_job?.status === 'failed' ? 'cancelled' : lastState;
+  const statusText = statusLabels[shownState] || tr('尚无分析记录', 'No analysis recorded');
+  const lastDetail = ['failed', 'cancelled', 'incomplete'].includes(shownState) ? ws.project?.last_analysis_detail : '';
+  $('inventoryLastAnalysis').textContent = `${tr('上次成功时间', 'Last successful analysis')}: ${successText} · ${tr('最近状态', 'Latest status')}: ${statusText}${lastDetail ? ` · ${lastDetail}` : ''}`;
   const task = inventoryBusy() ? ws.analysisRun : ws.analysisOutcome?.owner === ws.project ? ws.analysisOutcome : null;
   const state = task?.state || (ws.project?.inventory_job?.status === 'ready' ? 'ready' : ws.project?.inventory_job?.status === 'incomplete' ? 'incomplete' : ws.project?.inventory_job?.status === 'cancelled' ? 'cancelled' : 'idle');
   $('analysisProgress').dataset.state = state;

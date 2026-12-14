@@ -137,8 +137,9 @@ document.addEventListener('DOMContentLoaded', () => {
         throw new Error('Inventory does not distinguish skipped panels from redundant entries.');
       }
       skippedSummary.click();
-      if (!skippedDetails.open || !$('inventorySkippedList').textContent.includes('/#setup')) {
-        throw new Error('The skipped entry reason was not disclosed.');
+      const skippedText = $('inventorySkippedList').textContent;
+      if (!skippedDetails.open || !skippedText.includes('/#project · 属于 /#setup')) {
+        throw new Error('The skipped entry reason is not clearly separated from its route.');
       }
 
       briefFocus.set(project.id, 'first');

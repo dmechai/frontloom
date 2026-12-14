@@ -555,7 +555,7 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
                 **({'inventory_gaps': []} if cleared_plan_gap else {}),
                 'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
                 'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],
-                'source_read_status': {'state': 'ready' if pages else 'empty', 'scope': scope, 'target': target}})
+                'source_read_status': {'state': 'discovered', 'scope': scope, 'target': target}})
     return {'added': len(pages) - len(prior)}
 
 
@@ -614,6 +614,8 @@ def publish_analysis(pid, version, page_id=None, result=None, **status):
     updates = {'analysis': analysis, 'pages': current['pages']}
     if status:
         updates['source_read_status'] = status | {'scope': 'selected'}
+        if status.get('state') == 'ready':
+            updates['_analysis_success'] = True
     store(pid, updates)
 
 
@@ -714,6 +716,8 @@ def inventory_status(project_id, project):
                     "incomplete_count": len(candidates), "failed_count": saved.get("failed_count", 0),
                     "progress": analysis_progress.get(owner, {})}
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
+    if saved.get("state") == "discovered":
+        return {"status": "idle", "detail": "已发现候选，尚未完成源码分析。"}
     if saved.get("state") in ("running", "failed"):
         return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or
@@ -1121,7 +1125,8 @@ async def logged_inventory(payload, request, row, *, version=None):
                     "inventory_failed_candidates": failed_candidates, "inventory_gaps": phase_gaps,
                     "source_read_status": {"state": state, "detail": detail,
                                            "scope": payload.scope, "target": target,
-                                           "failed_count": progress["failed"]}})
+                                           "failed_count": progress["failed"]},
+                    "_analysis_success": state == "ready"})
         progress.update(status=state, stage="complete_with_gaps" if has_gaps else "complete", eta_seconds=0)
         if not has_gaps:
             attempt.done()

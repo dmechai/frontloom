@@ -104,7 +104,11 @@ def discovered_pages(candidates, previous):
             continue
         seen.add(identity)
         prior = saved.get(candidate.get("stable_key")) or saved.get(identity, {})
-        result.append(candidate | {"id": prior.get("id") or uuid4().hex[:10],
+        candidate_title = str(candidate.get("title") or "").strip()
+        prior_title = str(prior.get("title") or "").strip()
+        # A rediscovery may refresh evidence, but a terse fallback must not erase a semantic title.
+        title = prior_title if len(prior_title) > len(candidate_title) and len(prior_title) > 3 else candidate_title
+        result.append(candidate | {"title": title, "id": prior.get("id") or uuid4().hex[:10],
                                    "selected": bool(prior.get("selected")),
                                    "confidence": "discovered"})
     return result

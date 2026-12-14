@@ -157,6 +157,14 @@ class Markup(HTMLParser):
         self.step_navigation = []
         self.panel_scopes = {}
         self.panel_in_main = {}
+        self.panel_label_refs = {}
+        self.id_label_refs = {}
+        self.id_aria_labels = {}
+        self.id_text = defaultdict(list)
+        self.label_stack = []
+        self.control_stack = []
+        self.control_labels = defaultdict(list)
+        self.route_controls = {}
         self.ref_scopes = defaultdict(set)
         self.title = ""
         self.main = False
@@ -169,6 +177,13 @@ class Markup(HTMLParser):
                            (tag in {"section", "main", "article", "div"} and identifier.lower().endswith("panel"))) else "")
         if identifier:
             self.ids.append(identifier)
+            self.id_text.setdefault(identifier, [])
+            if a.get("aria-labelledby"):
+                self.id_label_refs[identifier] = a["aria-labelledby"].split()
+            if a.get("aria-label"):
+                self.id_aria_labels[identifier] = a["aria-label"].strip()
+        if panel and a.get("aria-labelledby"):
+            self.panel_label_refs[panel] = a.get("aria-labelledby", "").split()
         scope = next((p for _, p, _, _ in self.stack if p), panel)
         if panel:
             self.panels.setdefault(panel, a.get("aria-label", ""))
@@ -185,6 +200,8 @@ class Markup(HTMLParser):
             self.step_navigation.append(entry)
         if tag in {"a", "router-link", "navlink"} and re.fullmatch(r"#[\w/-]+", href):
             label = a.get("data-inventory-route", "").strip()
+            if a.get("aria-controls"):
+                self.route_controls[href] = a["aria-controls"].split()
             if label or href.startswith("#/"):
                 self.hash_routes[href] = label or href[1:]
             else:
@@ -209,6 +226,8 @@ class Markup(HTMLParser):
                 self.handlers.extend(re.findall(r"\b([\w$]+)\s*\(", value))
         if tag not in self.void:
             self.stack.append((tag, panel, a.get("role", ""), entry))
+            self.label_stack.append((tag, identifier))
+            self.control_stack.append((tag, a.get("aria-controls", "").split()))
 
     def collect_step_routes(self):
         for nav in self.step_navigation:
@@ -237,6 +256,8 @@ class Markup(HTMLParser):
         for i in range(len(self.stack)-1, -1, -1):
             if self.stack[i][0] == tag:
                 del self.stack[i:]
+                del self.label_stack[i:]
+                del self.control_stack[i:]
                 return
 
     def handle_data(self, data):
@@ -251,6 +272,12 @@ class Markup(HTMLParser):
             link = next((item for _, _, _, item in reversed(self.stack) if isinstance(item, StepLink)), None)
             if link is not None:
                 link.text.append(text)
+        for _, identifier in self.label_stack:
+            if identifier:
+                self.id_text[identifier].append(text)
+        for _, controls in self.control_stack:
+            for target in controls:
+                self.control_labels[target].append(text)
         if "title" in tags and "svg" not in tags:
             self.title += text
         if tags & {"h1", "h2", "h3", "h4"} and "dialog" not in tags:
@@ -308,6 +335,24 @@ def structure(name, text):
             pass
         info.update(title=parser.title, main=parser.main, headings=distinct(parser.headings),
                     panels=parser.panels, ids=distinct(parser.ids), handlers=distinct(parser.handlers))
+        for panel, labels in parser.control_labels.items():
+            if panel in parser.panels and not parser.panels[panel] and labels:
+                parser.panels[panel] = " ".join(labels)
+        for panel, label_refs in parser.panel_label_refs.items():
+            label = " ".join(" ".join(parser.id_text.get(ref, [])) for ref in label_refs).strip()
+            if label and (not parser.panels.get(panel) or len(parser.panels.get(panel, "")) < 4):
+                parser.panels[panel] = label
+        for href, targets in parser.route_controls.items():
+            semantic = ""
+            for target in targets:
+                target_label_refs = parser.id_label_refs.get(target, [])
+                semantic = (parser.panels.get(target) or parser.id_aria_labels.get(target) or
+                            " ".join(" ".join(parser.id_text.get(ref, [])) for ref in target_label_refs) or
+                            " ".join(parser.id_text.get(target, [])))
+                if semantic.strip():
+                    break
+            if len(semantic.strip()) > 3:
+                parser.hash_routes[href] = semantic.strip()
         embedded = "\n".join(parser.inline)
     if suffix in SCRIPT or embedded:
         js = text if suffix in SCRIPT else embedded
@@ -494,7 +539,10 @@ class Index:
                     if "#" not in path:
                         entries.append({"route": path + fragment, "panelId": "", "title": label, "sources": [name]})
                 for panel, title in panels.items():
-                    title = title or info.get("title") or next(iter(info.get("headings", [])), "") or panel or PurePosixPath(name).stem
+                    semantic = title or info.get("panels", {}).get(panel)
+                    if panel and not semantic:
+                        semantic = next((value for key, value in info.get("panels", {}).items() if key == panel), "")
+                    title = semantic or (info.get("title", "") if not panel else "") or (next(iter(info.get("headings", [])), "") if not panel else "") or panel or PurePosixPath(name).stem
                     entries.append({"route": path, "panelId": panel, "title": title, "sources": [name]})
         return entries
 
