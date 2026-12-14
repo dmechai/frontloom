@@ -1985,7 +1985,13 @@ body[data-workspace-stage='inventory'] #pagesPanel .briefs-primary:hover:not(:di
 body[data-workspace-stage='inventory'] #pagesPanel .briefs-primary:disabled { background: var(--fl-line); color: var(--fl-ink); opacity: 1; }
 body[data-workspace-stage='inventory'] #pagesPanel :is(button, input, select, textarea, a, summary):focus-visible { outline: 3px solid var(--fl-focus); outline-offset: 3px; }
 body[data-workspace-stage='inventory'] #pagesPanel :is(.inventory-summary-head, .inventory-handoff:not([hidden])) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
-body[data-workspace-stage='inventory'] #pagesPanel .inventory-summary-panel { background: var(--fl-canvas); }
+body[data-workspace-stage='inventory'] #pagesPanel .inventory-summary-panel {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: var(--fl-canvas);
+}
+body[data-workspace-stage='inventory'] #workspace #pagesPanel :is(#confirmInventoryScope, #selectAllPageTypes) { min-height: 44px; }
 body[data-workspace-stage='inventory'] #pagesPanel .inventory-summary-panel[data-state='ready'] { background: var(--fl-green-soft); }
 body[data-workspace-stage='inventory'] #pagesPanel :is(#inventorySummaryMark, .briefs-section-icon, #inventoryHandoffTitle > span:first-child) { color: var(--fl-action); }
 body[data-workspace-stage='inventory'] #pagesPanel :is(#inventorySummaryLead, #inventoryHandoffHelp) { margin: 0; }
@@ -3839,7 +3845,7 @@ body[data-workspace-stage='inventory'] #pagesPanel .inventory-handoff-actions { 
 }
 @media (min-width: 1051px) {
   body[data-workspace-stage='inventory'] #workspace #pagesPanel .briefs-main {
-    grid-template-columns: minmax(0, 2.55fr) minmax(245px, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(245px, 28%, 380px);
     column-gap: var(--fl-space-4);
     row-gap: 0;
   }

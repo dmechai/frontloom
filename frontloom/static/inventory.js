@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=93';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=94';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -345,7 +345,9 @@ function renderInventoryNext() {
   const noResults = analyzed && total === 0;
   const help = busy ? tr('请等待盘点或选择更新完成。', 'Wait for the scan or selection update to finish.')
     : selected ? '' : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
-      : total ? tr('请先勾选至少一个代表模板。', 'Select at least one representative template.')
+      : total ? (currentAnalysisScope() === 'single'
+        ? tr('请勾选 1 个页面以启用确认。', 'Select one page to enable confirmation.')
+        : tr('请先勾选至少 1 个页面，或点击「选择全部可用模板」以启用确认。', 'Select at least one page or choose “Select all available templates” to enable confirmation.'))
         : tr('请先分析源码，再选择代表模板。', 'Analyze the source before choosing representative templates.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
   $('rangeAddPage').disabled = busy || ws.analysisAdding;
@@ -353,7 +355,7 @@ function renderInventoryNext() {
   const count = $('inventoryCandidateTally');
   count.hidden = !total;
   views.delivery.implementationText(count.id, total ? tr(`已选 ${selected} / ${total}`, `${selected} of ${total} selected`) : '');
-  views.delivery.implementationText('inventoryHandoffHelp', [tally, help].filter(Boolean).join(' '));
+  views.delivery.implementationText('inventoryHandoffHelp', help || tally);
 }
 $('confirmInventoryScope').onclick = async () => {
   renderInventoryNext();
@@ -649,16 +651,18 @@ function renderInventoryStatus() {
   $('briefsAnalyzeLabel').textContent = state === 'running' ? tr('分析中…', 'Analyzing…')
     : state === 'error' || state === 'cancelled' || state === 'incomplete' ? tr('重试分析', 'Retry analysis')
       : priorCandidates ? tr('重新分析', 'Re-analyze') : tr('开始分析', 'Start analysis');
-  const missing = pages.filter(page => !inventorySourceEvidence(page).length).length;
-  const provisional = pages.length > 0 && pages.every(page => page.confidence === 'discovered');
   const analysis = ws.project?.analysis;
+  const choosing = analysis?.on_demand && !analysis.inventory_confirmed;
+  // Static candidates get their source evidence only after scope confirmation.
+  const missing = pages.filter(page => !(choosing && page.confidence === 'discovered') && !inventorySourceEvidence(page).length).length;
+  const provisional = pages.length > 0 && pages.every(page => page.confidence === 'discovered');
   const coverage = analysis?.scanned_snippet_count;
-  const ready = state === 'ready' && pages.length > 0 && !missing && !provisional;
   const analyze = $('analyzeBtn');
   const secondary = pages.some(page => page.id && page.selected) && state !== 'error';
   analyze.classList.toggle('quiet', secondary);
   analyze.classList.toggle('primary', !secondary);
-  const incompleteCandidates = ws.project?.inventory_incomplete_candidates || analysis?.incomplete_candidates || [];
+  const incompleteCandidates = ws.project?.inventory_incomplete_candidates?.length ? ws.project.inventory_incomplete_candidates
+    : analysis?.incomplete_candidates || pages.filter(page => page.analysis_status === 'incomplete');
   const incompleteList = $('inventoryIncompleteCandidates');
   const incompleteRows = incompleteCandidates.map(candidate => {
     const files = candidate.source_coverage?.files || {};
@@ -668,8 +672,8 @@ function renderInventoryStatus() {
     return node('li', candidate.analysis_error || `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
   });
   // Older inventory runs saved failed statuses on the selectable pages only.
-  const failedCandidates = ws.project?.inventory_failed_candidates ?? (state === 'incomplete' && failedCount
-    ? pages.filter(page => page.analysis_status === 'failed') : []);
+  const failedCandidates = ws.project?.inventory_failed_candidates?.length ? ws.project.inventory_failed_candidates
+    : pages.filter(page => page.analysis_status === 'failed');
   const failedRows = failedCandidates.map((candidate, index) => {
     const position = candidate.inventory_position || index + 1;
     return node('li', tr(
@@ -678,13 +682,19 @@ function renderInventoryStatus() {
   });
   const phaseGapRows = (ws.project?.inventory_gaps || []).map(gap => node('li', gap.detail || tr('盘点阶段未能完成。', 'An inventory stage did not complete.')));
   incompleteRows.push(...failedRows, ...phaseGapRows);
+  if (failedCount && !failedRows.length) incompleteRows.push(node('li', tr(`${failedCount} 个候选分析失败。`, `${failedCount} candidate(s) failed analysis.`)));
+  const clean = state === 'ready' && pages.length > 0 && !missing && !incompleteRows.length;
+  const awaitingScope = clean && choosing;
+  const ready = clean && !awaitingScope && !provisional;
   incompleteList.replaceChildren(...incompleteRows);
   incompleteList.hidden = incompleteRows.length === 0;
   const legacyNotice = analysis?.inventory_legacy_notice;
-  $('inventorySummaryPanel').dataset.state = legacyNotice ? 'neutral' : ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
   const mark = $('inventorySummaryMark');
-  mark.dataset.state = legacyNotice ? 'neutral' : ready ? 'ready' : state === 'error' || state === 'ready' || state === 'incomplete' ? 'attention' : 'idle';
-  views.delivery.implementationText(mark.id, state === 'incomplete' ? tr('部分完成', 'Partially complete')
+  const tone = awaitingScope || (legacyNotice && !incompleteRows.length) ? 'neutral' : ready ? 'ready'
+    : ['error', 'ready', 'incomplete'].includes(state) ? 'attention' : 'idle';
+  $('inventorySummaryPanel').dataset.state = mark.dataset.state = tone;
+  views.delivery.implementationText(mark.id, awaitingScope ? tr('待选范围', 'Select scope')
+    : state === 'incomplete' ? tr('部分完成', 'Partially complete')
     : state === 'ready' ? (ready ? tr('分析完成', 'Analysis complete') : pages.length ? tr('结果需核对', 'Results need verification') : tr('无可用候选', 'No usable candidates'))
       : state === 'running' ? tr('分析中', 'Analyzing')
         : state === 'cancelled' ? tr('已中断', 'Interrupted')
@@ -697,7 +707,7 @@ function renderInventoryStatus() {
   const lead = [analyzedScope, legacyNotice || '',
     Number.isInteger(coverage) && coverage >= 0 ? tr(`覆盖 ${coverage} 个文件片段。`, `Covered ${coverage} file excerpts.`) : tr('覆盖量未报告。', 'Coverage count unavailable.'),
     missing ? tr(`${missing} 个候选缺少可核查的源码证据。`, `${missing} candidate(s) lack verifiable source evidence.`) : '',
-    provisional ? tr('候选仍待源码核查。', 'Candidate evidence still needs verification.') : ''
+    provisional && !awaitingScope ? tr('候选仍待源码核查。', 'Candidate evidence still needs verification.') : ''
   ].filter(Boolean).join(' ');
   const coverageAvailable = state === 'ready' || state === 'incomplete' || Boolean(analyzedScope || Number.isInteger(coverage));
   const priorCoverage = coverageAvailable && (state === 'running' || state === 'error');
@@ -707,7 +717,9 @@ function renderInventoryStatus() {
   const resultLine = $('inventoryResultLine');
   resultLine.hidden = !pages.length;
   resultLine.dataset.state = ready ? 'ready' : 'neutral';
-  views.delivery.implementationText(resultLine.id, pages.length ? (provisional ? tr(`已发现 ${pages.length} 个候选，源码核查尚未完成。`, `Found ${pages.length} candidates. Source verification is pending.`)
+  views.delivery.implementationText(resultLine.id, awaitingScope
+    ? tr(`已发现 ${pages.length} 个候选页。请勾选要设计的页面并确认范围，确认后将进入文档并核查所选页面的源码。`, `Found ${pages.length} candidate pages. Select pages and confirm the scope to open Docs and verify their source.`)
+    : pages.length ? (provisional ? tr(`已发现 ${pages.length} 个候选，源码核查尚未完成。`, `Found ${pages.length} candidates. Source verification is pending.`)
     : state === 'running' || state === 'error' ? tr(`当前显示已有的 ${pages.length} 个候选，不代表本次分析已完成。`, `Showing ${pages.length} existing candidates; this does not indicate that the current scan finished.`)
       : tr(`共 ${pages.length} 个代表模板候选。${missing ? `其中 ${missing} 个缺少可核查的源码证据。` : ''}`, `${pages.length} representative template candidates.${missing ? ` ${missing} lack verifiable source evidence.` : ''}`)) : '');
   const hasDetails = Boolean((pages.length || state === 'ready') && $('analysisSummary').textContent.trim());
