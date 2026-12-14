@@ -19,6 +19,18 @@ def legacy(tmp_path, monkeypatch):
             'inventory_gaps': [{'kind': 'image_plan', 'detail': MESSAGE}]}
 
 
+def test_rediscovery_clears_only_isolated_legacy_plan_gaps(legacy):
+    mixed = legacy | {'inventory_failed_candidates': [{'path': '/missing'}]}
+    service.save_projects({'legacy': legacy, 'mixed': mixed})
+    for pid in ('legacy', 'mixed'):
+        service.publish_candidates(pid, [], [], None, deep=True)
+    saved = service.load_projects()
+    assert saved['legacy']['source_read_status']['state'] == 'ready'
+    assert saved['legacy']['inventory_gaps'] == []
+    assert saved['mixed']['inventory_gaps'] == mixed['inventory_gaps']
+    assert saved['mixed']['inventory_failed_candidates'] == mixed['inventory_failed_candidates']
+
+
 def confirm():
     service.confirm_scope('legacy', service.InventoryScopeInput(selected_page_ids=['home']), SimpleNamespace(headers={}))
     return service.project_record('legacy')

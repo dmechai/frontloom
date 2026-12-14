@@ -507,6 +507,7 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
     analysis = project.get('analysis', {})
     if analysis.get('scope_version') != version or job_key(pid) in plan_jobs:
         raise HTTPException(409, '已更改范围，请重新查找。')
+    cleared_plan_gap = clear_legacy_image_plan_warning(project, analysis)
     prior = project['pages']
     known = {p.get('stable_key'): p for p in prior}
     pages = list(prior) if deep else []
@@ -524,6 +525,7 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
     analysis.setdefault('scope_version', uuid4().hex)
     analysis['on_demand'] = True
     store(pid, {'pages': pages, 'analysis': analysis, 'plan_run': None,
+                **({'inventory_gaps': []} if cleared_plan_gap else {}),
                 'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
                 'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],
                 'source_read_status': {'state': 'ready' if pages else 'empty', 'scope': scope, 'target': target}})
