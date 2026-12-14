@@ -537,16 +537,21 @@ class WorkspaceTests(unittest.TestCase):
               patch.object(module.settings, 'data_dir', Path(tmp)),
               patch.object(module.settings, 'enable_run_logs', True),
               patch.object(module, 'project_record', return_value=project),
-              patch.object(module, 'channel', return_value=('https://relay.test', 'key', 'model', 'openai')),
+              patch.object(module.settings, 'allow_browser_channel', True),
+              patch.object(module, 'relay_addresses'),
               patch.object(module, 'chat_with_channel', new_callable=AsyncMock) as chat,
               TestClient(module.app) as client):
             def request(raw):
                 chat.return_value = raw
-                return client.post('/api/projects/test/design-directions', json={'page_id': 'home', 'language': 'zh'})
+                return client.post('/api/projects/test/design-directions', json={'page_id': 'home', 'language': 'zh'}, headers={
+                    'X-Frontloom-Text-Base-Url': 'https://relay.test', 'X-Frontloom-Text-Key': 'key',
+                    'X-Frontloom-Text-Model': 'browser-model', 'X-Frontloom-Text-Protocol': 'anthropic',
+                })
 
             for payload in ({'directions': items}, items):
                 response = request(json.dumps(payload))
                 self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(chat.await_args.args[1], ('https://relay.test', 'key', 'browser-model', 'anthropic'))
                 self.assertEqual(response.json()['directions'], [item | {'suitable_for': '；'.join(scenarios)} for item in items])
             mixed = [items[0] | {'suitable_for': [' 书店 ', '', None, '阅读']}, *items[1:]]
             self.assertEqual(request(json.dumps(mixed)).json()['directions'][0]['suitable_for'], '书店；阅读')

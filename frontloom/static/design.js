@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=90';
+  button, run, views} from './core.js?v=91';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=90';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=90';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=91';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=91';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -155,7 +155,7 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   ws.directionWaitTimeout = waitTimeout;
   let result;
   try {
-    result = await api(`/projects/${enc(ws.project.id)}/design-directions`, {...json('POST', {page_id: pageId, language: ws.language}), signal: controller.signal});
+    result = await api(`/projects/${enc(ws.project.id)}/design-directions`, {...json('POST', {page_id: pageId, language: ws.language}), signal: controller.signal}, 'text');
     if (!Array.isArray(result?.directions) || !result.directions.length) {
       throw new Error(tr('没有收到可用的设计方向。', 'No usable directions were returned.'));
     }
