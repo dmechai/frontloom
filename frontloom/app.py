@@ -198,9 +198,13 @@ def run_span(task, project_id, stage, **fields):
 
 
 class ProjectInput(BaseModel):
-    writable: bool = False
+    writable: bool | None = None
     path: str
     name: str | None = None
+
+
+class ProjectAccessInput(BaseModel):
+    writable: bool = True
 
 
 class ScratchProjectInput(BaseModel):
@@ -400,17 +404,34 @@ def create_scratch_project(payload: ScratchProjectInput) -> dict[str, Any]:
 @project_storage.serialized
 def add_project(payload: ProjectInput) -> dict[str, Any]:
     path = permitted_path(payload.path)
-    if payload.writable and not writable_root(path):
-        raise HTTPException(403, "项目目录不可写：请使用已授予写权限的目录重新接入。")
+    writable = writable_root(path) if payload.writable is None else payload.writable
+    if writable and not writable_root(path):
+        raise HTTPException(403, "项目目录不可写：服务器未开放该目录写入，请取消勾选后以只读方式接入。")
     source = verify_source(path)
     projects = load_projects()
     existing = next((key for key, value in projects.items() if value["path"] == str(path)), None)
     project_id = existing or uuid4().hex[:12]
-    projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path), "writable": payload.writable}
+    projects[project_id] = projects.get(project_id, {"pages": [], "artifacts": []}) | {"name": payload.name or path.name, "path": str(path), "writable": writable}
     save_projects(projects)
     project = project_record(project_id)
     project['artifacts'] = [artifact_view(a) for a in project.get('artifacts', [])]
-    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
+    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "write_access": write_access_status(project, path, source), "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
+
+
+@app.post("/api/projects/{project_id}/access")
+@project_storage.serialized
+def update_project_access(project_id: str, payload: ProjectAccessInput) -> dict[str, Any]:
+    project = project_record(project_id)
+    require_source(project)
+    path = permitted_path(project["path"])
+    if payload.writable and not writable_root(path):
+        raise HTTPException(403, "项目目录不可写：服务器未开放该目录写入，请取消勾选后以只读方式接入。")
+    source = verify_source(path)
+    projects = load_projects()
+    projects[project_id] = project | {"writable": payload.writable}
+    save_projects(projects)
+    updated = project_record(project_id)
+    return {"id": project_id, **updated, "source_mode": "server", "inventory_job": inventory_status(project_id, updated), "source": source, "write_access": write_access_status(updated, path, source), "pages": [page_view(page, updated.get("analysis", {}).get("design_brief", ""), page_preservation_rules(updated, page)) for page in updated["pages"]]}
 
 
 @app.get("/api/projects/{project_id}")
@@ -434,6 +455,7 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
                 "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
                 "source": {"readable": False, "indexed_files": 0},
                 "analysis": project.get("analysis", {}) | {"design_brief_stale": False}}
+    path = Path(project.get("path", "")).expanduser().resolve()
     try:
         path = permitted_path(project["path"])
         expected = analysis.get('design_brief_fingerprint')
@@ -454,6 +476,7 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
     return {
         "id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project),
         "writable": bool(source["readable"] and project.get("writable") and writable_root(path)),
+        "write_access": write_access_status(project, path, source),
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
         "source": source,
         "analysis": analysis | {"design_brief_stale": bool(not source["readable"] or analysis.get('design_brief') and stale)},
@@ -2064,6 +2087,20 @@ def writable_root(root: Path) -> bool:
     return (any(root.is_relative_to(allowed) for allowed in roots)
             and os.access(root, os.W_OK | os.X_OK)
             and not os.statvfs(root).f_flag & os.ST_RDONLY)
+
+
+def write_access_status(project: dict[str, Any], path: Path, source: dict[str, Any]) -> dict[str, Any]:
+    available = bool(source.get("readable") and writable_root(path))
+    enabled = bool(available and project.get("writable"))
+    if enabled:
+        reason = "项目目录已开放写入。"
+    elif not source.get("readable"):
+        reason = "当前无法读取项目源码，暂不能写回。"
+    elif not available:
+        reason = "服务器未开放该目录写入，当前为只读。"
+    else:
+        reason = "项目当前保存为只读，可重新勾选写入权限启用。"
+    return {"enabled": enabled, "available": available, "reason": reason}
 
 
 def require_source(project: dict[str, Any]) -> None:

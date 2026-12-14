@@ -149,6 +149,49 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 module.settings.allowed_project_roots, module.settings.data_dir = old_roots, old_data
 
+    def test_project_defaults_to_write_access_when_the_mount_is_writable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "writable_project_roots", tmp), patch.object(module.settings, "data_dir", root / "data"), TestClient(module.app) as client:
+                created = client.post("/api/projects", json={"path": tmp})
+                self.assertEqual(created.status_code, 200, created.text)
+                self.assertTrue(created.json()["writable"])
+                self.assertTrue(created.json()["write_access"]["available"])
+                self.assertTrue(module.load_projects()[created.json()["id"]]["writable"])
+
+    def test_saved_read_only_project_can_be_upgraded_without_get_writing_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            data_dir = root / "data"
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "writable_project_roots", tmp), patch.object(module.settings, "data_dir", data_dir), TestClient(module.app) as client:
+                created = client.post("/api/projects", json={"path": tmp, "writable": False})
+                project_id = created.json()["id"]
+                index = data_dir / "projects.json"
+                before = index.read_bytes()
+                mtime = index.stat().st_mtime_ns
+                reopened = client.get(f"/api/projects/{project_id}?refresh=true")
+                self.assertEqual(reopened.status_code, 200, reopened.text)
+                self.assertFalse(reopened.json()["writable"])
+                self.assertEqual(reopened.json()["write_access"]["reason"], "项目当前保存为只读，可重新勾选写入权限启用。")
+                self.assertEqual(index.read_bytes(), before)
+                self.assertEqual(index.stat().st_mtime_ns, mtime)
+                upgraded = client.post(f"/api/projects/{project_id}/access", json={"writable": True})
+                self.assertEqual(upgraded.status_code, 200, upgraded.text)
+                self.assertTrue(upgraded.json()["writable"])
+                self.assertTrue(module.load_projects()[project_id]["writable"])
+
+    def test_write_access_is_rejected_when_the_mount_is_not_writable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<main>Demo</main>")
+            with patch.object(module.settings, "allowed_project_roots", tmp), patch.object(module.settings, "writable_project_roots", ""), patch.object(module.settings, "data_dir", root / "data"), TestClient(module.app) as client:
+                response = client.post("/api/projects", json={"path": tmp, "writable": True})
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("服务器未开放该目录写入", response.json()["detail"])
+
+
     def test_orphan_design_can_be_explicitly_relinked_without_approving_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -959,7 +1002,7 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(module, "chat_with_channel", reply),
                 TestClient(module.app) as client,
             ):
-                project = client.post("/api/projects", json={"path": tmp}).json()["id"]
+                project = client.post("/api/projects", json={"path": tmp, "writable": False}).json()["id"]
                 module.store(project, {"analysis": {"design_brief": "Shared design system for all pages."}})
                 plan_url = f"/api/implementation/{project}/plan"
                 apply_url = f"/api/implementation/{project}/apply"

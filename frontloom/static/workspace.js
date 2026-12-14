@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=92';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=93';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=92';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=92';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=93';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=93';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=92';
-import {renderVersionReview, setReviewFit} from './review.js?v=92';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=93';
+import {renderVersionReview, setReviewFit} from './review.js?v=93';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=92';
-import * as briefsView from './briefs.js?v=92';
-import * as designView from './design.js?v=92';
-import * as reviewView from './review.js?v=92';
-import * as deliveryView from './delivery.js?v=92';
-import {publishTestBridge} from './test-bridge.js?v=92';
+  restoreImplementation} from './delivery.js?v=93';
+import * as briefsView from './briefs.js?v=93';
+import * as designView from './design.js?v=93';
+import * as reviewView from './review.js?v=93';
+import * as deliveryView from './delivery.js?v=93';
+import {publishTestBridge} from './test-bridge.js?v=93';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -573,9 +573,11 @@ function renderProjectForm() {
   const accessKnown = Boolean(ws.project && sourceState !== 'unreadable' && typeof ws.project.writable === 'boolean');
   $('connectedProjectAccess').dataset.state = accessKnown && ws.project.writable ? 'ready' : 'idle';
   implementationText('connectedProjectAccess', accessKnown ? projectAccessLabel(ws.project.writable) : unchecked);
-  implementationText('projectWriteCheckHelp', accessKnown && ws.project.writable
-    ? tr('写回前仍需审阅差异并明确确认。', 'Review the diff and confirm before writing.')
-    : accessKnown && readable ? tr('可盘点，不可写回。', 'Inventory is available. Write-back is unavailable.') : accessKnown ? tr('不可写回。', 'Write-back is unavailable.') : '');
+  implementationText('projectWriteCheckHelp', accessKnown
+    ? ws.project.write_access?.reason || (ws.project.writable
+      ? tr('写回前仍需审阅差异并明确确认。', 'Review the diff and confirm before writing.')
+      : readable ? tr('可盘点，不可写回。', 'Inventory is available. Write-back is unavailable.') : tr('不可写回。', 'Write-back is unavailable.'))
+    : '');
   $('projectNext').lastElementChild.textContent = scratchProject() ? tr('继续设计', 'Continue design') : tr('进入盘点', 'Open inventory');
   $('projectNext').disabled = ws.projectConnecting || !(readable || scratchProject());
   implementationText('projectNextHelp', ws.projectConnecting ? tr('请等待本次连接检查完成。', 'Wait for the connection checks to finish.')
@@ -588,6 +590,7 @@ function renderProjectForm() {
   let message = '';
   if (state === 'busy') message = ws.projectRequest.saved ? tr(`正在打开… ${target}`, `Opening… ${target}`) : tr(`正在连接… ${target}`, `Connecting… ${target}`);
   if (state === 'success') message = tr(`已核对当前项目 ${currentName}。`, `Checked the current project ${currentName}.`);
+  if (state === 'success' && ws.projectRequest?.writeNotice) message += ` ${ws.projectRequest.writeNotice}`;
   if (state === 'source-error') message = tr(`无法读取此项目源码（${target}），请核对目录及读取权限后重试。`, `Cannot read the source for ${target}. ${retrySource}`);
   if (state === 'error') {
     const action = ws.projectRequest.saved ? tr('请重试打开项目。', 'Try opening the project again.') : tr('请检查路径与权限后重试。', 'Check the path and permissions, then retry.');
@@ -604,7 +607,7 @@ function renderProjectForm() {
 $('projectPath').oninput = () => {
   ws.projectRequest = undefined;
   $('projectPath').removeAttribute('aria-invalid');
-  $('projectWritable').checked = false;
+  $('projectWritable').checked = true;
   renderProjectForm();
 };
 let folderRequest;
@@ -731,8 +734,20 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
   renderProjectForm();
   renderAvailability();
   try {
-    const data = saved ? await api(`/projects/${enc(saved.id)}${restoringDesign ? '' : '?refresh=true'}`, {cache: 'no-store'})
-      : await api('/projects', json('POST', {path, writable}));
+    let accessError;
+    let data;
+    if (saved) {
+      try {
+        data = await api(`/projects/${enc(saved.id)}/access`, json('POST', {writable: true}));
+      } catch (error) {
+        if (error.status !== 403) throw error;
+        accessError = error;
+        data = await api(`/projects/${enc(saved.id)}${restoringDesign ? '' : '?refresh=true'}`, {cache: 'no-store'});
+      }
+    } else {
+      data = await api('/projects', json('POST', {path, writable}));
+    }
+    if (accessError) ws.projectRequest.writeNotice = accessError.message || tr('服务器未开放该目录写入，当前为只读。', 'The server mount is read-only, so this project remains read-only.');
     ws.projectRequest.path = data.path || ws.projectRequest.path;
     const sameProject = ws.project && ws.project.id === data.id;
     const reviewRestore = restoringDesign && document.body.dataset.workspaceStage === 'review';
@@ -748,7 +763,6 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
       openProject(scan ? await api(`/projects/${enc(data.id)}/candidates`, json('POST', {})) : data);
       ws.projectRequest.state = 'success';
       try { localStorage.setItem(lastInventoryProjectKey, String(ws.project.id)); } catch { /* Storage is optional. */ }
-      if (!saved) $('projectWritable').checked = false;
     }
   } catch (error) {
     if (error.status >= 500 && !saved) {
