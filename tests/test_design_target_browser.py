@@ -372,7 +372,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     project.pages.push({id: 'two', title: '第二页', selected: true, document: ''});
     renderPages();
-    if (!$('specBatchActions').hidden) throw new Error('Shared direction must come first.');
+    if ($('specBatchActions').hidden || !$('draftMissingPageBriefs').disabled) throw new Error('Show locked batch action before saving.');
     project.analysis.design_brief = '已保存';
     renderPages();
     if ($('specBatchActions').hidden) throw new Error('Batch drafting must unlock after saving.');

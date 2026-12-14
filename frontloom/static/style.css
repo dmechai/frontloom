@@ -2226,6 +2226,7 @@ body[data-workspace-stage='spec'] #pagesPanel .inventory-board { gap: 24px; }
 #pagesPanel .spec-page-choice :is(strong, code) { overflow-wrap: anywhere; }
 #pagesPanel .spec-page-choice:has(input:checked) { box-shadow: inset 3px 0 var(--fl-brand); background: #edf7e9; }
 #pagesPanel .spec-current { color: var(--fl-action); font-size: 12px; font-weight: 700; }
+#pagesPanel #specBatchActions[hidden] { display: none; }
 #pagesPanel .spec-side-actions { display: grid; justify-items: start; gap: 8px; }
 #pagesPanel #specPageRecovery { display: inline-flex; align-items: center; }
 #pagesPanel .spec-batch-results { display: grid; gap: 6px; margin: 0; padding-inline-start: 20px; font-size: 13px; }

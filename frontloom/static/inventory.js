@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=97';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=98';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -577,7 +577,7 @@ function discoveryMessage(project) {
   const count = project.pages?.length || 0;
   const date = project.last_analysis_at && new Date(project.last_analysis_at);
   const time = date && Number.isFinite(date.getTime()) ? date.toLocaleString() : tr('时间未记录', 'Time not recorded');
-  const next = count ? tr('请勾选页面并点击「确认范围并启动源码分析」。分析成功后将更新上次源码分析成功时间。', 'Select pages and confirm the scope to start source analysis. The success time updates when analysis succeeds.')
+  const next = count ? tr('请在本页勾选页面，点击「确认范围并启动源码分析」。无需进入文档页，分析成功后将更新时间。', 'Select pages and confirm the scope here to start source analysis. No need to open Docs. The success time updates when analysis succeeds.')
     : tr('请检查分析范围后重新发现候选。', 'Check the scope and retry discovery.');
   return tr(`已完成候选页面发现（${count} 个候选，${time}）。`, `Candidate discovery complete (${count} candidates, ${time}). `) + next;
 }

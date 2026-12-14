@@ -35,6 +35,12 @@ assert.match($('sourcePreparation').textContent,/无需核查/);
 assert.equal($('specBatchActions').hidden,true);
 assert.equal($('draftSharedDesignBrief').disabled,false);
 (async()=>{
+  ws.project.pages.push({id:'b',selected:true});
+  run('renderPageBriefBatch()');
+  assert.equal($('specBatchActions').hidden,false);
+  assert.equal($('draftMissingPageBriefs').disabled,true);
+  assert.match($('inventoryBatchHelp').textContent,/请先保存/);
+  ws.project.pages.pop();
   let saved, calls=[];
   env.api = async(path,options)=>{
     calls.push(options.method || 'GET');
@@ -42,10 +48,13 @@ assert.equal($('draftSharedDesignBrief').disabled,false);
       saved = {...ws.project,analysis:{design_brief:'共享',shared_request_id:options.body.request_id}};
       throw new Error('保存后断线');
     }
+    if (clock < 96000) return ws.project;
     return saved;
   };
   await $('draftSharedDesignBrief').onclick();
-  assert.deepEqual(calls,['POST','GET']);
+  assert.equal(calls.filter(method=>method==='POST').length,1);
+  assert.ok(calls.length>2);
+  assert.equal($('sharedDesignBriefError').textContent,'');
   assert.equal(ws.project.analysis.design_brief,'共享');
   assert.equal(ws.briefsSharedEditing,false);
   run('renderBriefsNext()');
@@ -55,10 +64,25 @@ assert.equal($('draftSharedDesignBrief').disabled,false);
     if(count===2) ws.project.pages.push({id:'b',title:'订单',selected:true});
     run('renderBriefsNext(); renderPageBriefBatch()');
     assert.equal($('specBatchActions').hidden,count===1);
+    if (count===2) assert.equal($('draftMissingPageBriefs').disabled,false);
     assert.equal($('briefsContinue').disabled,false);
     $('briefsContinue').onclick();
     assert.equal(env.location.hash,'design');
   }
+  env.api=async(path,opts)=>{
+    if(opts.method==='POST') {
+      saved={...ws.project,analysis:{design_brief:'新版',shared_request_id:opts.body.request_id}};
+      throw Error('断线');
+    }
+    return ws.project;
+  };
+  await $('draftSharedDesignBrief').onclick();
+  assert.equal($('checkSharedResult').hidden,false);
+  assert.match($('sharedDesignBriefStatus').textContent,/待核对/);
+  assert.equal($('draftSharedDesignBrief').disabled,true);
+  env.api=async()=>saved;
+  await $('checkSharedResult').onclick();
+  assert.equal(ws.project.analysis.design_brief,'新版');
   ws.project.source_mode='server';
   Object.assign(ws.project.analysis,{on_demand:true, inventory_confirmed:true});
   page.analysis_status='ready';

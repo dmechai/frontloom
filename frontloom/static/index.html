@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=97">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=98">
 </head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -245,15 +245,15 @@
     <section class="spec-only spec-surface spec-pages spec-document-list" aria-labelledby="specPagesTitle">
       <h2 id="specPagesTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M2 7l8-4 8 4-8 4zM2 10.5l8 4 8-4M2 14l8 4 8-4"/></svg><span data-en="Selected content units">入选内容单元</span></h2>
       <p id="specPageMessage" class="spec-meta" role="status" aria-atomic="true"></p>
-      <div id="specPageChoices" role="radiogroup" aria-labelledby="specPagesTitle"></div>
-      <div id="specBatchActions" class="spec-side-actions">
-        <button class="quiet workspace-control" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">起草全部缺稿</button>
+      <div id="specBatchActions" class="spec-side-actions" hidden>
+        <button class="quiet workspace-control" id="draftMissingPageBriefs" type="button" disabled aria-describedby="pageBriefCoverage inventoryBatchHelp">批量生成页面简报</button>
         <p id="pageBriefCoverage" class="spec-meta" role="status" aria-atomic="true"></p>
         <ul id="specBatchResults" class="spec-batch-results" hidden></ul>
         <button id="specRetryBatch" class="quiet workspace-control" type="button" hidden data-en="Retry failed briefs">仅重试失败项</button>
         <p id="inventoryBatchHelp" class="spec-meta"></p>
         <button class="workspace-text-control" id="specModelSettings" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button>
       </div>
+      <div id="specPageChoices" role="radiogroup" aria-labelledby="specPagesTitle"></div>
       <div class="spec-side-actions">
         <a id="specPageRecovery" class="workspace-text-control" href="#inventory" data-en="Return to Inventory to adjust scope">返回盘点调整范围</a>
       </div>
@@ -824,5 +824,5 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=97"></script>
+<script type="module" src="/static/app.js?v=98"></script>
 </body></html>
