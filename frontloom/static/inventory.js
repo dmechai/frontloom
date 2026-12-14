@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=90';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=92';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -485,20 +485,30 @@ function renderBriefsNext() {
   const sharedSaved = Boolean(ws.project?.analysis?.design_brief?.trim());
   const pageDirty = Boolean(current && briefDrafts.has(briefKey(ws.project.id, current.id)));
   const sharedDirty = ws.sharedBriefDrafts.has(ws.project?.id);
-  const busy = ws.projectConnecting || ws.pageSelectionBusy || inventoryBusy() || Boolean(ws.briefWrite) || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.analysisAdding;
+  const missingPages = selected.filter(page => !page.document?.trim());
+  const dirtyPages = selected.filter(page => briefDrafts.has(briefKey(ws.project.id, page.id)));
+  const handoffMaterialsReady = Boolean(selected.length && sharedSaved && !sharedDirty
+    && !missingPages.length && !dirtyPages.length);
+  const otherBusy = ws.projectConnecting || ws.pageSelectionBusy || Boolean(ws.briefWrite)
+    || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.analysisAdding;
+  const busy = otherBusy || (inventoryBusy() && !handoffMaterialsReady);
   views.delivery.implementationText('specRequestScope', current ? tr(`当前目标：${current.title}`, `Current target: ${current.title}`) + (current.path ? ` · ${current.path}` : '') : tr('尚未选择页面。', 'No page selected.'));
   const pageState = pageDirty ? tr('本页简报有未保存修改', 'Page brief has unsaved changes') : pageSaved ? tr('本页简报已保存', 'Page brief saved') : tr('本页缺稿', 'Page brief needed');
   const sharedState = sharedDirty ? tr('共享方向有未保存修改', 'Shared direction has unsaved changes') : sharedSaved ? tr('共享方向已保存', 'Shared direction saved') : tr('共享方向尚未填写', 'Shared direction needed');
   views.delivery.implementationText('specRequestDirection', current ? `${pageState} · ${sharedState}` : sharedState);
-  views.delivery.implementationText('briefsNextHelp', busy ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.')
-    : !current ? tr('请在盘点中选择页面。', 'Choose pages in Inventory.')
-      : !pageSaved || !sharedSaved ? tr('进入设计前，请保存非空的本页简报与共享方向。', 'Save a nonempty brief for this page and a shared direction before opening Design.')
-        : tr('设计使用两份文档的已保存版本。进入设计不会保存修改、生成图片或批准稿件。', 'Design uses the saved versions of both documents. Opening Design does not save edits, generate images, or approve drafts.'));
+  const handoffHelp = !current ? tr('请在盘点中选择页面。', 'Choose pages in Inventory.')
+    : missingPages.length ? tr(`还有 ${missingPages.length} 个入选页面未保存简报。`, `${missingPages.length} selected page(s) still need a saved brief.`)
+      : dirtyPages.length || sharedDirty ? tr('请先保存当前页面和共享方向的修改。', 'Save the current page and shared direction changes first.')
+        : !sharedSaved ? tr('进入设计前，请先保存共享方向。', 'Save the shared direction before opening Design.')
+          : inventoryBusy() && !handoffMaterialsReady ? tr('正在核查所选源码，请稍候…', 'Checking the selected source; please wait…')
+            : otherBusy ? tr('正在更新文档材料，请稍候…', 'Updating document materials; please wait…')
+              : tr('设计使用两份文档的已保存版本。进入设计不会保存修改、生成图片或批准稿件。', 'Design uses the saved versions of both documents. Opening Design does not save edits, generate images, or approve drafts.');
+  views.delivery.implementationText('briefsNextHelp', handoffHelp);
   $('specFixBrief').hidden = Boolean(busy || !current || pageSaved);
   $('specFixBrief').onclick = () => $('briefsMarkdown')?.focus();
   $('specFixDirection').hidden = Boolean(busy || !current || sharedSaved);
   $('specFixDirection').onclick = () => $('briefsEditMode').click();
-  $('briefsContinue').disabled = Boolean(busy || !current || !pageSaved || !sharedSaved);
+  $('briefsContinue').disabled = Boolean(busy || !current || !pageSaved || !sharedSaved || pageDirty || sharedDirty);
   views.delivery.implementationText('specAddHelp', !ws.project ? tr('接入项目后可补充内容单元。', 'Connect a project before adding a content unit.') : $('addPageBtn').disabled ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.') : '');
 }
 $('briefsContinue').onclick = () => {

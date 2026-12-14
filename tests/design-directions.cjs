@@ -18,17 +18,27 @@ const path = require('node:path');
     await page.route('**/*', route => {
       const file = new URL(route.request().url()).pathname;
       if (file === '/' || file.startsWith('/static/')) return route.fulfill({path: path.join(__dirname, '../frontloom/static', file === '/' ? 'index.html' : file.slice(8))});
-      if (file === '/api/config') return route.fulfill({json: {ai_configured: true, image_configured: true}});
+      if (file === '/api/config') return route.fulfill({json: {ai_configured: false, channel_configurable: true, image_configured: true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
       if (file === '/api/projects/test') return route.fulfill({json: project});
       if (file === '/api/projects/test/design-directions') {
+        const headers = route.request().headers();
+        assert.equal(headers['x-frontloom-text-base-url'], 'https://relay.test');
+        assert.equal(headers['x-frontloom-text-key'], 'key');
+        assert.equal(headers['x-frontloom-text-model'], 'browser-model');
+        assert.equal(headers['x-frontloom-text-protocol'], 'anthropic');
         requests++;
         if (requests === 1) return route.fulfill({status: 502, json: {detail: '模型返回的设计方向格式不完整，请重试。'}});
         return route.fulfill({json: {directions}});
       }
       return route.fulfill({json: {}});
     });
-    await page.addInitScript(() => localStorage.setItem('frontloom-last-project', 'test'));
+    await page.addInitScript(() => {
+      localStorage.setItem('frontloom-last-project', 'test');
+      localStorage.setItem('frontloom-relay', JSON.stringify({
+        textBase: 'https://relay.test', textKey: 'key', textModel: 'browser-model', textProtocol: 'anthropic',
+      }));
+    });
     await page.goto('http://frontloom.test/#design');
     await page.click('#openDesignRevision');
     const dialog = page.locator('#canvasInspector[open]');
