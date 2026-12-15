@@ -238,6 +238,30 @@ def _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=4):
     return project_id, source_root, texts, pages, progress
 
 
+def test_single_page_plan_generation_uses_one_request_and_keeps_page_order(tmp_path, monkeypatch):
+    async def exercise():
+        project_id, _, _, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=1)
+        calls = []
+
+        async def respond(messages, channel, *, images=()):
+            page_id = json.loads(messages[1]['content'])['target_page']['id']
+            calls.append(page_id)
+            return json.dumps({
+                'coverage': {'page_id': page_id, 'component': '#page0', 'files': ['index.html'],
+                             'summary': 'Update one page', 'consistency': 'Shared rules preserved.'},
+                'edits': [{'path': 'index.html', 'old': '<section id="page0">Page 0</section>',
+                           'new': '<section id="page0" class="v2">Page 0</section>'}],
+            })
+
+        monkeypatch.setattr(module, 'chat_with_channel', respond)
+        result = await module.logged_implementation_plan(
+            project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+        assert calls == ['p0']
+        assert [item['page_id'] for item in result['coverage']] == ['p0']
+
+    asyncio.run(exercise())
+
+
 def test_shared_file_pages_draft_concurrently_and_merge_without_overwriting(tmp_path, monkeypatch):
     async def exercise():
         project_id, source_root, texts, pages, progress = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=8)
