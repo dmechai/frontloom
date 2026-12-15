@@ -925,6 +925,21 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             return cached
 
         async def analyze_chunks(batch):
+            if deadline is not None:
+                return await asyncio.gather(*(
+                    cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
+                ), return_exceptions=True)
+            if len(batch) == 1:
+                return await asyncio.gather(*(
+                    cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
+                ), return_exceptions=True)
+            try:
+                combined = await cache.analyze(run, batch, task, limiter, deadline=deadline)
+                if isinstance(combined, dict) and all(chunk["ref"] in combined for chunk in batch):
+                    return [{chunk["ref"]: combined[chunk["ref"]]} if not isinstance(combined[chunk["ref"]], BaseException)
+                            else combined[chunk["ref"]] for chunk in batch]
+            except (HTTPException, TimeoutError):
+                pass
             return await asyncio.gather(*(
                 cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
             ), return_exceptions=True)
