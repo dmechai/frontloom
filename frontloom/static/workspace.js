@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=112';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=113';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=112';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=112';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=113';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=113';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=112';
-import {renderVersionReview, setReviewFit} from './review.js?v=112';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=113';
+import {renderVersionReview, setReviewFit} from './review.js?v=113';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, loadEligibility} from './delivery.js?v=112';
-import * as briefsView from './briefs.js?v=112';
-import * as designView from './design.js?v=112';
-import * as reviewView from './review.js?v=112';
-import * as deliveryView from './delivery.js?v=112';
-import {publishTestBridge} from './test-bridge.js?v=112';
+  restoreImplementation, loadEligibility} from './delivery.js?v=113';
+import * as briefsView from './briefs.js?v=113';
+import * as designView from './design.js?v=113';
+import * as reviewView from './review.js?v=113';
+import * as deliveryView from './delivery.js?v=113';
+import {publishTestBridge} from './test-bridge.js?v=113';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -98,8 +98,8 @@ $('targetPage').oninput = $('analysisNotes').oninput = renderAvailability;
 
 const designRoutes = new Set(['#design', '#designPanel', '#canvasViewport', '#batchDesign', '#design-review', '#designPageReview', '#orphanDesignArchive']);
 function updateBriefsNavigation() {
-  const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'reviewNav', 'implementationNav'];
-  for (const id of navs) $(id).removeAttribute('aria-current');
+  const navs = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', write: 'implementationNav'};
+  for (const id of Object.values(navs)) $(id).removeAttribute('aria-current');
   const hash = location.hash;
   document.body.toggleAttribute('data-workspace-home', hash === '');
   const briefsAlias = hash === '#briefs';
@@ -167,8 +167,8 @@ function updateBriefsNavigation() {
   renderVersionReview();
   renderDesignHandoff(stage);
   if (ws.project && previousStage !== document.body.dataset.visibleDesignStage) renderAvailability();
-  const navId = {setup: 'setupNav', inventory: 'inventoryNav', spec: 'specNav', design: 'designNav', review: 'reviewNav', write: 'implementationNav'}[stage];
-  $(navId).setAttribute('aria-current', 'step');
+  const mainStage = reviewing ? 'design' : stage;
+  $(navs[mainStage]).setAttribute('aria-current', 'step');
   const pages = ws.project?.pages || [];
   const selected = pages.filter(page => page.selected);
   const readyBriefs = selected.filter(page => page.document?.trim()).length;
@@ -180,7 +180,7 @@ function updateBriefsNavigation() {
     designStageStatus: (approved === selected.length && selected.length) ? tr('完成', 'Complete') : designs ? tr('待审阅', 'Awaiting review') : ws.project?.artifacts?.length ? tr('进行中', 'In progress') : tr('未开始', 'Not started'),
     writeStageStatus: implementationStageLabel(),
   };
-  const currentStatus = {inventory: 'inventoryStageStatus', spec: 'specStageStatus', design: 'designStageStatus', review: 'designStageStatus', write: 'writeStageStatus'}[stage];
+  const currentStatus = {inventory: 'inventoryStageStatus', spec: 'specStageStatus', design: 'designStageStatus', write: 'writeStageStatus'}[mainStage];
   for (const [id, text] of Object.entries(states)) {
     const label = id === currentStatus ? tr('当前', 'Current') : text;
     if ($(id).textContent !== label) $(id).textContent = label;

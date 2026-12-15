@@ -74,7 +74,7 @@ assert(base);
         await page.getByText(upload ? /生成说明已缺失/ : /Render a production-quality/).first().waitFor();
         assert.equal(prompts, 1);
         await page.click('#interactionAccept');
-        await page.click('#reviewNav');
+        await page.click('#designNextLink');
         await page.click('#reviewApprove');
         await page.click('#interactionAccept');
         await page.waitForSelector('#reviewPrepare');

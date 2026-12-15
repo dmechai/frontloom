@@ -192,7 +192,7 @@ def test_verified_pages_are_visible_before_model_wait_expires(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('legacy_markup', [False, True])
-def test_frontloom_inventory_recovers_large_source_timeout_for_six_routes(tmp_path, monkeypatch, legacy_markup):
+def test_frontloom_inventory_recovers_large_source_timeout_for_five_routes(tmp_path, monkeypatch, legacy_markup):
     pid = 'frontloom-shell'
     root = tmp_path / 'source'
     root.mkdir()
@@ -203,7 +203,7 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_six_routes(tmp_pa
         entry = root / 'frontloom' / 'static' / 'index.html'
         markup = re.sub(r' data-inventory-(?:route|alias-for)="[^"]*"', '', entry.read_text())
         entry.write_text(markup.replace('href="#setup" aria-current="step"', 'href="#setup" aria-current="location"'))
-    aliases = {'/#project': '/#setup', '/#briefs': '/#inventory', '/#implementationReview': '/#implementation'}
+    aliases = {'/#project': '/#setup', '/#briefs': '/#inventory', '/#design-review': '/#design', '/#implementationReview': '/#implementation'}
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
     monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
     monkeypatch.setattr(service.page_analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.1)
@@ -242,7 +242,7 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_six_routes(tmp_pa
         saved = service.get_project(pid)
         assert saved['source_read_status']['state'] == 'ready'
         assert {page['path'] for page in saved['pages']} == {
-            '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation',
+            '/#setup', '/#inventory', '/#spec', '/#design', '/#implementation',
         }
         assert all(page['analysis_status'] == 'ready' for page in saved['pages'])
         assert len(saved['inventory_skipped_panels']) == 10

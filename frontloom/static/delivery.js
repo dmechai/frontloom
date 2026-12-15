@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=112';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=112';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=113';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=113';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=112';
-import {reviewBriefVersion} from './review.js?v=112';
+  renderArtifacts} from './design.js?v=113';
+import {reviewBriefVersion} from './review.js?v=113';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -202,7 +202,7 @@ function implementationPlanFacts() {
         : ws.implementationRecoveryEnabled ? tr('请先恢复部分写回的文件。', 'Restore the partial write first.')
         : !chosen ? tr('请选择已确认页面。', 'Select approved pages.')
         : pages.some(page => !targets.paths.some(([, owners]) => !owners.length || owners.includes(page.id))) ? tr('部分页面没有可改的专属文件，请纳入公共改动或扩大选择。', 'Include shared files or select more pages.')
-            : source !== 'readable' ? tr('请前往工作区入口与项目接入，核对服务器目录和源码读取权限。', 'Verify source read access in Workspace and project setup.')
+            : source !== 'readable' ? tr('请核对服务器目录和源码读取权限。', 'Check the server directory and source read access.')
               : missing.length || stale.length ? tr('请补齐或复核页面简报。', 'Complete or review the page briefs.')
                 : pending.length ? tr('请在设计稿版本审阅中批准对应页面的最新版。', 'Approve the latest versions in Design version review.')
                   : !textReady ? tr('生成需要支持图片输入的文本模型。请检查模型设置或联系部署管理员。', 'Generation needs a text model with image-input support. Check Model settings or contact your deployment administrator.') : '';

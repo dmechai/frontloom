@@ -98,10 +98,11 @@ def test_project_boundaries(tmp_path, files, first, second):
         assert 'app/layout.tsx' in reasons
 
 
-def test_repo_six_routes_and_one_call():
+def test_repo_five_routes_and_one_call():
     idx = Index.scan(Path(__file__).parents[1])
     pages = analysis.reconcile(idx, [], idx.entries())
-    assert len(pages) == 6 and {'设计画布', '设计审阅'} <= {p['title'] for p in pages}
+    assert len(pages) == 5
+    assert {p['title'] for p in pages} == {'项目接入', '源码盘点', '文档与设计简报', '设计画布', '实现与验证'}
     brief = '## Shared rules\n' + '必须使用 16px 字号。\n' * 1500
     project = dict(pages=pages, analysis=dict(design_brief=brief, shared_request_id='r'))
     for p in pages:

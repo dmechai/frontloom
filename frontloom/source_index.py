@@ -27,7 +27,9 @@ VERSION = 15
 INVENTORY_STRATEGY_VERSION = "inventory-v2"
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
-LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}
+LEGACY_WORKSPACE_ALIASES = {
+    "#project": "#setup", "#briefs": "#inventory", "#design-review": "#design", "#implementationReview": "#implementation",
+}
 
 
 def source_paths(root, *, exclude=None, probe=False, excluded=None, metadata_only=False):
@@ -254,7 +256,8 @@ class Markup(HTMLParser):
             if nav.legacy_workspace:
                 targets = {link.href for link in nav.links} & self.hash_routes.keys()
                 for alias, canonical in LEGACY_WORKSPACE_ALIASES.items():
-                    if alias in self.links and canonical in targets:
+                    # 旧书签仍能定位内容区，即使工作台不再提供对应的隐藏链接。
+                    if canonical in targets and alias not in targets and (alias in self.links or alias[1:] in self.ids):
                         self.hash_aliases.setdefault(alias, canonical)
 
     def add_ref(self, ref, scope):

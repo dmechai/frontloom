@@ -1,8 +1,8 @@
-import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=112';
-import {briefKey, planActive} from './inventory.js?v=112';
+import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=113';
+import {briefKey, planActive} from './inventory.js?v=113';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=112';
+  generateDesign} from './design.js?v=113';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -159,7 +159,7 @@ function renderVersionReview() {
   const recovery = $('reviewRecovery');
   recovery.hidden = loading || ready;
   recovery.href = ws.project ? '#design' : '#setup';
-  views.delivery.implementationText(recovery.id, !ws.project ? tr('前往项目接入', 'Go to Setup') : page ? tr('返回画布生成或导入', 'Generate or import on the canvas') : tr('返回画布选择页面', 'Choose a page on the canvas'));
+  views.delivery.implementationText(recovery.id, !ws.project ? tr('连接或打开项目', 'Connect or open a project') : page ? tr('返回画布生成或导入', 'Generate or import on the canvas') : tr('返回画布选择页面', 'Choose a page on the canvas'));
   renderReviewChoices(loading ? {...context, versions: [], candidate: undefined} : context);
   const options = versions.filter(item => item !== candidate).reverse();
   const comparing = ready && options.length > 0 && ws.reviewComparison?.key === key;
@@ -349,9 +349,12 @@ async function approveVersionFromReview() {
       views.workspace.updateBriefsNavigation();
     }
     views.workspace.renderAvailability();
-    if (document.body.dataset.workspaceStage === 'review' && reviewContext().key === key && document.activeElement === document.body) {
-      const next = decision.state === 'success' ? $('reviewPrepare') : $('reviewApprove');
-      (next.disabled || next.hidden ? $('reviewVersionsTitle') : next).focus({preventScroll: true});
+    if (ws.project?.id === projectId && document.body.dataset.workspaceStage === 'review' && reviewContext().key === key) {
+      const advanced = decision.state === 'success' && views.design.advanceAfterApproval(candidate);
+      if (!advanced && document.activeElement === document.body) {
+        const next = decision.state === 'success' ? $('reviewPrepare') : $('reviewApprove');
+        (next.disabled || next.hidden ? $('reviewVersionsTitle') : next).focus({preventScroll: true});
+      }
     }
   }
 }

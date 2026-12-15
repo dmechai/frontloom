@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=112';
+  button, run, views} from './core.js?v=113';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=112';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=112';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=113';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=113';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -437,6 +437,14 @@ function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
     : canPlan
       ? tr(`已确认 ${approved}/${pages.length} 页。下一步可选单页或多页生成代码方案。`, `${approved}/${pages.length} approved. Choose one or more pages to implement.`)
       : tr(`已确认 ${approved}/${pages.length}。${firstPending.document?.trim() ? `「${firstPending.title}」的最新版尚未确认。` : `「${firstPending.title}」尚无可确认的设计稿。`}请继续审阅后再进入写回。`, `${approved}/${pages.length} approved. ${firstPending.document?.trim() ? `The latest design for “${firstPending.title}” is not approved.` : `“${firstPending.title}” has no design to approve yet.`} Continue review before entering write-back.`));
+  const pendingLink = $('designPendingLink');
+  const pendingReview = pages.find(page => !views.delivery.handoffApproval(page) && pageDesigns(page.id).length);
+  pendingLink.hidden = !canPlan || !pendingReview || stage === 'review';
+  pendingLink.onclick = event => {
+    if (!pendingReview) return;
+    selectDesignTarget(pendingReview.id, true);
+    if ($('designTarget').value !== pendingReview.id) event.preventDefault();
+  };
   next.hidden = !pages.length || stage === 'review';
   next.href = canPlan ? '#implementation' : '#design-review';
   views.delivery.implementationText('designNextLink', canPlan ? tr('前往代码方案 →', 'Open code proposal →') : tr('继续审阅 →', 'Continue review →'));
@@ -844,7 +852,7 @@ function renderArtifacts() {
     link.dataset.designFocus = 'scope-link';
     const icon = node('span', '+', 'design-placeholder-icon');
     icon.setAttribute('aria-hidden', 'true');
-    link.append(icon, node('strong', tr('补选设计内容单元', 'Add content units to the design scope')), node('small', tr('前往盘点与文档', 'Go to Inventory & Docs')));
+    link.append(icon, node('strong', tr('补选设计内容单元', 'Add content units to the design scope')), node('small', tr('选择更多内容单元', 'Select more content units')));
     link.onclick = () => $('briefs').focus({preventScroll: true});
     tile.append(link);
     cards.push(tile);
@@ -880,12 +888,23 @@ $('designInspectorImport').onclick = () => {
   if (!$('importDesign').disabled) $('importDesign').click();
 };
 $('designPreviewBtn').onclick = () => previewReviewVersion(findArtifact(ws.reviewedDesignId));
+function advanceAfterApproval(item) {
+  const pages = views.delivery.handoffPages();
+  if (!['design', 'review'].includes(document.body.dataset.workspaceStage)
+      || $('designTarget').value !== item.page_id || ws.project.analysis?.inventory_confirmed === false
+      || views.workspace.projectSourceState(ws.project) !== 'readable') return false;
+  if (!pages.some(page => views.delivery.handoffApproval(page)?.id === item.id)
+      || !pages.every(views.delivery.handoffApproval)) return false;
+  location.hash = 'implementation';
+  return true;
+}
 async function approveReviewedVersion(item, control, inPreview = false) {
   if (ws.approvalBusy || !designCanApprove(item)) return;
   ws.approvalBusy = true;
   await run(control, async () => {
     if (await confirmDesign(item)) {
       if (inPreview && $('imageDialog').open) $('imageDialog').close();
+      advanceAfterApproval(item);
     }
   }, $(inPreview ? 'imageReviewFeedback' : 'designApprovalFeedback'));
   ws.approvalBusy = false;
@@ -1348,7 +1367,7 @@ export {imageBlock, renderDesignTargets, selectDesignTarget, setDesignInspector,
   clearDesignDirections, setDesignScenario, findArtifact, hasCurrentDesign,
   hasStaleDesign, isCurrentApproval, imageURL, previewImage, previewReviewVersion,
   pageDesigns, designVersionName, designNeedsReview, designCanApprove,
-  updateReviewApproval, designApprovalHelp, selectReviewVersion, locateDesignPage,
+  updateReviewApproval, advanceAfterApproval, designApprovalHelp, selectReviewVersion, locateDesignPage,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
   renderPlanProgress, stopPlanWatch, watchPlan};

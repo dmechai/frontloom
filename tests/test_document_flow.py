@@ -103,7 +103,7 @@ def test_docs_controls_and_versions():
     versions = set()
     for file in resources:
         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
-    assert versions == {'112'}
+    assert versions == {'113'}
     assert html.count('id="batchDesign"') == 1 and 'id="arrangeImages"' not in html
     subprocess.run(['node', str(Path(__file__).with_name('design-batch-queue.cjs'))], check=True, timeout=10)
     assert '#designQueueTargets:empty { display: none; }' in (static / 'style.css').read_text()

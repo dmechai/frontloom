@@ -100,7 +100,7 @@ const legacy = !!process.env.BASELINE;
      assert(await page.isVisible('#batchDesign'));
      const summary=await page.innerText('#designCoverage');
      assert.match(summary,/未出稿 7/);
-     await page.click('#reviewNav');
+     await page.click('#designNextLink');
      assert.equal(await page.innerText('#reviewCoverage'),summary);
      await page.click('#designNav');
      await page.click('#batchDesign');

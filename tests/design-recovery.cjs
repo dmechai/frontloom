@@ -71,7 +71,7 @@ const path = require('node:path');
 
     // 任务完成且第一张已确认时，刷新应保留审阅入口，选中第二张待审稿。
     artifacts[0].approved = true;
-    await page.locator('#designNextLink').click();
+    await page.locator('#designPendingLink').click();
     await page.reload();
     await page.waitForFunction(() => document.body.dataset.projectConnected === 'true');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'versionReviewTitle');

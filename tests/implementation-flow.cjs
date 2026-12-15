@@ -60,7 +60,9 @@ async function exercise(browser,width,height) {
       else assert(shared.width>board.width*.95 && shared.y-list.bottom<30);
       await check();
     }
-    await click('reviewNav'); await page.waitForSelector('#reviewPrepare:enabled');
+    await click('designNav'); await click('designPendingLink');
+    await page.waitForSelector('#reviewPrepare:enabled');
+    assert.equal(await page.locator('#workspaceStages [aria-current="step"]').getAttribute('id'), 'designNav');
     await click('reviewPrepare');
     await page.waitForSelector('#planGenerate:enabled');
     const boxes=page.locator('#planTargetPages input');
