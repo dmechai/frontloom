@@ -10,7 +10,8 @@ from threading import Lock
 from typing import Any
 
 CSS_CONTEXT_THRESHOLD = 20_000
-JS_CONTEXT_THRESHOLD = 20_000
+JS_CONTEXT_THRESHOLD = 8_000
+MAX_JS_CONTEXT_CHARS = 8_000
 MAX_EXCERPT_PARSE_BYTES = 1_000_000
 OMITTED_COMMENT = "/* omitted */"
 OMITTED_MARKER_RE = re.compile(
@@ -874,6 +875,31 @@ def js_page_target_spans(
     return "targeted", spans
 
 
+def _bounded_js_spans(source: str, spans: list[tuple[int, int]], limit: int = MAX_JS_CONTEXT_CHARS) -> tuple[str, list[tuple[int, int]]]:
+    """Keep a page-scoped JS excerpt within the model budget at statement boundaries."""
+    if not spans:
+        return source[:limit] + ("\n/* omitted; source continues */" if len(source) > limit else ""), [(0, min(len(source), limit))]
+    if sum(end - start for start, end in spans) <= limit:
+        return _render_verbatim_spans(source, spans, is_js=True)
+    kept: list[tuple[int, int]] = []
+    used = 0
+    for start, end in spans:
+        size = end - start
+        if kept and used + size > limit:
+            break
+        if not kept and size > limit:
+            end = start + limit
+            newline = source.rfind("\n", start, end)
+            if newline > start:
+                end = newline
+            kept.append((start, end))
+            break
+        kept.append((start, end))
+        used += size
+    excerpt, final_spans = _render_verbatim_spans(source, kept, is_js=True)
+    return excerpt + "\n/* omitted; source continues */", final_spans
+
+
 def js_page_excerpt_with_spans(
     source: str,
     page: dict[str, Any],
@@ -886,7 +912,8 @@ def js_page_excerpt_with_spans(
     full_spans = [(0, len(source))]
     stmts = parse_js_statements(source, parse_cache=parse_cache)
     if not stmts or len(stmts) < 3:
-        return source, "full_fallback", full_spans
+        excerpt, spans = _bounded_js_spans(source, list(stmts or ()))
+        return excerpt, "budget_fallback", spans
 
     header_indices, targeted_indices, declared_map = _js_page_matched_statement_indices(
         source, stmts, page, html_texts, filename
@@ -906,12 +933,16 @@ def js_page_excerpt_with_spans(
         kept_indices.update(added)
 
     if not kept_indices:
-        return source, "full_fallback", full_spans
+        excerpt, spans = _bounded_js_spans(source, list(stmts))
+        return excerpt, "budget_fallback", spans
 
     kept_spans = [stmts[idx] for idx in sorted(kept_indices)]
     excerpt, final_spans = _render_verbatim_spans(source, kept_spans, is_js=True)
-    if not excerpt or len(excerpt) >= len(source) * 0.85:
+    if not excerpt:
         return source, "full_fallback", full_spans
+    if len(excerpt) >= len(source) * 0.85:
+        excerpt, final_spans = _bounded_js_spans(source, kept_spans)
+        return excerpt, "target_budget", final_spans
     return excerpt, "target", final_spans
 
 

@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=111';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=111';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=112';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=112';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=111';
-import {reviewBriefVersion} from './review.js?v=111';
+  renderArtifacts} from './design.js?v=112';
+import {reviewBriefVersion} from './review.js?v=112';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -1042,7 +1042,7 @@ $('restoreWriteBack').onclick = async () => {
     $('targetEditor').open = true;
     notice($('implementationFeedback'), tr('已恢复到写回前，请重新生成方案。', 'Files restored. Generate a fresh proposal.'));
   } catch (error) {
-    if (owner === ws.project) notice($('implementationFeedback'), error.message || tr('恢复失败，请联系管理员。', 'Restore failed. Contact the administrator.'));
+    if (owner === ws.project) notice($('implementationFeedback'), tr('恢复写回失败，请核对项目状态后重试。', 'Could not restore the files. Check the project status and retry.'));
   } finally { renderHandoff(); }
 };
 

@@ -48,7 +48,7 @@ from .design_helpers import (
     fallback_image_plan, discovered_pages, merge_discovered_pages, page_identity, preserve_aliases, _token_constraints,
     design_prompt, review_is_current, normalize_design_directions,
 )
-from .implementation_excerpt import ExcerptParseCache
+from .implementation_excerpt import ExcerptParseCache, MAX_JS_CONTEXT_CHARS
 from .implementation_sources import (
     EditMatchError, MergeConflictError,
     implementation_file, validate_implementation, apply_model_edits, apply_page_model_edits,

@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=111';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=111';
-import {installInteractionDialog} from './interaction-dialog.js?v=111';
+import {$} from './dom.js?v=112';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=112';
+import {installInteractionDialog} from './interaction-dialog.js?v=112';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {
@@ -225,10 +225,10 @@ async function api(path, options = {}, relayKind) {
       409: detail.includes('源码证据版本不一致') || detail.includes('源码版本不一致')
         ? tr('源码已更新，建议重新盘点后再生成设计文档。', 'Source files changed. Run inventory again before generating the design brief.')
         : detail,
-      422: tr(`无法完成操作：${detail}`, `The request was rejected: ${detail}`),
-      503: detail || tr('请在工作区顶部的「模型设置」填写对应渠道。', 'Configure the corresponding channel in Model settings at the top of the workspace.'),
+      422: tr('无法完成操作，请检查当前项目和输入后重试。', 'The operation could not be completed. Check the project and inputs, then retry.'),
+      503: tr('服务暂时不可用，请稍后重试或检查模型设置。', 'The service is temporarily unavailable. Try again later or check Model settings.'),
     };
-    const error = new Error(errors[response.status] || detail || `${response.status} ${response.statusText}` || tr('服务器返回了空错误响应。', 'The server returned an empty error response.'));
+    const error = new Error(errors[response.status] || tr('操作未完成，请稍后重试。', 'The operation could not be completed. Try again later.'));
     error.status = response.status;
     error.detail = detail;
     error.writeOutcome = response.headers.get('X-Frontloom-Write-Outcome');

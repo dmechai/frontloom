@@ -866,8 +866,11 @@ class WorkspaceTests(unittest.TestCase):
             owners = module.implementation_source_owners(source, [page])
             context = module.page_implementation_context(source, page, owners)
             self.assertEqual(set(source), set(files))
-            self.assertEqual(context, source)
-            self.assertGreater(sum(len(text.encode()) for text in context.values()), 1_000_000)
+            self.assertLessEqual(len(context["frontend/static/app.js"]), module.MAX_JS_CONTEXT_CHARS + 64)
+            self.assertLessEqual(len(context["frontend/static/scripts/canvas.js"]), module.MAX_JS_CONTEXT_CHARS + 64)
+            self.assertNotEqual(context, source)
+            self.assertIn("source continues", context["frontend/static/app.js"])
+            self.assertIn("source continues", context["frontend/static/scripts/canvas.js"])
             with self.assertRaises(module.HTTPException) as error:
                 module.page_implementation_context({"frontend/static/app.js": files["frontend/static/app.js"]}, page, owners)
             self.assertIn("unavailable in project inventory", error.exception.detail)

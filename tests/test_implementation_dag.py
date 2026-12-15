@@ -79,8 +79,9 @@ def test_two_megabyte_sources_safely_use_full_fallback():
     js_excerpt, js_mode, js_spans = excerpt.js_page_excerpt_with_spans(
         huge, page, [], 'shared.js',
     )
-    assert js_mode == 'full_fallback'
-    assert js_excerpt == huge and js_spans == [(0, len(huge))]
+    assert js_mode == 'budget_fallback'
+    assert len(js_excerpt) <= excerpt.MAX_JS_CONTEXT_CHARS + 64
+    assert js_spans[0][0] == 0
 
 
 def test_append_chunks_merge_by_page_order_not_completion_order(tmp_path):

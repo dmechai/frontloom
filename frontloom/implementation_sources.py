@@ -1001,14 +1001,13 @@ def page_implementation_context_with_spans(
         if (
             is_js_file(name)
             and len(text) > JS_CONTEXT_THRESHOLD
-            and _is_shared_across_pages(name, owners, selected_page_count)
         ):
             excerpt, mode, spans = js_page_excerpt_with_spans(text, page, html_texts, name, parse_cache=parse_cache)
             implementation_log('js_context', page_id=page['id'], file=name, mode=mode,
                                original_chars=len(text), context_chars=len(excerpt))
             context[name] = excerpt
             excerpt_spans[name] = spans
-            js_texts.append(excerpt)
+            js_texts.append(text)
         else:
             context[name] = text
             excerpt_spans[name] = [(0, len(text))]

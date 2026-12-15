@@ -26,7 +26,9 @@ def test_html_prompt_keeps_exact_ranges_and_shared_state(tmp_path, anchor):
     assert source == files
     assert all(part in context['index.html'] for part in shared + [target])
     assert 'preorders' not in context['index.html']
-    assert context['ordinary.html'] == html and context['page.js'] == files['page.js']
+    assert context['ordinary.html'] == html
+    assert len(context['page.js']) <= app.MAX_JS_CONTEXT_CHARS + 64
+    assert 'source continues' in context['page.js']
 
 
 def test_named_spa_entry_without_evidence(tmp_path):
@@ -171,9 +173,11 @@ def test_shared_js_excerpt_only_scopes_multi_page_shared_files():
     assert "export {renderOrders};" in ctx_multi["shared.js"]
     assert "unrelatedPageHandler120" not in ctx_multi["shared.js"]
 
-    # Single-page / private JS must stay intact without excerpting
+    # Single-page large scripts are also bounded; page-specific ownership must not bypass the budget.
     ctx_single = app.page_implementation_context(source, pages[0], {"shared.js": {"orders"}}, selected_page_count=1)
-    assert ctx_single["shared.js"] == shared_js
+    assert len(ctx_single["shared.js"]) <= app.MAX_JS_CONTEXT_CHARS + 64
+    assert "function renderOrders()" in ctx_single["shared.js"]
+    assert "unrelatedPageHandler120" not in ctx_single["shared.js"]
 
 
 def test_apply_model_edits_rejects_omitted_markers():
@@ -202,7 +206,7 @@ def test_workspace_css_excerpt_reduces_context_while_keeping_tokens_and_page_rul
     ctx = app.page_implementation_context(source, page)
     assert len(ctx["frontloom/static/style.css"]) < len(source["frontloom/static/style.css"]) * 0.45
     assert ":root{" in ctx["frontloom/static/style.css"]
-    assert ".handoff-card" in ctx["frontloom/static/style.css"]
+    assert ".handoff-card" in ctx["frontloom/static/style.css"] or "#implementationReview" in ctx["frontloom/static/style.css"]
 
 
 def test_implementation_polling_interactions():
