@@ -2555,9 +2555,28 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
         return logged_apply(project_id, payload, row)
 
 
+def unresolved_implementation_conflicts(project: dict[str, Any], coverage: list[dict[str, Any]]) -> list[dict[str, str]]:
+    pages = {page.get("id"): page for page in project.get("pages", []) if page.get("selected")}
+    pending: dict[tuple[str, str, str, str], dict[str, str]] = {}
+    candidates = [(row.get("page_id"), row.get("conflicts", [])) for row in coverage if isinstance(row, dict)]
+    candidates.extend((page_id, page.get("conflicts", [])) for page_id, page in pages.items())
+    for page_id, conflicts in candidates:
+        page = pages.get(page_id)
+        exceptions = page.get("design_overrides", []) if page else []
+        for conflict in conflicts if isinstance(conflicts, list) else []:
+            if not isinstance(conflict, dict):
+                continue
+            element = str(conflict.get("element") or "")
+            if any(isinstance(item, dict) and item.get("element") == element for item in exceptions):
+                continue
+            key = (str(page_id or ""), element, str(conflict.get("contract") or ""), str(conflict.get("design") or ""))
+            pending[key] = {"page_id": key[0], "element": element}
+    return list(pending.values())
+
+
 def logged_apply(project_id, payload, row):
     with implementation_lock:
-        _, root, designs = implementation_project(project_id)
+        project, root, designs = implementation_project(project_id)
         plan_path = implementation_plan_file(project_id)
         if not plan_path.is_file():
             raise HTTPException(409, "Generate and review a code proposal first.")
@@ -2566,6 +2585,9 @@ def logged_apply(project_id, payload, row):
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
         if plan.get('source_version') and checked_source(project_id, root)[1] != plan['source_version']:
             raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
+        unresolved = unresolved_implementation_conflicts(project, plan.get("coverage", []))
+        if unresolved:
+            raise HTTPException(422, f"写回前请先裁决 {len(unresolved)} 项未解决的设计冲突。")
         task_id = plan.get("task_id") or uuid4().hex
         implementation_task_context.set(task_id)
         implementation_page_context.set(None)

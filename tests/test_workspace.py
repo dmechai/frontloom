@@ -1042,14 +1042,16 @@ class WorkspaceTests(unittest.TestCase):
                 conflicted_project["pages"][0]["conflicts"] = [{"element": "navigation", "contract": "nav navy", "design": "nav green"}]
                 module.store(project, {"pages": conflicted_project["pages"]})
                 self.assertEqual(module.project_record(project)["pages"][0]["conflicts"][0]["element"], "navigation")
-                with patch.object(module, "chat", new_callable=AsyncMock, return_value=json.dumps({
-                    "index.html": "<main>Unreviewed content</main>",
-                    "style.css": ":root { --brand: red; }",
-                })) as polish:
-                    applied = client.post(apply_url, json={"token": proposal["token"]})
+                rejected = client.post(apply_url, json={"token": proposal["token"]})
+                self.assertEqual(rejected.status_code, 422, rejected.text)
+                self.assertIn("1", rejected.json()["detail"])
+                self.assertEqual(source.read_text(), original)
+                self.assertEqual(css_source.read_text(), css_original)
+                conflicted_project = module.project_record(project)
+                conflicted_project["pages"][0]["design_overrides"] = [{"element": "navigation", "decision": "page_exception"}]
+                module.store(project, {"pages": conflicted_project["pages"]})
+                applied = client.post(apply_url, json={"token": proposal["token"]})
                 self.assertEqual(applied.status_code, 200, applied.text)
-                polish.assert_not_called()
-                self.assertEqual(reply.await_count, 2)
                 receipt = applied.json()
                 self.assertEqual(receipt["files"], ["index.html", "style.css"])
                 self.assertEqual([item["page_id"] for item in receipt["pages"]], [page])
