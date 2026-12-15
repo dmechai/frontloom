@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=108';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=109';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive} from './inventory.js?v=108';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive} from './inventory.js?v=109';
 
 const inventoryBriefNotices = new Map();
 
@@ -62,6 +62,31 @@ function hasApprovedDesign(page) {
 function hasReadyImplementation() {
   return Boolean(ws.implementation && ws.implementation.projectId === ws.project?.id && !ws.implementation.invalid);
 }
+
+const inBriefsAlias = () => document.body.hasAttribute('data-briefs-alias');
+function directionShortcut(button, needed, pageId, batch = false) {
+  button.hidden = !needed || sharedDirectionReady();
+  button.textContent = ws.sharedBriefDrafts.has(ws.project?.id) ? tr('去保存修改', 'Save changes')
+    : batch ? tr('批量填写共享方向', 'Set shared direction for batch') : tr('先填写共享方向', 'Set shared direction');
+  button.onclick = () => {
+    $('returnToDraft').hidden = false;
+    $('returnToDraft').dataset.page = pageId || '';
+    $('briefsEditMode').click();
+    $('sharedDesignBrief').scrollIntoView({block: 'center'});
+  };
+}
+$('returnToDraft').onclick = () => {
+  const pageId = $('returnToDraft').dataset.page;
+  $('returnToDraft').hidden = true;
+  if (pageId) chooseSpecPage(pageId);
+  const target = pageId ? $('briefsEditor').querySelector('[data-draft-brief]') : $('draftMissingPageBriefs');
+  const fallback = inBriefsAlias() && !pageId ? $('briefsTaskStatus') : inBriefsAlias() ? $('briefs') : $('specHeading');
+  const focus = target?.getClientRects().length ? (target.disabled ? target.parentElement : target) : fallback;
+  if (!focus) return;
+  if (focus === target?.parentElement) focus.tabIndex = -1;
+  focus.scrollIntoView({block: 'center'});
+  focus.focus({preventScroll: true});
+};
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;
@@ -245,6 +270,7 @@ function renderPageBriefBatch() {
   const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
   const sharedReady = sharedDirectionReady();
   const selectedCount = selected.length;
+  directionShortcut($('batchDirection'), eligible.length, undefined, true);
   const scratch = isScratchProject();
   const unreadable = isSourceUnreadable();
   const mutexReason = specMutexReason();

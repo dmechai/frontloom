@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=108';
+import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=109';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -223,7 +223,7 @@ function updateBriefsDocumentView(view = ws.briefsDocumentView, edit = ws.briefs
   $('briefsSharedPreview').classList.toggle('hidden', edit);
   $('briefsSharedEdit').classList.toggle('hidden', !edit);
 }
-for (const id of ['specPageToolsToggle']) {
+for (const id of ['specPageToolsToggle', 'inventoryFaqCoverageToggle', 'inventoryFaqNextToggle']) {
   const toggle = $(id);
   toggle.onclick = () => {
     const panel = $(toggle.getAttribute('aria-controls'));
@@ -542,6 +542,8 @@ function renderBriefsNext() {
   views.delivery.implementationText('briefsNextHelp', handoffHelp);
   $('specFixBrief').hidden = Boolean(busy || !sharedSaved || !current || pageSaved);
   $('specFixBrief').onclick = () => $('briefsMarkdown')?.focus();
+  $('specFixDirection').hidden = Boolean(busy || !current || sharedSaved);
+  $('specFixDirection').onclick = () => $('briefsEditMode').click();
   $('briefsContinue').disabled = Boolean(busy || !current || !pageSaved || !sharedSaved || pageDirty || sharedDirty);
   views.delivery.implementationText('specAddHelp', !ws.project ? tr('接入项目后可补充内容单元。', 'Connect a project before adding a content unit.') : $('addPageBtn').disabled ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.') : '');
 }
@@ -710,6 +712,17 @@ function renderInventoryStatus() {
     : priorCandidates || state !== 'idle' ? tr('重新发现候选', 'Rediscover candidates') : tr('发现候选', 'Discover candidates');
   const analysis = ws.project?.analysis;
   const choosing = analysis?.on_demand && !analysis.inventory_confirmed;
+  const activeStep = !ws.project ? 'inventoryStepProject'
+    : ['running', 'stopping', 'error', 'cancelled'].includes(state) ? 'inventoryStepAnalysis'
+      : analysis?.inventory_confirmed ? 'inventoryStepConfirm'
+        : priorCandidates || ['ready', 'incomplete', 'discovered'].includes(state) ? 'inventoryStepCandidates'
+          : 'inventoryStepAnalysis';
+  for (const id of ['inventoryStepProject', 'inventoryStepAnalysis', 'inventoryStepCandidates', 'inventoryStepConfirm']) {
+    const step = $(id);
+    if (!step) continue;
+    if (id === activeStep) step.setAttribute('aria-current', 'step');
+    else step.removeAttribute('aria-current');
+  }
   // Static candidates get their source evidence only after scope confirmation.
   const missing = pages.filter(page => !(choosing && page.confidence === 'discovered') && !inventorySourceEvidence(page).length).length;
   const provisional = pages.length > 0 && pages.every(page => page.confidence === 'discovered');

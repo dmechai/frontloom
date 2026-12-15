@@ -99,10 +99,29 @@ def test_docs_controls_and_versions():
     assert html.count('id="implementationDeployStatus"') == 1
     assert '>写入项目源码…</button>' in html
     assert '>确认应用…</button>' not in html
-    for file in [static / 'index.html', *static.glob('*.js'), *static.glob('*.css')]:
-        source = file.read_text()
-        assert set(re.findall(r'\?v=(\w+)', source)) <= {'108'}
-        assert not any(key in source for key in ('pageDirection', 'batchDirection', 'returnToDraft'))
+    resources = [file for file in static.rglob('*') if file.is_file() and file.suffix in {'.html', '.js', '.css'}]
+    versions = set()
+    for file in resources:
+        versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
+    assert versions == {'109'}
+    assert html.count('id="returnToDraft"') == 1
+    assert html.count('id="batchDirection"') == 1
+    assert 'id="inventoryStepProject"' in html
+    assert not re.search(r'^\+', (static / 'style.css').read_text(), re.M)
+
+
+def test_compatibility_protections_remain_in_the_redesigned_workspace():
+    static = Path(__file__).parents[1] / 'frontloom/static'
+    inventory = (static / 'inventory.js').read_text()
+    briefs = (static / 'briefs.js').read_text()
+    delivery = (static / 'delivery.js').read_text()
+    assert 'new AbortController()' in inventory
+    assert '批量保存选择超时' in inventory
+    assert 'briefsSelectionError' in inventory
+    assert 'specMutexReason()' in briefs
+    assert 'confirmBriefGeneration({' in briefs
+    assert 'draftBlock(page' in briefs
+    assert "implementationCondition('implementationDeployStatus'" in delivery
 
 
 def test_document_interactions():

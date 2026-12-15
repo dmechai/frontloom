@@ -1,30 +1,33 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=108';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=109';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=108';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=108';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=109';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=109';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=108';
-import {renderVersionReview, setReviewFit} from './review.js?v=108';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=109';
+import {renderVersionReview, setReviewFit} from './review.js?v=109';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=108';
-import * as briefsView from './briefs.js?v=108';
-import * as designView from './design.js?v=108';
-import * as reviewView from './review.js?v=108';
-import * as deliveryView from './delivery.js?v=108';
-import {publishTestBridge} from './test-bridge.js?v=108';
+  restoreImplementation} from './delivery.js?v=109';
+import * as briefsView from './briefs.js?v=109';
+import * as designView from './design.js?v=109';
+import * as reviewView from './review.js?v=109';
+import * as deliveryView from './delivery.js?v=109';
+import {publishTestBridge} from './test-bridge.js?v=109';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
   form.reset();
-  if (hide) form.hidden = true;
+  if (hide) {
+    form.hidden = true;
+    $('scratchStart').setAttribute('aria-expanded', 'false');
+  }
   $('scratchUploadFeedback').textContent = '';
   $('scratchFeedback').textContent = '';
   $('scratchCreate').disabled = false;
@@ -35,6 +38,7 @@ $('scratchStart').onclick = () => {
   const opening = form.hidden;
   if (opening) resetScratchForm({hide: false});
   form.hidden = !opening;
+  $('scratchStart').setAttribute('aria-expanded', String(opening));
   if (opening) $('scratchTitle').focus();
 };
 window.addEventListener('hashchange', () => {
@@ -51,6 +55,7 @@ $('scratchInspectUpload').onclick = async () => {
   if (!file) { $('scratchUploadFeedback').textContent = tr('请先选择一个脚本文件。', 'Choose a script file first.'); return; }
   const button = $('scratchInspectUpload');
   button.disabled = true;
+  $('scratchUploadProgress').hidden = false;
   $('scratchUploadFeedback').textContent = tr('正在临时分析文件…文件不会保存在服务器。', 'Analyzing temporarily… the file will not be stored on the server.');
   try {
     const result = await api('/projects/inspect-upload', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Frontloom-Filename': encodeURIComponent(file.name)}, body: file});
@@ -59,7 +64,11 @@ $('scratchInspectUpload').onclick = async () => {
     $('scratchUploadFeedback').textContent = tr(`已提取页面线索；原文件已丢弃。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);
   } catch (error) {
     $('scratchUploadFeedback').textContent = error.message || tr('文件分析失败。', 'File analysis failed.');
-  } finally { button.disabled = false; $('scratchFile').value = ''; }
+  } finally {
+    $('scratchUploadProgress').hidden = true;
+    button.disabled = false;
+    $('scratchFile').value = '';
+  }
 };
 $('scratchDesignForm').onsubmit = async event => {
   event.preventDefault();
@@ -92,6 +101,10 @@ function updateBriefsNavigation() {
   const navs = ['setupNav', 'inventoryNav', 'specNav', 'designNav', 'reviewNav', 'implementationNav'];
   for (const id of navs) $(id).removeAttribute('aria-current');
   const hash = location.hash;
+  document.body.toggleAttribute('data-workspace-home', hash === '');
+  const briefsAlias = hash === '#briefs';
+  const changingBriefsView = document.body.hasAttribute('data-briefs-alias') !== briefsAlias;
+  document.body.toggleAttribute('data-briefs-alias', briefsAlias);
   const stage = ['', '#workspace', '#setup', '#project', '#connectPanel', '#projectHistory'].includes(hash) ? 'setup'
     : ['#spec', '#specHeading', '#briefsSharedPanel', '#briefsPagePanel'].includes(hash) ? 'spec'
       : ['#design-review', '#designPageReview', '#orphanDesignArchive'].includes(hash) ? 'review'
@@ -99,12 +112,15 @@ function updateBriefsNavigation() {
           : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
   const enteringDocs = stage === 'spec' && document.body.dataset.workspaceStage !== 'spec';
   document.body.dataset.workspaceStage = stage;
+  const batch = $('specBatchActions');
+  const batchHost = $(briefsAlias ? 'briefsBatchHost' : 'specBatchHome');
+  if (batch.parentElement !== batchHost) batchHost.append(batch);
   document.body.dataset.projectConnected = String(Boolean(ws.project));
   const delivery = ws.project && projectSourceState(ws.project) !== 'readable';
   document.body.dataset.sourceState = projectSourceState(ws.project);
   $('inventoryNav').firstElementChild.textContent = scratchProject() ? tr('范围', 'Scope') : tr('盘点', 'Inventory');
   $('implementationNav').firstElementChild.textContent = delivery ? tr('交付', 'Export') : tr('写回', 'Write back');
-  $('briefsTitle').textContent = scratchProject() ? tr('确认设计范围', 'Confirm design scope') : tr('源码盘点', 'Source inventory');
+  $('briefsTitle').textContent = briefsAlias ? tr('页面简报', 'Page briefs') : scratchProject() ? tr('确认设计范围', 'Confirm design scope') : tr('源码盘点', 'Source inventory');
   const showCodeReview = !delivery && stage === 'write' && onImplementationReview();
   $('implementationPlan').hidden = Boolean(delivery || showCodeReview);
   $('implementationReviewView').hidden = $('implementationReviewView').inert = !showCodeReview;
@@ -112,13 +128,13 @@ function updateBriefsNavigation() {
   if (!showCodeReview && $('implementationConfirm').open) $('implementationConfirm').close();
   if (stage === 'write') updateImplementationControls();
   $('pagesPanel').setAttribute('aria-labelledby', stage === 'spec' ? 'specHeading' : 'briefsTitle');
-  if (ws.project && enteringDocs) {
+  if ((ws.project && enteringDocs) || changingBriefsView) {
     renderPages();
     renderBriefsNext();
   }
   if (!ws.project && stage !== 'setup') {
     const labels = {
-      inventory: tr('盘点源码', 'Inventory source files'), spec: tr('编写文档', 'Write briefs'),
+      inventory: briefsAlias ? tr('编写页面简报', 'Write page briefs') : tr('盘点源码', 'Inventory source files'), spec: tr('编写文档', 'Write briefs'),
       design: tr('查看设计稿', 'View designs'), review: tr('审阅设计稿', 'Review designs'),
       write: onImplementationReview() ? tr('代码差异审阅与写回', 'Code diff review and write-back') : tr('实现方案与代码计划', 'Implementation proposal and code plan'),
     };
@@ -185,7 +201,7 @@ window.addEventListener('hashchange', () => {
   if (ws.project && designRoutes.has(location.hash)) focusDesignRoute();
   if (['#setup', '#project'].includes(location.hash)) $('projectTitle').focus();
   else if (!ws.project && document.body.dataset.workspaceStage !== 'setup') $('disconnectedStageTitle').focus();
-  else if (location.hash === '#inventory' && document.activeElement !== $('briefs')) $('briefs').focus();
+  else if (['#inventory', '#briefs'].includes(location.hash) && document.activeElement !== $('briefs')) $('briefs').focus();
   else if (location.hash === '#spec') $('specHeading').focus();
   else if (ws.project && document.body.dataset.workspaceStage === 'write') {
     if (onImplementationReview()) renderImplementationReview(updateImplementationControls());
@@ -550,7 +566,12 @@ function renderProjectForm() {
   const currentName = ws.project?.name || ws.project?.path || '';
   $('headerProjectName').title = currentName;
   implementationText('headerProjectName', currentName || tr('未连接项目', 'No project connected'));
-  implementationText('headerProjectConnection', ws.project ? tr('已连接', 'Connected') : tr('未连接', 'Not connected'));
+  const connectionLabel = ws.project ? tr('已连接', 'Connected') : tr('未连接', 'Not connected');
+  implementationText('headerProjectConnection', connectionLabel);
+  implementationText('homeProjectStatus', connectionLabel);
+  $('homeProjectStatus').dataset.state = ws.project ? 'ready' : 'idle';
+  implementationText('homeProjectName', currentName);
+  $('homeProjectName').hidden = !currentName;
   implementationText('connectedProjectName', currentName);
   $('connectedProjectName').hidden = !ws.project;
   $('projectConnectedPathLine').hidden = !ws.project?.path;
@@ -600,6 +621,12 @@ function renderProjectForm() {
   implementationText('inventoryProjectLink', ws.project ? tr('切换项目', 'Change project') : tr('连接或打开项目', 'Connect or open project'));
   renderInventoryOverview();
 }
+
+$('projectOptionsToggle').onclick = () => {
+  const options = $('projectOptions');
+  options.hidden = !options.hidden;
+  $('projectOptionsToggle').setAttribute('aria-expanded', String(!options.hidden));
+};
 
 $('projectPath').oninput = () => {
   ws.projectRequest = undefined;
