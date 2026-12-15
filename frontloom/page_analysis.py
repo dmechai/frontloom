@@ -448,6 +448,8 @@ class SourceCache:
     def __init__(self, directory):
         self.directory = directory / "sources"
         self.inflight = {}
+        self.batch_jobs = set()
+        self.memory = {}
 
     def _key(self, chunk, task):
         return digest([chunk["path"], chunk["range"], chunk["content"], task])
@@ -456,10 +458,16 @@ class SourceCache:
         return self.directory / (key + ".json")
 
     def _load(self, key):
+        if key in self.memory:
+            return self.memory[key]
         value = load_json(self._file(key))
-        return value.get("facts") if isinstance(value, dict) and isinstance(value.get("facts"), dict) else None
+        facts = value.get("facts") if isinstance(value, dict) and isinstance(value.get("facts"), dict) else None
+        if facts is not None:
+            self.memory[key] = facts
+        return facts
 
     def _save(self, key, facts):
+        self.memory[key] = facts
         save_json(self._file(key), {"facts": facts})
 
     @staticmethod
@@ -519,10 +527,11 @@ class SourceCache:
         return merged
 
     async def aclose(self):
-        pending = list(self.inflight.values())
+        pending = list(self.inflight.values()) + list(self.batch_jobs)
         for job in pending:
             job.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        self.batch_jobs.clear()
 
     def _finished(self, key, job):
         self.inflight.pop(key, None)
@@ -535,6 +544,39 @@ class SourceCache:
             self._wait_for_chunk(run, chunk, task, limiter, deadline) for chunk in chunks
         ))
         return {chunk["ref"]: facts for chunk, facts in zip(chunks, results)}
+
+    async def analyze_batch(self, run, chunks, task, limiter, *, deadline=None):
+        """批量入口；失败时回退逐片共享请求，保留超时和失败隔离语义。"""
+        if len(chunks) <= 1:
+            return await self.analyze(run, chunks, task, limiter, deadline=deadline)
+        if deadline is not None:
+            return await self.analyze(run, chunks, task, limiter, deadline=deadline)
+        try:
+            job = asyncio.create_task(self._analyze_batch(run, chunks, task, limiter, deadline))
+            self.batch_jobs.add(job)
+            try:
+                return await asyncio.shield(job)
+            finally:
+                self.batch_jobs.discard(job)
+        except (HTTPException, TimeoutError):
+            results = await asyncio.gather(*(
+                self.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in chunks
+            ), return_exceptions=True)
+            return {chunk["ref"]: result for chunk, result in zip(chunks, results)}
+
+    async def _analyze_batch(self, run, chunks, task, limiter, deadline):
+        if deadline is not None and deadline <= asyncio.get_running_loop().time():
+            raise TimeoutError
+        request_deadline = deadline or (asyncio.get_running_loop().time() + SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS)
+        async with asyncio.timeout_at(request_deadline):
+            single = messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
+            async with limiter:
+                observed = await read_source_batch(run, single, chunks[0]["path"], chunks,
+                                                   deadline=request_deadline)
+        for chunk in chunks:
+            self._save(self._key(chunk, task), observed[chunk["ref"]])
+        return observed
+
 
     async def _wait_for_chunk(self, run, chunk, task, limiter, deadline):
         key = self._key(chunk, task)
@@ -768,9 +810,23 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             return cached
 
         async def analyze_chunks(batch):
-            return await asyncio.gather(*(
-                cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
-            ), return_exceptions=True)
+            if deadline is not None:
+                return await asyncio.gather(*(
+                    cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
+                ), return_exceptions=True)
+            try:
+                if hasattr(cache, "analyze_batch"):
+                    combined = await cache.analyze_batch(run, batch, task, limiter, deadline=deadline)
+                else:
+                    raise AttributeError
+                return [{chunk["ref"]: combined[chunk["ref"]]} if not isinstance(combined[chunk["ref"]], BaseException)
+                        else combined[chunk["ref"]] for chunk in batch]
+            except AttributeError:
+                return await asyncio.gather(*(
+                    cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
+                ), return_exceptions=True)
+            except (HTTPException, TimeoutError) as exc:
+                return [exc]
 
         outcomes = []
         for batch in batches(chunks, lambda rows: len(rows) <= 8):
@@ -806,9 +862,12 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                     continue
                 raise outcome
             n = chunk["path"]
+            facts = outcome[chunk["ref"]]
+            if hasattr(cache, "_save"):
+                cache._save(cache._key(chunk, task), facts)
             coverage["files"][n]["read"].append(chunk["range"])
             reports.append({k: chunk[k] for k in ("path", "range", "lines")} |
-                           {"sha256": index.files[n]["sha256"], "facts": outcome[chunk["ref"]]})
+                           {"sha256": index.files[n]["sha256"], "facts": facts})
         for n, record in coverage["files"].items():
             for interval in subtract(record["required"], record["read"]):
                 coverage["gaps"].append({"path": n, "range": interval, "reason": "未核实区间"})
