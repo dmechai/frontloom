@@ -1,25 +1,25 @@
-import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=113';
+import {$, ws, UserError, userError, designFailures, onImplementationReview, relay, relayConnected, relayReady,
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=114';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=113';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=113';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=114';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=114';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=113';
-import {renderVersionReview, setReviewFit} from './review.js?v=113';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=114';
+import {renderVersionReview, setReviewFit} from './review.js?v=114';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, loadEligibility} from './delivery.js?v=113';
-import * as briefsView from './briefs.js?v=113';
-import * as designView from './design.js?v=113';
-import * as reviewView from './review.js?v=113';
-import * as deliveryView from './delivery.js?v=113';
-import {publishTestBridge} from './test-bridge.js?v=113';
+  restoreImplementation, loadEligibility} from './delivery.js?v=114';
+import * as briefsView from './briefs.js?v=114';
+import * as designView from './design.js?v=114';
+import * as reviewView from './review.js?v=114';
+import * as deliveryView from './delivery.js?v=114';
+import {publishTestBridge} from './test-bridge.js?v=114';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -63,7 +63,7 @@ $('scratchInspectUpload').onclick = async () => {
     if (result.suggestion && (!$('scratchPurpose').value.trim() || await frontloomConfirm(tr(`使用提取的用途替换已填写内容？\n${result.suggestion}`, `Replace the existing purpose?\n${result.suggestion}`)))) $('scratchPurpose').value = result.suggestion;
     $('scratchUploadFeedback').textContent = tr(`已提取页面线索；原文件已丢弃。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);
   } catch (error) {
-    $('scratchUploadFeedback').textContent = error.message || tr('文件分析失败。', 'File analysis failed.');
+    $('scratchUploadFeedback').textContent = userError(error, tr('文件分析失败，请核对文件后重试。', 'Check the file and retry.'));
   } finally {
     $('scratchUploadProgress').hidden = true;
     button.disabled = false;
@@ -84,7 +84,7 @@ $('scratchDesignForm').onsubmit = async event => {
     location.hash = 'spec';
     updateBriefsNavigation();
   } catch (error) {
-    $('scratchFeedback').textContent = error.message || tr('暂时无法开始，请检查设置后重试。', 'Could not start. Check settings and try again.');
+    $('scratchFeedback').textContent = userError(error, tr('暂时无法开始，请检查设置后重试。', 'Could not start. Check settings and try again.'));
   } finally { button.disabled = false; }
 };
 $('projectNext').onclick = () => {
@@ -604,9 +604,11 @@ function renderProjectForm() {
   $('connectedProjectAccess').dataset.state = accessKnown && ws.project.writable ? 'ready' : 'idle';
   implementationText('connectedProjectAccess', accessKnown ? projectAccessLabel(ws.project.writable) : unchecked);
   implementationText('projectWriteCheckHelp', accessKnown
-    ? ws.project.write_access?.reason || (ws.project.writable
+    ? (ws.project.writable
       ? tr('可按需查看差异，写回前必须明确确认。', 'Viewing the diff is optional. Confirm before writing.')
-      : readable ? tr('可盘点，不可写回。', 'Inventory is available. Write-back is unavailable.') : tr('不可写回。', 'Write-back is unavailable.'))
+    : !readable ? tr('当前无法读取项目源码，暂不能写回。', 'Source unreadable. Write-back is unavailable.')
+      : ws.project.write_access?.available === false ? tr('服务器未开放该目录写入，当前为只读。', 'This directory is read-only.')
+        : tr('项目当前保存为只读，可重新勾选写入权限启用。', 'Enable write access to change this read-only project.'))
     : '');
   $('projectNext').lastElementChild.textContent = scratchProject() ? tr('继续设计', 'Continue design') : tr('进入盘点', 'Open inventory');
   $('projectNext').disabled = ws.projectConnecting || !(readable || scratchProject());
@@ -783,12 +785,12 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
     } else {
       data = await api('/projects', json('POST', {path, writable}));
     }
-    if (accessError) ws.projectRequest.writeNotice = accessError.message || tr('服务器未开放该目录写入，当前为只读。', 'The server mount is read-only, so this project remains read-only.');
+    if (accessError) ws.projectRequest.writeNotice = tr('服务器未开放该目录写入，当前为只读。', 'The server mount is read-only, so this project remains read-only.');
     ws.projectRequest.path = data.path || ws.projectRequest.path;
     const sameProject = ws.project && ws.project.id === data.id;
     const reviewRestore = restoringDesign && document.body.dataset.workspaceStage === 'review';
     if (reviewRestore && (String(data.id) !== String(saved.id) || !Array.isArray(data.artifacts) || !Array.isArray(data.pages))) {
-      throw new Error(tr('项目响应缺少可核查的设计版本。', 'The project response did not include verifiable design records.'));
+      throw new UserError(tr('项目响应缺少可核查的设计版本。', 'The project response did not include verifiable design records.'));
     }
     if (!reviewRestore && !saved && projectSourceState(data) === 'unknown') {
       ws.projectRequest.state = 'source-error';
@@ -810,7 +812,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
       && /outside|allowed (?:path|director|root)|PROJECT_ROOTS/i.test(detail);
     const sourceFailure = /(?:source|project directory).*(?:unreadable|not readable|no longer exists|removed)|(?:cannot|could not|unable to) read.*(?:source|project directory)/i.test(detail);
     ws.projectRequest.state = outside ? 'outside' : sourceFailure ? 'source-error' : 'error';
-    ws.projectRequest.error = error.message;
+    ws.projectRequest.error = userError(error);
     if (sourceFailure && ws.project && (saved ? saved.id === ws.project.id : path === ws.project.path)) ws.invalidatedSourceProject = ws.project.id;
   } finally {
     ws.projectConnecting = false;
@@ -898,7 +900,7 @@ function openProject(data) {
   ws.project = data;
   syncInventoryDraft();
   const job = data.inventory_job;
-  if (job?.status === 'failed') ws.analysisOutcome = {owner: data, state: 'error', error: job.detail};
+  if (job?.status === 'failed') ws.analysisOutcome = {owner: data, state: 'error', error: userError(job.detail), titleError: /^模型汇总候选第 \d+ 条，字段 title：/.test(job.detail)};
   else if (job?.status === 'incomplete') ws.analysisOutcome = {owner: data, state: 'incomplete', progress: job.progress};
   else if (job?.status === 'cancelled') ws.analysisOutcome = {owner: data, state: 'cancelled', progress: job.progress};
   if (projectSourceState(data) === 'readable' && job?.status === 'running' && !inventoryBusy()) {

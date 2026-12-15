@@ -472,7 +472,7 @@ class WorkspaceTests(unittest.TestCase):
                     if result["status"] != "running":
                         break
                     time.sleep(0.01)
-                self.assertEqual(result, {"status": "failed", "detail": "中继连续超时"})
+                self.assertEqual(result, {"status": "failed", "detail": "盘点响应超时，请检查模型设置后重试。"})
 
     def test_analysis_wraps_unexpected_failure_without_leaking_exception_text(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -482,14 +482,14 @@ class WorkspaceTests(unittest.TestCase):
                 project = client.post("/api/projects", json={"path": tmp}).json()["id"]
                 response = client.post("/api/analyze", json={"project_id": project})
                 self.assertEqual(response.status_code, 502)
-                self.assertIn("RuntimeError", response.json()["detail"])
+                self.assertNotIn("RuntimeError", response.json()["detail"])
                 self.assertNotIn("private trace", response.json()["detail"])
 
     def test_implementation_error_advice(self):
         cases = [
             ("Source changed since proposal", "重新打开项目"),
             ("Project is outside WRITABLE_PROJECT_ROOTS or read-only.", "勾选写入权限"),
-            ("The upstream relay timed out.", "endpoint"),
+            ("The upstream relay timed out.", "响应超时"),
             ("The proposal or confirmed designs changed.", "重新确认设计"),
             ("app.js: SyntaxError", "语法错误"),
             ("The model returned edits that could not be matched to the source.", "精确代码编辑"),
@@ -497,7 +497,7 @@ class WorkspaceTests(unittest.TestCase):
         for detail, expected in cases:
             with self.subTest(detail=detail):
                 self.assertIn(expected, module.implementation_error_advice(detail))
-        self.assertIn("中继", module.implementation_error_advice("上游中继中断了模型生成：capacity exhausted"))
+        self.assertIn("文本模型服务", module.implementation_error_advice("上游中继中断了模型生成:capacity exhausted"))
         self.assertIn("换用", module.implementation_error_advice("模型中继等待上游响应超时（HTTP 524）"))
 
     def test_full_analysis_keeps_inventory_but_selects_only_recommended_design_pages(self):
@@ -1055,7 +1055,8 @@ class WorkspaceTests(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     self.assertEqual(failed["status"], "failed", failed)
-                    self.assertIn("Relay unavailable", failed["detail"])
+                    self.assertIn("模型服务暂时不可用", failed["detail"])
+                    self.assertNotIn("Relay unavailable", failed["detail"])
                 self.assertIn("http_status=503", "\n".join(logs.output))
                 self.assertNotIn("test-key", "\n".join(logs.output))
                 response = client.post(jobs_url, headers=headers)

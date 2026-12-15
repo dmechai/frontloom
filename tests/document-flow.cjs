@@ -27,6 +27,8 @@ const env = vm.createContext({$,ws,views,node,window:node(),document:{body:node(
   Date:{now:()=>clock}, setInterval:noop, clearInterval:noop, setTimeout:fn=>{clock+=2000;fn();},
   AbortSignal:{timeout:ms=>({ms})}});
 const run = code => vm.runInContext(code,env);
+const core = fs.readFileSync(`${__dirname}/../frontloom/static/core.js`, 'utf8');
+run(core.slice(core.indexOf('class UserError'), core.indexOf('async function api(')));
 for (const name of ['inventory','briefs']) {
   run(fs.readFileSync(`${__dirname}/../frontloom/static/${name}.js`,'utf8')
     .replace(/^import [^;]+;/gm,'').replace(/^export [^;]+;/gm,''));

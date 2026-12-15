@@ -254,7 +254,7 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         await asyncio.wait_for(first_job, 2)
         failed = module.project_record(pid)['plan_run']
         assert (failed['status'], failed['step'], failed['current'], failed['page_id']) == ('failed', 'page_document', 2, '1')
-        assert ('524' if failure == '524' else '超时') in failed['failure_reason']
+        assert '超时' in failed['failure_reason'] and '524' not in str(failed['errors'])
         assert set(failed['completed']) == {'0'} and len(calls) == 1
         retry = await module.start_plan_run(pid, payload, None)
         assert retry['run_id'] != initial['run_id']
@@ -265,9 +265,11 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         assert saved['plan_run']['completed']['0'] == failed['completed']['0'] == calls[1][1]
         assert [p for p, _ in calls] == list('0123456') and docs == list('1123456')
         assert saved['pages'][1]['document'] == '有效文档'
-        legacy = dict(status='preparing', current=2, errors={'1': '已有错误'}, completed=failed['completed'])
+        legacy = dict(status='preparing', current=2, errors={'1': 'HTTP 503 FastAPI .legacy-error'}, completed=failed['completed'])
         module.store(pid, {'plan_run': legacy})
-        assert (await module.plan_run_status(pid))['failure_reason'] == '已有错误'
+        restored = await module.plan_run_status(pid)
+        assert '重试' in restored['failure_reason']
+        assert not any(term in str(restored) for term in ('HTTP', 'FastAPI', '.legacy-error'))
         assert module.project_record(pid)['plan_run'] == legacy
 
     asyncio.run(scenario())

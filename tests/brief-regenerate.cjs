@@ -149,6 +149,8 @@ const env = vm.createContext({
 });
 let apiHandler = async () => ({});
 const run = code => vm.runInContext(code, env);
+const core = fs.readFileSync(`${__dirname}/../frontloom/static/core.js`, 'utf8');
+run(core.slice(core.indexOf('class UserError'), core.indexOf('async function api(')));
 
 for (const name of ['inventory', 'briefs']) {
   run(fs.readFileSync(`${__dirname}/../frontloom/static/${name}.js`, 'utf8')

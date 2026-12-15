@@ -30,9 +30,11 @@ def test_image_retry_replays_reference_once(status):
 @pytest.mark.parametrize('status, attempts', [(502, 2), (503, 2), (504, 2), (400, 1), (401, 1), (403, 1), (429, 1), (500, 1)])
 def test_image_retry_limit(status, attempts):
     with patch.object(httpx.AsyncClient, 'request', return_value=httpx.Response(status)) as request, patch.object(asyncio, 'sleep') as sleep:
+        diagnostics = {}
         with pytest.raises(app.HTTPException) as error:
-            asyncio.run(app.request_design_image('https://example.com/images/generations', json={}))
-        assert f'HTTP {status}' in error.value.detail
+            asyncio.run(app.request_design_image('https://example.com/images/generations', json={}, diagnostics=diagnostics))
+        assert [row['status'] for row in diagnostics['attempts']] == [status] * attempts
+        assert not re.search(r'HTTP|\d{3}|endpoint', error.value.detail)
         assert request.await_count == attempts
         assert sleep.await_count == attempts - 1
 
@@ -55,7 +57,9 @@ def test_design_failure_next_to_retry():
     script = (static / 'design.js').read_text()
     render = script[script.index('function designFailureMessage'):script.index("$('batchDesign').onclick")]
     task = script[script.index('function markWorkingDesignPage'):script.index('function startDesignJob')]
-    subprocess.run(['node', '-e', render + task + r'''
+    core = (static / 'core.js').read_text()
+    errors = core[core.index('class UserError'):core.index('async function api(')]
+    subprocess.run(['node', '-e', errors + render + task + r'''
 const assert = require('node:assert/strict');
 const tr = zh => zh, page = {id:'a', title:'项目接入', selected:true, document:'ok'};
 const ws = {project:{id:'project', pages:[page], analysis:{design_brief:'ok'}, plan_run:{
@@ -69,7 +73,8 @@ const views = {delivery:{implementationText(id, text){$(id).textContent=text}}, 
 const pageDesigns = () => [], imagePlanFor = () => [], planActive = () => false, imageBlock = () => '',
       hasCurrentDesign = () => false, relayReady = () => true;
 renderCoverage();
-assert.match($('designBatchFailure').textContent, /项目接入.*1\/7.*HTTP 502.*图片模型.*稍后重试/);
+assert.match($('designBatchFailure').textContent, /项目接入.*1\/7.*图片模型.*稍后重试/);
+assert.doesNotMatch($('designBatchFailure').textContent, /HTTP|502/);
 assert.equal($('batchDesign').hidden, false);
 assert.equal($('batchDesign').textContent, '重试未完成的图');
 ws.project.plan_run = null;
@@ -78,7 +83,8 @@ assert.equal($('designBatchFailure').textContent, '');
 $('designTarget').value = page.id;
 designFailures.set(page.id, {reason:'HTTP 401', payload:{}});
 renderDesignTask();
-assert.match($('designOperationError').textContent, /项目接入.*0\/1.*HTTP 401.*图片模型/);
+assert.match($('designOperationError').textContent, /项目接入.*0\/1.*授权.*图片模型/);
+assert.doesNotMatch($('designOperationError').textContent, /HTTP|401/);
 assert.equal($('designSingleRetry').children.length, 1);
 assert.equal($('designFailureList').children.length, 1);
 designFailures.clear();

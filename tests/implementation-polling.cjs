@@ -163,6 +163,8 @@ const env = vm.createContext({
 const deliverySource = fs.readFileSync(`${__dirname}/../frontloom/static/delivery.js`, 'utf8')
   .replace(/^import[\s\S]*?;\s*$/gm, '')
   .replace(/^export\s*\{[\s\S]*?\};\s*$/gm, '');
+const core = fs.readFileSync(`${__dirname}/../frontloom/static/core.js`, 'utf8');
+vm.runInContext(core.slice(core.indexOf('class UserError'), core.indexOf('async function api(')), env);
 vm.runInContext(deliverySource, env);
 
 const validProposal = {
@@ -229,7 +231,7 @@ const validProposal = {
   assert.equal(ws.implementationGenerationIssue, undefined);
   assert.equal(restoreStep, 3);
 
-  // 4. 后台真报错（status=failed）准确携带 detail 且不误判为 unknown
+  // 失败任务仅保留类别；首次轮询、自动恢复和手动查询都不得显示旧记录里的原始异常。
   ws.implementation = undefined;
   ws.implementationGenerationIssue = undefined;
   env.api = async () => ({status: 'failed', detail: '文本模型返回 HTTP 503，上游服务不可用。'});
@@ -237,6 +239,27 @@ const validProposal = {
   assert.equal(ws.implementationGenerationIssue?.kind, 'model');
   assert.match($('planError').textContent, /文本模型/);
   assert.equal($('planCheckJob').hidden, true);
+  const leak = /HTTP|503|upstream|endpoint|https:|FastAPI|\.layout-error/i;
+  for (const [cause, kind] of [['The upstream relay rejected the complete source context', 'model'], ['校验失败', 'validation']]) {
+    const detail = `${cause}: HTTP 503 FastAPI .layout-error endpoint https://example.invalid\ntrace`;
+    env.api = async () => ({status: 'failed', detail});
+    await assert.rejects(vm.runInContext('waitForImplementation(ws.project, () => {})', env),
+      err => err.kind === kind && !leak.test(err.message));
+    for (const manual of [false, true]) {
+      ws.implementationGenerationIssue = undefined;
+      await vm.runInContext(`restoreImplementation('proj-1', ${manual})`, env);
+      assert.equal(ws.implementationGenerationIssue.kind, kind);
+      assert.doesNotMatch(JSON.stringify(ws.implementationGenerationIssue), leak);
+      assert.match($('planError').textContent, /模型|校验/);
+      assert.doesNotMatch($('planError').textContent + $('implementationFeedback').textContent, leak);
+    }
+    env.api = async () => { throw new Error(detail); };
+    ws.implementationRecoveryEnabled = true;
+    await $('restoreWriteBack').onclick();
+    assert.match($('implementationFeedback').textContent, /恢复写回失败/);
+    assert.doesNotMatch($('implementationFeedback').textContent, leak);
+    ws.implementationRecoveryEnabled = false;
+  }
 
   // 5. 停止中（stopping）平滑过渡到已停止（cancelled），不误报 service 或 unknown
   let stopStep = 0;

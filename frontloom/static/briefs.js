@@ -1,10 +1,10 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=113';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=114';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive} from './inventory.js?v=113';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive} from './inventory.js?v=114';
 
 const inventoryBriefNotices = new Map();
 
@@ -330,7 +330,8 @@ function renderPageBriefBatch() {
         ? (detail || tr('已起草并保存，请复核', 'Drafted and saved, review needed'))
         : state === 'skipped' ? tr('已跳过', 'Skipped')
           : tr('生成失败', 'Generation failed');
-      return node('li', `${title} · ${statusLabel}${reason ? ` · ${reason}` : ''}`);
+      const hint = state === 'failed' ? userError(reason) : reason;
+      return node('li', `${title} · ${statusLabel}${hint ? ` · ${hint}` : ''}`);
     }));
   }
   results.hidden = !entries.length;
@@ -351,7 +352,7 @@ async function requestPageBrief(projectId, pageId, options = {}) {
       result = await api(`${url}/jobs/${enc(result.job_id)}`, {cache: 'no-store'});
     } catch (error) {
       if (error.status === 404 || error.message.includes('任务中断')) {
-        throw new Error(tr('服务可能已重启，任务中断。已保存的简报保留，可继续起草。', 'Service may have restarted. Saved briefs are safe. Resume drafting.'));
+        throw new UserError(tr('服务可能已重启，任务中断。已保存的简报保留，可继续起草。', 'Service may have restarted. Saved briefs are safe. Resume drafting.'));
       }
       throw error;
     }
@@ -439,7 +440,7 @@ async function draftSpecBatch(scope, failedOnly, control) {
     } catch (error) {
       refreshFailed = true;
       for (const page of targets) {
-        report.set(page.id, {title: page.title, state: 'failed', reason: error.message});
+        report.set(page.id, {title: page.title, state: 'failed', reason: userError(error)});
         pageBriefGenerating.delete(page.id);
       }
       localSpec(owner.id, 'report', [...report]);
@@ -468,7 +469,7 @@ async function draftSpecBatch(scope, failedOnly, control) {
             skipStructureScan: Boolean(batchId),
             batchId,
           });
-          if (!result.document?.trim()) throw new Error(tr('服务未返回非空简报', 'The service returned no brief'));
+          if (!result.document?.trim()) throw new UserError(tr('服务未返回非空简报', 'The service returned no brief'));
           Object.assign(current, result, {selected: current.selected});
           inventoryBriefErrors.delete(briefKey(owner.id, page.id));
           inventoryBriefNotices.set(briefKey(owner.id, page.id), briefReceiptText(result, {hadExisting, scratch, unbound}));
@@ -481,7 +482,7 @@ async function draftSpecBatch(scope, failedOnly, control) {
           report.set(page.id, {title: page.title, state: 'saved', detail});
         } catch (error) {
           if (error.message?.includes('待复核')) current.document_stale = true;
-          report.set(page.id, {title: page.title, state: 'failed', reason: error.message});
+          report.set(page.id, {title: page.title, state: 'failed', reason: userError(error)});
         }
       }
       pageBriefGenerating.delete(page.id);
@@ -715,7 +716,7 @@ function renderPages() {
         views.design.renderDesignTargets();
         views.delivery.renderHandoff();
       } catch (failure) {
-        if (ws.project === owner) error.textContent = tr(`未能保存内容单元选择：${failure.message}`, `Could not save the selection: ${failure.message}`);
+        if (ws.project === owner) error.textContent = tr(`未能保存内容单元选择：${userError(failure)}`, `Could not save the selection: ${userError(failure)}`);
         if (optimistic && ws.project === owner) {
           page.selected = previousSelection;
           const liveChoice = [...area.querySelectorAll('input')].find(input => input.dataset.briefControl === choice.dataset.briefControl);
@@ -999,8 +1000,8 @@ function briefEditor(page) {
         if (current) current.document_stale = true;
       }
       const failureText = asDraft
-        ? (failure.message || tr('重新生成简报失败，原简报已保留。', 'Regeneration failed. Existing brief is kept.'))
-        : tr(`文档未保存：${failure.message}。请检查后重试。`, `Brief not saved: ${failure.message}. Check the issue and retry.`);
+        ? userError(failure, tr('重新生成简报失败，原简报已保留。', 'Regeneration failed. Existing brief is kept.'))
+        : tr(`文档未保存：${userError(failure)}。请检查后重试。`, `Brief not saved: ${userError(failure)}. Check the issue and retry.`);
       inventoryBriefErrors.set(key, failureText);
       error.textContent = failureText;
     } finally {
@@ -1262,7 +1263,7 @@ async function saveSharedDesignBrief(value, refresh = false) {
   if (ws.project?.id !== id) return;
   const data = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
   if (ws.project?.id !== id) return;
-  if (data.id !== id || data.analysis?.design_brief !== value) throw new Error(tr('项目版本已变化，请核对后重试。', 'Check the latest project version.'));
+  if (data.id !== id || data.analysis?.design_brief !== value) throw new UserError(tr('项目版本已变化，请核对后重试。', 'Check the latest project version.'));
   const pending = ws.sharedBriefDrafts.get(id);
   if (pending === value || pending === data.analysis?.design_brief) {
     ws.sharedBriefDrafts.delete(id);
@@ -1294,7 +1295,7 @@ $('saveSharedDesignBrief').onclick = async () => {
       if (latest?.id === id && ws.project?.id === id) {
         if (latest.analysis?.design_brief_stale && sharedRevision(latest.analysis) === (draftBases.get(id) ?? sharedRevision(ws.project.analysis))) {
           views.workspace.openProject(latest);
-          notice(errorArea, error.message);
+          notice(errorArea, userError(error));
           return;
         }
         const saved = latest.analysis?.design_brief || '';
@@ -1309,7 +1310,7 @@ $('saveSharedDesignBrief').onclick = async () => {
         }
       }
     }
-    if (ws.project?.id === id) notice(errorArea, error.message);
+    if (ws.project?.id === id) notice(errorArea, userError(error));
   } finally {
     ws.sharedBriefBusy = false;
     views.workspace.renderAvailability();
@@ -1326,13 +1327,13 @@ async function verifyShared(id, requestId, automatic = false) {
   while (ws.project?.id === id && pendingChecks.get(id) === requestId) {
     data = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (ws.project?.id !== id || pendingChecks.get(id) !== requestId) return;
-    if (data.id !== id) throw new Error(tr('无法核对保存结果', 'Cannot check save'));
+    if (data.id !== id) throw new UserError(tr('无法核对保存结果', 'Cannot check save'));
     if (data.analysis?.shared_request_id === requestId) break;
     if (!automatic || Date.now() >= deadline || sharedRevision(data.analysis) !== sharedRevision(ws.project.analysis)) {
       if (automatic && sharedRevision(data.analysis) === sharedRevision(ws.project.analysis)) return;
       pendingChecks.delete(id);
       views.workspace.openProject(data);
-      throw new Error(tr('最新版本与本次请求不匹配，请检查共享方向后再决定是否重新生成。', 'Review the latest direction before regenerating.'));
+      throw new UserError(tr('最新版本与本次请求不匹配，请检查共享方向后再决定是否重新生成。', 'Review the latest direction before regenerating.'));
     }
     renderSharedDesignBrief();
     await new Promise(resolve => setTimeout(resolve, 5000));
@@ -1348,7 +1349,7 @@ async function verifyShared(id, requestId, automatic = false) {
 $('checkSharedResult').onclick = async () => {
   const id = ws.project.id;
   try { await verifyShared(id, pendingChecks.get(id)); }
-  catch (error) { if (ws.project?.id === id) notice($('sharedDesignBriefError'), error.message); }
+  catch (error) { if (ws.project?.id === id) notice($('sharedDesignBriefError'), userError(error)); }
   views.workspace.renderAvailability();
 };
 $('draftSharedDesignBrief').onclick = async () => {
@@ -1377,7 +1378,7 @@ $('draftSharedDesignBrief').onclick = async () => {
     await verifyShared(id, requestId, true);
   } catch (error) {
     if (ws.project?.id === id) notice($('sharedDesignBriefError'), pendingChecks.has(id)
-      ? tr('生成结果待核对，请检查连接后点击「核对保存结果」。', 'Reconnect and check the saved version.') : error.message);
+      ? tr('生成结果待核对，请检查连接后点击「核对保存结果」。', 'Reconnect and check the saved version.') : userError(error));
   } finally {
     ws.sharedBriefBusy = false;
     renderSharedDesignBrief();

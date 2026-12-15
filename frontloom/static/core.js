@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=113';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=113';
-import {installInteractionDialog} from './interaction-dialog.js?v=113';
+import {$} from './dom.js?v=114';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=114';
+import {installInteractionDialog} from './interaction-dialog.js?v=114';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {
@@ -210,6 +210,23 @@ workspaceStyles.textContent = `
 document.head.append(workspaceStyles);
 const json = (method, data) => ({method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
 
+// Only messages authored here or explicitly by the UI may reach an error surface.
+// Old job snapshots and provider errors are classification inputs, never display text.
+class UserError extends Error {}
+function userError(error, fallback) {
+  if (error instanceof UserError) return error.message;
+  const detail = String(error?.detail || error?.message || error || '');
+  if (/候选识别失败/.test(detail)) return tr('候选识别失败。请核对项目范围后重试。', 'Check the project scope and retry page discovery.');
+  if (/待复核/.test(detail)) return tr('源码已更新，原简报待复核。请重新生成本页简报。', 'Source updated. Review or regenerate the brief.');
+  if (/任务中断/.test(detail)) return tr('任务中断，请核对已保存内容后重试。', 'Task interrupted. Check saved work and retry.');
+  if (/超时|timeout|timed out|524/i.test(detail)) return tr('等待响应超时，请先核对任务状态再重试。', 'Request timed out. Check the task status before retrying.');
+  if (/429|限流|频繁/.test(detail)) return tr('请求过于频繁，请稍后重试。', 'Too many requests. Try again later.');
+  if (/401|鉴权|unauthorized/i.test(detail)) return tr('授权未通过，请检查模型设置后重试。', 'Check model authorization and retry.');
+  if (/模型|上游|upstream|relay|provider|502|503/i.test(detail)) return tr('模型服务未能完成请求，请检查模型设置或稍后重试。', 'Check model settings or retry later.');
+  if (error instanceof TypeError || error?.name === 'AbortError') return tr('连接中断，请检查网络并核对任务状态。', 'Check the connection and task status.');
+  return fallback || tr('操作未完成，请检查输入和连接后重试。', 'Check the inputs and connection, then retry.');
+}
+
 async function api(path, options = {}, relayKind) {
   const request = {...options};
   if (relayKind && (path.startsWith('/models/') || relayReady(relayKind))) request.headers = {...request.headers, ...relayHeaders(relayKind)};
@@ -218,17 +235,17 @@ async function api(path, options = {}, relayKind) {
   if (!response.ok) {
     const detail = typeof result.detail === 'string' ? result.detail : Array.isArray(result.detail) ? result.detail.map(item => item.msg).join(' ') : '';
     const errors = {
-      403: detail === 'Project is outside WRITABLE_PROJECT_ROOTS or read-only.' ? tr('该项目目录未开放写入。可取消勾选后以只读方式连接。', 'This project directory is not writable. Uncheck write access to connect read-only.') : detail,
+      403: detail === 'Project is outside WRITABLE_PROJECT_ROOTS or read-only.' ? tr('该项目目录未开放写入。可取消勾选后以只读方式连接。', 'This project directory is not writable. Uncheck write access to connect read-only.') : tr('没有操作权限，请核对项目权限。', 'Check project permissions.'),
       413: path === '/projects/inspect-upload'
         ? tr('脚本文件为空或超过 2 MB，请选择有效文件。', 'The script is empty or exceeds 2 MB. Choose a valid file.')
         : tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
       409: detail.includes('源码证据版本不一致') || detail.includes('源码版本不一致')
         ? tr('源码已更新，建议重新盘点后再生成设计文档。', 'Source files changed. Run inventory again before generating the design brief.')
-        : detail,
+        : userError(detail, tr('当前状态已变化，请刷新核对后重试。', 'Refresh and check the latest state before retrying.')),
       422: tr('无法完成操作，请检查当前项目和输入后重试。', 'The operation could not be completed. Check the project and inputs, then retry.'),
       503: tr('服务暂时不可用，请稍后重试或检查模型设置。', 'The service is temporarily unavailable. Try again later or check Model settings.'),
     };
-    const error = new Error(errors[response.status] || tr('操作未完成，请稍后重试。', 'The operation could not be completed. Try again later.'));
+    const error = new UserError(errors[response.status] || userError(detail));
     error.status = response.status;
     error.detail = detail;
     error.writeOutcome = response.headers.get('X-Frontloom-Write-Outcome');
@@ -290,7 +307,7 @@ async function run(control, action, errorArea = $('feedback')) {
   try {
     await action();
   } catch (error) {
-    errorArea.textContent = error.message;
+    errorArea.textContent = userError(error);
     errorArea.classList.remove('hidden');
   } finally {
     if (control) control.disabled = false;
@@ -348,7 +365,7 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   let lookupTime;
   function renderLookup() {
     const count = (relay[listKey] || []).length;
-    const reason = lookupError instanceof TypeError ? tr('无法连接服务，请检查网络', 'network connection failed') : lookupError?.message || tr('服务未返回详细原因', 'the service gave no details');
+    const reason = userError(lookupError);
     const states = {
       idle: tr('按需获取上游模型列表。', 'Fetch the upstream list when needed.'),
       missing: tr('请先填写对应渠道的接口地址和 API Key。', 'Enter the channel endpoint and API key first.'),
@@ -470,7 +487,7 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   };
 }
 
-export {$, ws, conflictErrors, designFailures,
+export {$, ws, UserError, userError, conflictErrors, designFailures,
   onImplementationReview, implementationOpened, designCanvas, relay, relayConnected,
   relayReady, relayHeaders, notice, tr, enc, json, api, frontloomConfirm,
   frontloomNotice, frontloomChoiceDialog, startLongWait, stopLongWait, node, button, run,

@@ -162,7 +162,7 @@ def test_retry_wait_and_first_error(headers, text, delay):
         with pytest.raises(app.HTTPException) as exc:
             asyncio.run(app.request_design_image('https://example.com', diagnostics=log, json=body))
         sleep.assert_awaited_once_with(delay)
-    assert '502' in exc.value.detail and '503' in exc.value.detail and '账号' in exc.value.detail
+    assert '502' not in exc.value.detail and '503' not in exc.value.detail and '账号' in exc.value.detail
     assert log['request_bytes'] == len(httpx.Request('POST','https://example.com',json=body).content)
     assert [a['status'] for a in log['attempts']] == [502, 503]
     assert all(a['elapsed_ms'] >= 0 for a in log['attempts'])

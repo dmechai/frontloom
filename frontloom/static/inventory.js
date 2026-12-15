@@ -1,4 +1,4 @@
-import {$, ws, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=113';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=114';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -180,7 +180,7 @@ async function savePageSelection(projectId, pageIds, selected) {
   try {
     return await api(`/projects/${enc(projectId)}/page-selection`, {...json('POST', {page_ids: pageIds, selected}), signal: controller.signal});
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error(tr('批量保存选择超时，请检查连接后重试。', 'Saving the selection timed out. Check the connection and retry.'));
+    if (error.name === 'AbortError') throw new UserError(tr('批量保存选择超时，请检查连接后重试。', 'Saving the selection timed out. Check the connection and retry.'));
     throw error;
   } finally {
     clearTimeout(timer);
@@ -208,7 +208,7 @@ $('selectRecommendedPages').onclick = async () => {
     }
   } catch (error) {
     failure = true;
-    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存推荐内容单元选择：${error.message}`, `Could not save recommended content-unit selections: ${error.message}`));
+    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存推荐内容单元选择：${userError(error)}`, `Could not save recommended content-unit selections: ${userError(error)}`));
   } finally {
     ws.pageSelectionBusy = false;
     if (ws.project?.id === id && !failure) setSelectionStatus('');
@@ -342,7 +342,7 @@ function planMessage(run) {
     const completed = Object.keys(run.completed || {}).length;
     const total = run.total || imagePlanFor(ws.project).length;
     const count = total ? `${completed}/${total}` : String(completed);
-    const reason = run.failure_reason || Object.values(run.errors || {}).join('；') || tr('生成中断', 'Generation interrupted');
+    const reason = userError(run.failure_reason || Object.values(run.errors || {})[0]);
     return tr(`${reason} · 已完成 ${count}，可重试剩余设计图。`, `${reason} · Completed ${count}. Retry the remaining designs.`);
   }
   const position = `${run.current}/${run.total}`;
@@ -350,7 +350,7 @@ function planMessage(run) {
   const step = run.step === 'page_document' ? tr(`第 ${position} 张的页面文档：${title}`, `page brief for image ${position}: ${title}`)
     : run.step === 'image' || run.status === 'generating' ? tr(`第 ${position} 张设计图`, `image ${position}`)
     : tr('共享设计说明', 'shared design brief');
-  if (run.status === 'failed') return `${step} · ${run.failure_reason || Object.values(run.errors || {}).join('；') || tr('生成中断', 'Generation interrupted')}`;
+  if (run.status === 'failed') return `${step} · ${userError(run.failure_reason || Object.values(run.errors || {})[0])}`;
   return tr(`正在${run.step === 'image' ? '生成' : '准备'}${step}`, `Preparing ${step}`) + (run.part ? ` (${run.part}${run.parts ? '/' + run.parts : ''})` : '');
 }
 function renderInventoryNext() {
@@ -417,7 +417,7 @@ $('confirmInventoryScope').onclick = async () => {
     if (!error.status && ws.project === owner) {
       ws.analysisOutcome = {owner, state: 'error', disconnected: true, error: tr('范围确认结果未知，请重连核对。', 'Reconnect to verify scope.')};
     }
-    failure = error.message || tr('无法确认页面范围，请重试。', 'Could not confirm the selected pages. Please try again.');
+    failure = userError(error, tr('无法确认页面范围，请重试。', 'Could not confirm the selected pages. Please try again.'));
   } finally {
     ws.pageSelectionBusy = false;
     if (ws.project?.id === owner.id) {
@@ -626,8 +626,7 @@ function renderInventoryStatus() {
   const successText = parsedSuccess && !Number.isNaN(parsedSuccess.getTime()) ? parsedSuccess.toLocaleString() : tr('暂无成功时间记录', 'No successful run recorded');
   const shownState = lastState === 'running' && ws.project?.inventory_job?.status === 'failed' ? 'cancelled' : lastState;
   const statusText = statusLabels[shownState] || tr('尚无分析记录', 'No analysis recorded');
-  const lastDetail = ['failed', 'cancelled', 'incomplete'].includes(shownState) ? ws.project?.last_analysis_detail : '';
-  $('inventoryLastAnalysis').textContent = `${tr('上次源码分析成功时间', 'Last successful source analysis')}: ${successText} · ${tr('最近状态', 'Latest status')}: ${statusText}${lastDetail ? ` · ${lastDetail}` : ''}`;
+  $('inventoryLastAnalysis').textContent = `${tr('上次源码分析成功时间', 'Last successful source analysis')}: ${successText} · ${tr('最近状态', 'Latest status')}: ${statusText}`;
   const task = inventoryBusy() ? ws.analysisRun : ws.analysisOutcome?.owner === ws.project ? ws.analysisOutcome : null;
   const jobStatus = ws.project?.inventory_job?.status;
   const state = task?.state || (['ready', 'discovered', 'incomplete', 'cancelled'].includes(jobStatus) ? jobStatus : 'idle');
@@ -661,7 +660,8 @@ function renderInventoryStatus() {
       ? tr(` · 已处理 ${progress.completed || 0}/${progress.total || 0} 个候选（不完整 ${progress.incomplete || 0}，失败 ${progress.failed || 0}） · 源码块 ${progress.source_chunks_completed || 0}/${progress.source_chunks_total || 0}（请求 ${progress.source_requests || 0}，缓存复用 ${progress.source_cache_hits || 0}，共享等待 ${progress.source_shared_waits || 0}） · 正在分析 ${progress.active || 0} 个${progress.source_eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.source_eta_seconds / 60)} 分钟` : progress.eta_seconds != null ? ` · 预计还需约 ${Math.ceil(progress.eta_seconds / 60)} 分钟` : progress.source_chunks_total > 0 && (progress.source_sampled_chunks || 0) < 3 ? ' · 正在收集源码块耗时样本' : ' · 正在估算剩余时间'}`, ` · ${progress.completed || 0}/${progress.total || 0} candidates handled (${progress.incomplete || 0} incomplete, ${progress.failed || 0} failed) · source chunks ${progress.source_chunks_completed || 0}/${progress.source_chunks_total || 0} (requests ${progress.source_requests || 0}, cache reuse ${progress.source_cache_hits || 0}, shared waits ${progress.source_shared_waits || 0}) · analyzing ${progress.active || 0}${progress.active === 1 ? ' candidate' : ' candidates'}${progress.source_eta_seconds != null ? ` · about ${Math.ceil(progress.source_eta_seconds / 60)} min remaining` : progress.eta_seconds != null ? ` · about ${Math.ceil(progress.eta_seconds / 60)} min remaining` : progress.source_chunks_total > 0 && (progress.source_sampled_chunks || 0) < 3 ? ' · collecting source chunk timing samples' : ' · estimating remaining time'}`)
       : '';
   const message = task?.reconnecting ? tr('正在重新连接，等待服务端确认盘点状态…', 'Reconnecting to check inventory status…') : state === 'running' && progress?.stage === 'page_discovery' ? tr('正在发现候选页面…', 'Discovering candidate pages…') : state === 'running' ? (['summarizing', 'merging', 'image_plan'].includes(progress?.stage) ? `${scope}${runningDetail}` : tr(`正在分析源码 · ${scope}${runningDetail}`, `Analyzing source · ${scope}${runningDetail}`))
-    : state === 'incomplete' ? (task?.detail || ws.project?.inventory_job?.detail || tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`))
+    : state === 'incomplete' && failedCount && !incompleteCount ? tr(`深度分析未能完成，${failedCount} 个候选失败。请检查下方列表并重新盘点。`, `Analysis incomplete for ${failedCount} candidates. Check the list and retry.`)
+    : state === 'incomplete' ? tr(`已返回 ${incompleteCount} 个不完整候选${failedCount ? `，另有 ${failedCount} 个候选失败` : ''}；已读事实和缺失区间见上方列表。`, `${incompleteCount} incomplete candidate(s) returned${failedCount ? `; ${failedCount} candidate(s) failed` : ''}. Verified facts and missing ranges are listed above.`)
     : state === 'cancelled' ? tr(`已中断 · 已完成 ${task?.progress?.completed || 0}/${task?.progress?.total || 0} 个候选，已完成内容已保留。`, `Interrupted · ${task?.progress?.completed || 0}/${task?.progress?.total || 0} candidates complete; completed results were kept.`)
     : state === 'error' ? tr('盘点未完成', 'Inventory did not complete')
     : state === 'discovered' ? discoveryMessage(ws.project)
@@ -669,22 +669,14 @@ function renderInventoryStatus() {
     : ws.project ? tr('尚未盘点。请选择分析范围并启动。', 'Not yet analyzed. Choose a scope and start the inventory.')
     : tr('连接项目后，选择分析范围并启动盘点。', 'Connect a project, choose an analysis scope, and start the inventory.');
   const briefFailed = state === 'ready' && ws.project?.analysis?.design_brief_status === 'failed';
-  const titleError = state === 'error' && /^模型汇总候选第 \d+ 条，字段 title：/.test(task.error);
+  const titleError = state === 'error' && task.titleError;
   const error = titleError ? tr('未能补全候选标题。请重试，已有盘点结果和编辑内容均已保留。', 'A candidate title could not be filled in. Please retry. Your previous inventory and edits are preserved.')
-    : state === 'error' ? (() => {
-      const detail = typeof task.error === 'string' ? task.error.replace(/请重试[。！？]?/g, '').trim() : task.error;
-      return tr(`${detail} 可检查后重试；现有编辑内容仍保留。`, `${detail} Check the issue and retry. Existing edits are still available.`);
-    })()
+    : state === 'error' ? [task.error, tr('现有编辑内容仍保留。', 'Existing edits are still available.')].join(' ')
     : task?.stopError ? tr(`停止请求失败：${task.stopError}`, `Stop request failed: ${task.stopError}`)
     : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
   renderSourceTask(message);
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
-  const details = $('inventoryErrorDetails');
-  details.hidden = !titleError;
-  if (!titleError) details.open = false;
-  $('inventoryErrorDetailsLabel').textContent = tr('技术详情', 'Technical details');
-  $('inventoryErrorDetail').textContent = titleError ? task.error : '';
   $('retryDesignBriefFromInventory').classList.toggle('hidden', !briefFailed);
   $('stopAnalysis').onclick = async () => {
   const task = ws.analysisRun;
@@ -699,8 +691,8 @@ function renderInventoryStatus() {
   } catch (error) {
     if (task !== ws.analysisRun) return;
     task.state = 'running';
-    task.stopError = error.message;
-    $('briefsAnalysisError').textContent = tr(`未能停止盘点：${error.message}`, `Could not stop inventory: ${error.message}`);
+    task.stopError = userError(error);
+    $('briefsAnalysisError').textContent = tr(`未能停止盘点：${userError(error)}`, `Could not stop inventory: ${userError(error)}`);
   }
   renderInventoryStatus();
 };
@@ -739,7 +731,7 @@ function renderInventoryStatus() {
     const readCount = Object.values(files).reduce((total, file) => total + (file.read || []).length, 0);
     const missing = candidate.source_coverage?.missing_ranges || [];
     const ranges = missing.map(item => `${item.path} [${item.range[0]}, ${item.range[1]})`).join('、');
-    return node('li', candidate.analysis_error || `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
+    return node('li', `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
   });
   // Older inventory runs saved failed statuses on the selectable pages only.
   const failedCandidates = ws.project?.inventory_failed_candidates?.length ? ws.project.inventory_failed_candidates
@@ -750,7 +742,9 @@ function renderInventoryStatus() {
       `第 ${position} 页『${candidate.title}』（${candidate.path}）源码分析失败，可能影响该页面的流程梳理和出图覆盖。`,
       `Page ${position} “${candidate.title}” (${candidate.path}) could not be analyzed. This may affect workflow analysis and design image coverage for this page.`));
   });
-  const phaseGapRows = (ws.project?.inventory_gaps || []).map(gap => node('li', gap.detail || tr('盘点阶段未能完成。', 'An inventory stage did not complete.')));
+  const phaseGapRows = (ws.project?.inventory_gaps || []).map(gap => node('li', gap.kind === 'summary'
+    ? tr('部分摘要生成失败，请重新盘点。', 'Some summaries failed. Retry inventory.')
+    : tr('出图计划未完成，请重新盘点。', 'The image plan is incomplete. Retry inventory.')));
   incompleteRows.push(...failedRows, ...phaseGapRows);
   if (failedCount && !failedRows.length) incompleteRows.push(node('li', tr(`${failedCount} 个候选分析失败。`, `${failedCount} candidate(s) failed analysis.`)));
   const clean = state === 'ready' && pages.length > 0 && !missing && !incompleteRows.length;
@@ -831,7 +825,7 @@ $('selectAllPageTypes').onclick = async () => {
     }
   } catch (error) {
     failure = true;
-    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存内容单元选择：${error.message}`, `Could not save content-unit selections: ${error.message}`));
+    if (ws.project?.id === id) setSelectionStatus(tr(`未能批量保存内容单元选择：${userError(error)}`, `Could not save content-unit selections: ${userError(error)}`));
   } finally {
     ws.pageSelectionBusy = false;
     if (ws.project?.id === id) {
@@ -887,7 +881,7 @@ $('analyzeBtn').onclick = async () => {
   } catch (error) {
     if (ws.analysisRun === task) {
       ws.analysisRun = undefined;
-      ws.analysisOutcome = {owner: ws.project, state: 'error', error: error.message, disconnected: !error.status};
+      ws.analysisOutcome = {owner: ws.project, state: 'error', error: userError(error), disconnected: !error.status};
       views.workspace.renderWorkspace();
     }
     return;
@@ -917,7 +911,7 @@ function renderSourceTask(message) {
     : task ? [tr('正在核查源码', 'Checking source'), detail, task.stopError, tr('完成后解锁文档操作。', 'Editing unlocks when complete.')].filter(Boolean).join(' · ')
     : disconnected ? outcome.error
     : project.analysis?.inventory_confirmed === false ? tr('请返回盘点确认页面范围。', 'Confirm page scope in Inventory.')
-    : pending || failed ? [partial, outcome?.error || project.inventory_job?.detail, tr('源码核查未完成，请重试或返回盘点调整范围。', 'Source check incomplete. Retry or adjust scope.')].filter(Boolean).join(' ')
+    : pending || failed ? [partial, outcome?.error, tr('源码核查未完成，请重试或返回盘点调整范围。', 'Source check incomplete. Retry or adjust scope.')].filter(Boolean).join(' ')
     : !project.analysis?.inventory_confirmed ? tr('请返回盘点确认范围。', 'Confirm scope in Inventory.')
     : tr('✓ 源码核查完成。', '✓ Source checked. ') + next;
   if (reading && !loadingClock) {
@@ -972,7 +966,7 @@ async function watchInventory(task, previousPages = task.previousPages || []) {
   try {
     while (current()) {
       if (Date.now() - lastChange >= 300000 || Date.now() - started >= 1920000) {
-        throw new Error(tr('核查长时间未更新，请重连确认后台状态。', 'No recent progress. Reconnect to check status.'));
+        throw new UserError(tr('核查长时间未更新，请重连确认后台状态。', 'No recent progress. Reconnect to check status.'));
       }
       let job;
       try {
@@ -999,7 +993,7 @@ async function watchInventory(task, previousPages = task.previousPages || []) {
         task.reconnecting = false;
       } catch {
         if (!current()) return;
-        if (++failures >= 4) throw new Error(tr('连续四次无法获取进度，后台可能仍在运行，请重连。', 'Four failed checks. Reconnect to check the job.'));
+        if (++failures >= 4) throw new UserError(tr('连续四次无法获取进度，后台可能仍在运行，请重连。', 'Four failed checks. Reconnect to check the job.'));
         task.reconnecting = true;
       }
       renderInventoryStatus();
@@ -1007,7 +1001,7 @@ async function watchInventory(task, previousPages = task.previousPages || []) {
     }
     if (current()) {
       const data = await inventoryRead(`/projects/${enc(id)}`);
-      if (data.id !== id || data.inventory_job?.status === 'running') throw new Error(tr('请重连核对任务状态。', 'Reconnect to check status.'));
+      if (data.id !== id || data.inventory_job?.status === 'running') throw new UserError(tr('请重连核对任务状态。', 'Reconnect to check status.'));
       if (current()) {
         const newPageIds = new Set((data.pages || []).map(page => page.id));
         const removedPages = previousPages.filter(page => page.id && !newPageIds.has(page.id));
@@ -1020,7 +1014,7 @@ async function watchInventory(task, previousPages = task.previousPages || []) {
       }
     }
   } catch (error) {
-    if (current()) ws.analysisOutcome = {owner: ws.project, state: 'error', disconnected: true, error: error.message};
+    if (current()) ws.analysisOutcome = {owner: ws.project, state: 'error', disconnected: true, error: userError(error)};
   } finally {
     clearInterval(timer);
     if (current()) {

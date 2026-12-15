@@ -1,9 +1,9 @@
-import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
+import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=113';
+  button, run, views} from './core.js?v=114';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=113';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=113';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=114';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=114';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -140,7 +140,7 @@ function setDesignScenario(scenario) {
 $('designScenarioNew').onchange = () => { setDesignScenario('new'); setDesignMode('create'); };
 $('generateDesignDirections').onclick = () => run($('generateDesignDirections'), async () => {
   const pageId = $('designTarget').value;
-  if (!pageId || !ws.project?.pages.find(page => page.id === pageId)?.document?.trim()) throw new Error(tr('请先选择目标页面并保存页面简报。', 'Select a target page and save its brief first.'));
+  if (!pageId || !ws.project?.pages.find(page => page.id === pageId)?.document?.trim()) throw new UserError(tr('请先选择目标页面并保存页面简报。', 'Select a target page and save its brief first.'));
   const control = $('generateDesignDirections');
   control.textContent = tr('生成设计方向', 'Generate design directions');
   notice($('designDirectionsStatus'), tr('正在生成设计方向…', 'Generating design directions…'));
@@ -155,15 +155,15 @@ $('generateDesignDirections').onclick = () => run($('generateDesignDirections'),
   try {
     result = await api(`/projects/${enc(ws.project.id)}/design-directions`, {...json('POST', {page_id: pageId, language: ws.language}), signal: controller.signal}, 'text');
     if (!Array.isArray(result?.directions) || !result.directions.length) {
-      throw new Error(tr('没有收到可用的设计方向。', 'No usable directions were returned.'));
+      throw new UserError(tr('没有收到可用的设计方向。', 'No usable directions were returned.'));
     }
   } catch (error) {
     if (context !== ws.directionContext) return;
     control.textContent = tr('重试生成设计方向', 'Retry generating directions');
-    if (controller.signal.aborted) throw new Error(tr('已取消生成设计方向。', 'Direction generation canceled.'));
+    if (controller.signal.aborted) throw new UserError(tr('已取消生成设计方向。', 'Direction generation canceled.'));
     const reason = error instanceof TypeError ? tr('网络连接中断，请检查连接。', 'Check your network connection.')
-      : error.status === 502 && !error.detail ? tr('模型服务暂时无法响应。', 'The model service is unavailable.') : error.message;
-    throw new Error(tr(`设计方向生成失败：${reason}`, `Could not generate directions: ${reason}`));
+      : error.status === 502 && !error.detail ? tr('模型服务暂时无法响应。', 'The model service is unavailable.') : userError(error);
+    throw new UserError(tr(`设计方向生成失败：${reason}`, `Could not generate directions: ${reason}`));
   } finally {
     clearTimeout(waitTimeout);
     if (ws.directionWaitTimeout === waitTimeout) ws.directionWaitTimeout = undefined;
@@ -636,7 +636,7 @@ function renderOrphanDesignArchive() {
         else if (restore && stage === 'design') $('designHint').focus({preventScroll: true});
       } catch (error) {
         if (ws.project === owner) {
-          views.delivery.implementationText('designLinkFeedback', tr(`重新关联失败：${error.message}`, `Relinking failed: ${error.message}`));
+          views.delivery.implementationText('designLinkFeedback', tr(`重新关联失败：${userError(error)}`, `Relinking failed: ${userError(error)}`));
           link.textContent = tr('重试关联', 'Retry relinking');
         }
       } finally {
@@ -1016,7 +1016,7 @@ function renderDesignTask() {
     const row = node('li', '');
     row.dataset.failedPage = page.id;
     row.tabIndex = -1;
-    row.append(node('span', tr(`${page.title}：${failure.reason}`, `${page.title}: ${failure.reason}`)));
+    row.append(node('span', `${page.title}：${userError(failure.reason)}`));
     const locate = node('button', tr('定位内容单元', 'Locate content unit'), 'quiet');
     locate.type = 'button';
     locate.dataset.failureControl = `locate:${page.id}`;
@@ -1135,7 +1135,7 @@ async function generateDesign(payload = ws.project && designPayload()) {
     failed = true;
     if (ws.project?.id === id) {
       ws.designFailure = {projectId: id, pageId: payload.page_id, baseId: payload.base_artifact_id};
-      designFailures.set(payload.page_id, {payload, reason: error.message});
+      designFailures.set(payload.page_id, {payload, reason: userError(error)});
     }
   } finally {
     const outcome = base ? (failed ? tr('细修失败', 'Refinement failed') : tr('细修完成', 'Refinement complete'))
@@ -1170,7 +1170,7 @@ $('importDesign').onchange = async () => {
   } catch (error) {
     if (ws.project?.id === payload.project_id) {
       feedback().dataset.state = 'error';
-      notice(feedback(), tr(`导入「${page.title}」的 ${file.name} 失败：${error.message}。请重新选择图片后重试。`, `Could not import ${file.name} into “${page.title}”: ${error.message}. Choose an image to retry.`));
+      notice(feedback(), tr(`导入「${page.title}」的 ${file.name} 失败：${userError(error)}。请重新选择图片后重试。`, `Could not import ${file.name} into “${page.title}”: ${userError(error)}. Choose an image to retry.`));
     }
   } finally {
     ws.designImportJob = undefined;
@@ -1195,8 +1195,9 @@ function addDesignVersion(payload, artifact) {
 function designFailureMessage(title, action, reason, progress, image = true) {
   const advice = image ? tr('请核对或更换图片模型，或稍后重试。', 'Check or change the image model, or retry later.')
     : tr('请检查文档和文本模型，或稍后重试。', 'Check the brief and text model, or retry later.');
-  return tr(`「${title}」${action}失败 · 已完成 ${progress} · ${reason} ${advice}`,
-    `${action} failed for “${title}” · Completed ${progress} · ${reason} ${advice}`);
+  const message = userError(reason);
+  return tr(`「${title}」${action}失败 · 已完成 ${progress} · ${message} ${advice}`,
+    `${action} failed for “${title}” · Completed ${progress} · ${message} ${advice}`);
 }
 function batchFailureMessage(run) {
   const plan = imagePlanFor(ws.project);
@@ -1280,7 +1281,7 @@ async function runDesignBatch() {
   } catch (e) {
     if (ws.project?.id !== owner.id || ws.project.analysis?.plan_id !== a.plan_id) return;
     if (submitted && (!e.status || e.status >= 500)) watchPlan(owner.id, a.plan_id, true);
-    else submissionError = e.message;
+    else submissionError = userError(e);
   } finally {
     ws.submittingPlan = undefined;
     views.workspace.renderAvailability();

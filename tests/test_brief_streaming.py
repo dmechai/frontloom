@@ -57,6 +57,9 @@ class BriefStreamingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, 'make_document', document), self.assertRaises(app.HTTPException) as error:
             await app.run_page_brief_job('job', 'p', 'page', None, app.BriefInput())
         self.assertEqual(error.exception.status_code, 502)
+        self.assertNotIn('RemoteProtocolError', error.exception.detail)
+        self.assertNotIn('connection closed', error.exception.detail)
+        self.assertIn('重试', error.exception.detail)
         self.assertFalse(hasattr(app, 'brief_streaming'))
         rows = self.finished()
         self.assertEqual([r['stage'] for r in rows], ['relay', 'relay', 'page_document', 'page_document_job'])

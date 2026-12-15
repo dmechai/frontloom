@@ -844,6 +844,17 @@ async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[st
     return {"status": "running"}
 
 
+def inventory_failure_message(detail):
+    text = str(detail)
+    if '超时' in text or 'timeout' in text.lower():
+        return '盘点响应超时，请检查模型设置后重试。'
+    if '候选' in text:
+        return '候选识别失败，请重试。'
+    if '源码' in text or '权限' in text:
+        return '无法完成盘点，请核对源码目录与读取权限后重试。'
+    return '盘点未完成，请检查模型设置和项目目录后重试。'
+
+
 async def run_analysis_job(payload: AnalyzeInput, request: Request, version=None, *, selected=False) -> dict[str, Any]:
     try:
         if selected:
@@ -863,11 +874,11 @@ async def run_analysis_job(payload: AnalyzeInput, request: Request, version=None
     except asyncio.CancelledError:
         return {"status": "cancelled", "progress": analysis_progress.get((workspace_data(), payload.project_id), {})}
     except HTTPException as exc:
-        return {"status": "failed", "detail": str(exc.detail)}
-    except Exception as exc:
+        return {"status": "failed", "detail": inventory_failure_message(exc.detail)}
+    except Exception:
         analysis_progress.get((workspace_data(), payload.project_id), {}).update(status="failed", stage="failed")
         logging.getLogger(__name__).exception("Page analysis job failed")
-        return {"status": "failed", "detail": f"分析任务内部错误：{exc.__class__.__name__}。请联系服务管理员查看日志。"}
+        return {"status": "failed", "detail": "盘点未完成，请稍后重试或联系管理员。"}
 
 
 @app.get("/api/analyze/jobs/{project_id}")
@@ -902,11 +913,10 @@ def inventory_status(project_id, project):
             return {"status": "incomplete", "detail": saved.get("detail"),
                     "incomplete_count": len(candidates), "failed_count": saved.get("failed_count", 0),
                     "progress": analysis_progress.get(owner, {})}
-        return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
+    if saved.get("state") in ("running", "failed", "incomplete"):
+        return {"status": "failed", "detail": inventory_failure_message(saved['detail']) if saved.get('detail') else "上次盘点已中断。"}
     if saved.get("state") == "discovered":
         return {"status": "discovered", "detail": "已发现候选，尚未完成源码分析。"}
-    if saved.get("state") in ("running", "failed"):
-        return {"status": "failed", "detail": saved.get("detail") or "上次盘点已中断。"}
     return {"status": "ready" if saved.get("state") in ("ready", "empty") or
             project.get("analysis", {}).get("scope") else "idle"}
 
@@ -1353,17 +1363,17 @@ async def logged_inventory(payload, request, row, *, version=None):
         return {"status": "cancelled", "progress": analysis_progress.get(owner, {})}
     except HTTPException as exc:
         if version:
-            publish_analysis(pid, version, state='failed', detail=str(exc.detail))
+            publish_analysis(pid, version, state='failed', detail=inventory_failure_message(exc.detail))
             raise
         analysis_progress.get(owner, {}).update(status="failed", stage="failed")
-        store(pid, {"source_read_status": {"state": "failed", "detail": str(exc.detail)}})
+        store(pid, {"source_read_status": {"state": "failed", "detail": inventory_failure_message(exc.detail)}})
         raise
     except Exception as exc:
         if version:
             publish_analysis(pid, version, state='failed', detail='分析未完成，请重试。')
             raise
         run.log(stage="failed", error_type=type(exc).__name__)
-        detail = f"页面分析服务内部错误：{type(exc).__name__}。既有盘点和编辑未替换。"
+        detail = "盘点未完成，请稍后重试。既有盘点和编辑未替换。"
         store(pid, {"source_read_status": {"state": "failed", "detail": detail}})
         raise HTTPException(502, detail) from exc
     finally:
@@ -1431,6 +1441,14 @@ def begin_plan_text_part(part, total=None):
     store(project_id, {'plan_run': run})
 
 
+def image_failure_message(reason):
+    if re.search(r'超时|524|timeout', str(reason), re.I):
+        return '当前生成步骤已超时，请重试剩余设计图。'
+    if '中断' in str(reason):
+        return '生成中断，请重试剩余设计图。'
+    return '生成未完成，请检查文档和模型设置后重试剩余设计图。'
+
+
 def fail_plan(project_id, run, reason):
     errors = run.setdefault('errors', {})
     key = str(run['current'] - 1) if run.get('current') else 'prepare'
@@ -1449,7 +1467,7 @@ def reconcile_plan(project_id, run, *, persist=True):
         reason = '当前生成步骤已超时，请重试剩余设计图。'
     else:
         return run
-    reason = run.get('failure_reason') or next(iter((run.get('errors') or {}).values()), reason)
+    reason = image_failure_message(run.get('failure_reason') or next(iter((run.get('errors') or {}).values()), reason))
     if not persist:
         return run | {'status': 'failed', 'failure_reason': reason}
     fail_plan(project_id, run, reason)
@@ -1672,9 +1690,7 @@ async def execute_image_plan(project_id, plan, run, request, payload):
         store(project_id, {'plan_run': run})
     except (Exception, asyncio.CancelledError) as exc:
         if plan_jobs.get(job_key(project_id)) is asyncio.current_task():
-            reason = str(exc.detail) if isinstance(exc, HTTPException) else (
-                '当前生成步骤已超时，请重试剩余设计图。' if isinstance(exc, TimeoutError) else '生成中断，请重试剩余设计图。')
-            fail_plan(project_id, run, reason)
+            fail_plan(project_id, run, image_failure_message('超时' if isinstance(exc, TimeoutError) else exc))
     finally:
         jobs.discard(plan_jobs, job_key(project_id), asyncio.current_task())
 
@@ -1682,7 +1698,11 @@ async def execute_image_plan(project_id, plan, run, request, payload):
 @app.get('/api/projects/{project_id}/image-plan/status')
 async def plan_run_status(project_id: str):
     run = project_record(project_id).get('plan_run') or {}
-    return reconcile_plan(project_id, run, persist=False)
+    result = reconcile_plan(project_id, run, persist=False)
+    if result.get('status') != 'failed':
+        return result
+    return result | {'failure_reason': image_failure_message(result.get('failure_reason')),
+                     'errors': {key: image_failure_message(value) for key, value in (result.get('errors') or {}).items()}}
 
 
 @app.post('/api/projects/{project_id}/image-plan/cancel')
@@ -2057,12 +2077,19 @@ def accepted_page_brief(job_id: str) -> JSONResponse:
 async def run_page_brief_job(job_id: str, project_id: str, page_id: str, request: Request,
                              payload: BriefInput) -> dict[str, str]:
     brief_task_id.set(job_id)
-    with run_span('设计文档', project_id, 'page_document_job', page_id=page_id, job_id=job_id):
-        try:
+    try:
+        with run_span('设计文档', project_id, 'page_document_job', page_id=page_id, job_id=job_id):
             async with asyncio.timeout(PAGE_BRIEF_JOB_SECONDS):
                 return await make_document(project_id, page_id, request, payload)
-        except TimeoutError as exc:
-            raise HTTPException(504, "简报生成超过等待时间，请重试。") from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, "简报生成超过等待时间，请重试。") from exc
+    except HTTPException as exc:
+        # Let run_span record the transport cause before mapping it to a public message.
+        if exc.status_code < 500:
+            raise
+        if '待复核' in str(exc.detail):
+            raise HTTPException(exc.status_code, '已同步最新源码，但简报生成失败；原简报待复核，请重新生成。') from exc
+        raise HTTPException(exc.status_code, '简报生成未完成，请核对模型设置后重试。') from exc
 
 
 @app.post("/api/pages/{project_id}/{page_id}/document")
@@ -2373,11 +2400,9 @@ async def make_document(project_id: str, page_id: str, request: Request, payload
                 persisted = persist_refreshed_page_source(project_id, project, page, page_id, refreshed_fields)
                 if persisted:
                     status_code = exc.status_code if isinstance(exc, HTTPException) else 502
-                    detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
-                    suffix = f"（{detail}）" if detail else ""
                     raise HTTPException(
                         status_code,
-                        f"已同步最新源码，但简报生成失败{suffix}；原简报已保留并标记为待复核，点击「重新生成本页简报」重试可跳过重复读码。",
+                        "已同步最新源码，但简报生成失败；原简报已保留并标记为待复核，点击「重新生成本页简报」重试可跳过重复读码。",
                     ) from exc
             raise
         if index is not None and root is not None:
@@ -2573,18 +2598,14 @@ async def request_design_image(url: str, *, diagnostics=None, **kwargs: Any) -> 
             response = await relay_request('POST', url, 300, check_status=False, **kwargs)
             status = attempt['status'] = response.status_code
         except HTTPException as exc:
-            if number:
-                raise HTTPException(exc.status_code, f'首次 HTTP {first}，重试失败：{exc.detail}') from exc
-            raise
+            raise HTTPException(exc.status_code, '图片模型连接失败，请检查模型设置或稍后重试。') from exc
         finally:
             attempt['elapsed_ms'] = round((time.monotonic() - started) * 1000)
         if number and status >= 400:
-            reason = '暂无可用账号，可能正在冷却' if 'no available compatible accounts' in response.text.lower() else '上游请求失败'
-            raise HTTPException(504 if status == 504 else 502,
-                                f'图片模型首次 HTTP {first}，已自动重试 1 次，HTTP {status}（{reason}）。')
+            reason = '暂无可用账号' if 'no available compatible accounts' in response.text.lower() else '服务暂时不可用'
+            raise HTTPException(504 if status == 504 else 502, f'图片模型{reason}，自动重试未成功，请稍后再试。')
         if status not in transient:
             break
-        first = status
         attempt['wait_seconds'] = image_retry_delay(response)
         await asyncio.sleep(attempt['wait_seconds'])
         if 'files' in kwargs:
@@ -2592,8 +2613,9 @@ async def request_design_image(url: str, *, diagnostics=None, **kwargs: Any) -> 
     if 400 <= status < 500:
         reason = ('鉴权失败，请核对密钥与模型权限' if status in {401, 403} else
                   '请求受限，请检查额度或稍后重试' if status == 429 else '请求被拒绝，请核对接口、模型与参数')
-        raise HTTPException(422, f'图片模型{reason}（HTTP {status}）。')
-    check_relay_response(response)
+        raise HTTPException(422, f'图片模型{reason}。')
+    if not response.is_success:
+        raise HTTPException(504 if status == 524 else 502, '图片模型服务暂时不可用，请稍后重试。')
     return response
 
 
@@ -3100,10 +3122,15 @@ async def plan_implementation(
     project_id: str, request: Request, payload: ImplementationPlanInput | None = None,
 ) -> dict[str, Any]:
     options = payload or ImplementationPlanInput()
-    return await generate_implementation_plan(
-        project_id, channel(request, "text"), page_ids=options.page_ids,
-        shared_file_policy=options.shared_file_policy,
-    )
+    try:
+        return await generate_implementation_plan(
+            project_id, channel(request, "text"), page_ids=options.page_ids,
+            shared_file_policy=options.shared_file_policy,
+        )
+    except HTTPException as exc:
+        if exc.status_code < 500:
+            raise
+        raise HTTPException(exc.status_code, implementation_error_advice(str(exc.detail))) from exc
 
 
 implementation_generation_locks: dict[tuple[Path, str], asyncio.Lock] = {}
@@ -3307,7 +3334,7 @@ async def logged_implementation_plan(
                         break
                     except HTTPException as exc:
                         if "upstream relay returned http" in str(exc.detail).lower():
-                            raise HTTPException(422, f"The upstream relay rejected the complete source context: {exc.detail}") from exc
+                            raise HTTPException(422, "文本模型拒绝本次请求，请检查模型设置或减少选中页面。") from exc
                         if exc.status_code not in {409, 422, 502}:
                             raise
                         last_error = str(exc.detail)
@@ -3325,6 +3352,7 @@ async def logged_implementation_plan(
                         unit['error'] = last_error
                 implementation_log("page_attempt", attempt=attempt + 1, parse_result="accepted" if page_changes is not None else "rejected", elapsed_ms=round((time.monotonic() - page_started) * 1000))
                 if attempt == 1:
+                    # Internal diagnostic for the generation run; the job boundary maps it to fixed advice.
                     raise HTTPException(502, f"页面「{page['title']}」经过 2 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
                 # Keep retry context compact: never re-inject 30 KB of rejected JSON into history.
                 messages = [
@@ -3649,37 +3677,29 @@ async def logged_implementation_plan(
 
 def implementation_error_advice(detail: str) -> str:
     lowered = detail.lower()
-    if "模型服务地址返回 404" in detail:
-        return "解决办法：检查文本模型设置中的 endpoint 是否填写正确，以及所选协议是否与服务商兼容。"
-    if "模型服务鉴权失败（401）" in detail:
-        return "解决办法：检查文本模型 API key 是否有效、是否有权限，并确认 endpoint 和协议设置正确。"
-    if "模型服务请求过于频繁（429）" in detail:
-        return "解决办法：等待服务商限流解除后重试；如持续发生，请检查账户额度或降低请求频率。"
-    if "模型服务暂时不可用" in detail:
-        return "解决办法：稍后重试并检查服务商状态；若持续失败，请检查文本模型 endpoint 和协议。"
-    if "模型服务拒绝请求" in detail:
-        return "解决办法：检查文本模型 endpoint、协议和请求配置是否符合服务商要求。"
-    if "upstream relay rejected the complete source context" in lowered:
-        return "Front Loom 未按应用字节预算截断源码；上游中继拒绝了完整上下文请求。请检查模型服务商的上下文/token 上限或中继请求体限制，必要时换用上下文更大的模型或减少本次选中页面。"
-    if "required source evidence is unavailable in project inventory" in lowered:
-        return "页面引用的源码文件未出现在当前可读取的项目源码清单中。请检查路径、挂载和源码盘点；应用不会按字节预算截断或省略文件。未通过的方案不会写入文件。"
+    if '超时' in detail or any(term in lowered for term in ('timed out', 'timeout', '524')):
+        return '文本模型响应超时，请稍后重试或换用可用的模型。'
+    if '429' in detail or 'rate limit' in lowered:
+        return '文本模型请求过于频繁，请稍后重试或核对账户额度。'
+    if '文本模型拒绝' in detail or 'upstream relay rejected' in lowered:
+        return '文本模型拒绝本次请求，请检查模型设置或减少选中页面。'
+    if 'required source evidence' in lowered:
+        return '无法读取页面所需的源码，请检查目录权限并重新盘点。'
     if any(term in lowered for term in ("changed since", "source changed", "过期", "源码已变化")):
         return "解决办法：重新打开项目并重新生成方案；生成期间不要编辑这些源码文件。"
     if any(term in lowered for term in ("writable_project_roots", "read-only", "目录未开放写入")):
         return "解决办法：在可信项目目录中重新连接，并明确勾选写入权限；不要开放整个服务器目录。"
-    if any(term in lowered for term in ("upstream relay interrupted", "中断了模型生成", "capacity exhausted", "overloaded", "rate limit")):
-        return "解决办法：这是上游模型/中继中断生成，不是项目源码错误。等待服务商恢复，或切换到支持流式输出且当前可用的模型；若重复发生，请将错误中的上游原因发给中继服务商排查。"
-    if any(term in lowered for term in ("relay", "upstream", "524", "503", "502", "timeout", "超时", "连接模型")):
-        return "解决办法：检查模型设置中的 endpoint、协议和模型状态；若上游持续超时，换用可用且支持读图的模型后重试。"
+    if any(term in lowered for term in ('syntax', '语法')):
+        return '代码方案存在语法错误，请核对源码后重新生成。'
+    if any(term in lowered for term in ('relay', 'upstream', '503', '502', '模型服务', '连接模型', 'overloaded', 'capacity exhausted', '中断了模型生成')):
+        return '文本模型服务暂时不可用，请稍后重试或检查模型设置。'
     if any(term in lowered for term in ("permission", "权限", "directory")):
         return "解决办法：确认目标文件可写，且项目位于已配置的可写根目录内。"
     if any(term in lowered for term in ("confirmed designs changed", "approve a current design", "确认稿发生变化")):
         return "解决办法：检查功能文档与确认稿；如有更新，请重新确认设计并生成新方案。"
-    if any(term in lowered for term in ("syntax", "syntaxerror", "语法")):
-        return "解决办法：检查提示中的文件和语法错误，然后重新生成方案；也可先修复源码中的现存错误。"
     if any(term in lowered for term in ("无法匹配源码", "could not be matched", "old text", "path is not in supplied")):
         return "解决办法：确认源码未在生成期间变化后重试；若重复发生，检查模型是否支持精确代码编辑。"
-    return "解决办法：按错误详情检查项目路径、写入权限、确认稿和模型设置。修正后重新尝试；失败操作不会写入文件。"
+    return "代码方案未通过校验，请核对生成依据后重新生成。"
 
 
 def implementation_job_key(project_id: str) -> tuple[Path, str, str]:
@@ -3736,24 +3756,10 @@ async def run_implementation_job(
         )}
     except HTTPException as exc:
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
-        detail = str(exc.detail)
-        upstream = re.fullmatch(r"The upstream relay returned HTTP (\d+)\. Check the API Key, endpoint and protocol\.", detail)
-        if upstream:
-            status = int(upstream.group(1))
-            if status == 404:
-                detail = f"模型服务地址返回 404，请检查文本模型 endpoint 和协议。原始错误：{detail}"
-            elif status == 401:
-                detail = f"模型服务鉴权失败（401），请检查文本模型 API key 和 endpoint。原始错误：{detail}"
-            elif status == 429:
-                detail = f"模型服务请求过于频繁（429），请稍后重试或检查账户额度。原始错误：{detail}"
-            elif status >= 500:
-                detail = f"模型服务暂时不可用（HTTP {status}），请稍后重试并检查 endpoint 和协议。原始错误：{detail}"
-            else:
-                detail = f"模型服务拒绝请求（HTTP {status}），请检查文本模型 endpoint、协议和 API key。原始错误：{detail}"
-        return {"status": "failed", "detail": f"{detail}\n\n{implementation_error_advice(detail)}"}
+        return {"status": "failed", "detail": implementation_error_advice(str(exc.detail))}
     except Exception:
         logging.getLogger(__name__).exception("Implementation generation failed")
-        return {"status": "failed", "detail": "The server could not generate a code proposal."}
+        return {"status": "failed", "detail": "方案生成未完成，请稍后重试或联系管理员。"}
     finally:
         implementation_task_context.reset(token)
 

@@ -1,8 +1,8 @@
-import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=113';
-import {briefKey, planActive} from './inventory.js?v=113';
+import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=114';
+import {briefKey, planActive} from './inventory.js?v=114';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=113';
+  generateDesign} from './design.js?v=114';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -267,7 +267,7 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
     : views.design.imageBlock([page]) || (!views.workspace.serverModelConfigured('image') && !relayReady('image') ? tr('图片模型未就绪，请查看模型设置。', 'The image model is unavailable. Check Model settings.') : '');
   regeneration.disabled = Boolean(generationBlock);
   views.delivery.implementationText('reviewGenerationHelp', generationBlock);
-  views.delivery.implementationText('reviewGenerationState', active ? $('generationProgressText').textContent : failure ? tr(`生成失败：${failure.reason}`, `Generation failed: ${failure.reason}`) : '');
+  views.delivery.implementationText('reviewGenerationState', active ? $('generationProgressText').textContent : failure ? tr(`生成失败：${userError(failure.reason)}`, `Generation failed: ${userError(failure.reason)}`) : '');
 }
 
 function submitDesignApproval(projectId, itemId, revision, signal) {
@@ -279,10 +279,10 @@ function submitDesignApproval(projectId, itemId, revision, signal) {
 
 async function checkReviewApproval(projectId, decision) {
   const data = await api(`/projects/${enc(projectId)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
-  if (String(data.id) !== String(projectId) || !Array.isArray(data.artifacts)) throw new Error(tr('批准记录不可用。', 'Approval records are unavailable.'));
+  if (String(data.id) !== String(projectId) || !Array.isArray(data.artifacts)) throw new UserError(tr('批准记录不可用。', 'Approval records are unavailable.'));
   const records = data.artifacts.filter(item => item.page_id === decision.pageId);
   const saved = records.find(item => item.id === decision.itemId);
-  if (!saved || typeof saved.approved !== 'boolean') throw new Error(tr('未找到可核查的版本记录。', 'No verifiable version record was found.'));
+  if (!saved || typeof saved.approved !== 'boolean') throw new UserError(tr('未找到可核查的版本记录。', 'No verifiable version record was found.'));
   if (ws.project?.id === projectId) {
     for (const local of pageDesigns(decision.pageId)) {
       const record = records.find(item => item.id === local.id);
@@ -332,7 +332,7 @@ async function approveVersionFromReview() {
         verified = await checkReviewApproval(projectId, decision);
       } catch (error) {
         decision.state = 'unknown';
-        decision.reason = tr(`未能确认 ${decision.version} 的批准结果：${error.message}`, `Could not verify approval of ${decision.version}: ${error.message}`);
+        decision.reason = tr(`未能确认 ${decision.version} 的批准结果：${userError(error)}`, `Could not verify approval of ${decision.version}: ${userError(error)}`);
         return;
       }
     }
@@ -340,7 +340,7 @@ async function approveVersionFromReview() {
     decision.reason = verified ? '' : tr(`批准未完成。记录未显示 ${decision.version} 已按提交的简报版本获批。`, `Approval did not complete. The record does not show ${decision.version} approved for the submitted brief revision.`);
   } catch (error) {
     decision.state = 'failed';
-    decision.reason = tr(`批准 ${decision.version} 失败：${error.message}`, `Could not approve ${decision.version}: ${error.message}`);
+    decision.reason = tr(`批准 ${decision.version} 失败：${userError(error)}`, `Could not approve ${decision.version}: ${userError(error)}`);
   } finally {
     ws.approvalBusy = false;
     if (ws.project?.id === projectId) {
