@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, confirmedImplementationScopes, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=109';
-import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=109';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=110';
+import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=110';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, imageURL, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=109';
-import {reviewBriefVersion} from './review.js?v=109';
+  renderArtifacts} from './design.js?v=110';
+import {reviewBriefVersion} from './review.js?v=110';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -702,14 +702,15 @@ function renderHandoff() {
     : ws.config?.deployment_enabled !== false && Boolean(ws.implementationReceipt?.deployment_token);
   const selfDeploy = deployInfo?.target === '8795';
   const review = selfDeploy && deployInfo.review;
-  const canDeploy = Boolean(deployEnabled && ws.implementationReceipt?.deployment_token && (!selfDeploy || ws.implementationReceipt.preview_hashes));
+  const canDeploy = Boolean(deployEnabled && ws.implementationReceipt?.deployment_token && (!selfDeploy || (deployInfo.worker_ready && ws.implementationReceipt.preview_hashes)));
   const deployReason = deployInfo?.reason || (ws.config?.deployment_enabled === false ? 'disabled' : deployEnabled ? 'ready' : 'unknown');
   const deployState = !ws.project ? 'neutral' : canDeploy ? 'ready' : deployEnabled ? 'pending' : 'disabled';
   const deployText = !ws.project ? ''
+    : deployReason === 'preview_owner_mismatch' ? tr('8795 尚未授权当前工作区或项目。请让运维核对工作区指纹和项目 ID，无需重新写回。', 'Ask operations to verify the workspace fingerprint and project ID for 8795. No rewrite needed.')
     : selfDeploy && !deployInfo.worker_ready ? tr('8795 的持久发布目录尚未就绪，请联系运维。', '8795 release storage is unavailable.')
     : selfDeploy && deployReason === 'readonly' ? tr('当前项目只读，不能部署到 8795。', 'This project is read-only.')
     : selfDeploy && ws.implementationReceipt?.preview_unsupported ? tr('写回包含不支持的文件，8795 只能发布前端静态文件。', 'Only frontend assets can be published to 8795.')
-    : review ? tr('运维已核验这 6 个文件。请核对后确认一次性授权，确认不会立即部署。', 'Review these six files before authorizing one publication. Confirmation does not publish.')
+    : review ? tr('运维已核验写回文件。请核对清单，确认后将一次性部署到本工作区的 8795 首页。', 'Check the reviewed files before publishing once to your 8795 homepage.')
     : selfDeploy && deployReason === 'consumed' && deployInfo.status !== 'succeeded' ? tr('本次授权已使用，不能再次部署旧回执。', 'This one-time authorization has been used.')
     : selfDeploy && !canDeploy && ws.implementationReceipt && deployInfo.status !== 'succeeded' ? tr('旧回执缺少部署凭据或文件校验，不能直接发布到 8795。请保留源码，联系运维核验。', 'Legacy receipt lacks authorization or file checks. Keep the source and contact operations.')
     : selfDeploy && deployInfo.status === 'succeeded' ? tr('已部署。刷新原域名首页查看效果；在原域名打开 /?workbench=1 可返回新版工作台。', 'Published. Refresh the original homepage; use /?workbench=1 for the current workbench.')
@@ -723,7 +724,7 @@ function renderHandoff() {
           : deployReason === 'project_not_configured' ? tr('部署状态：当前项目未配置在线部署入口，写回源码后请在目标项目中手动验证或发布。', 'Deployment: not configured for this project. Verify or deploy in the target project after writing.')
             : tr('部署状态：当前环境未启用在线部署，写回源码后请按环境流程手动验证或发布。', 'Deployment: disabled in this environment. Verify or publish manually after writing to source.');
   implementationCondition('implementationDeployStatus', selfDeploy && deployInfo.status === 'failed' ? 'warning' : deployState, deployText);
-  $('deployImplementation').textContent = review ? tr('核对并授权一次', 'Review and authorize once') : selfDeploy ? tr('重新部署 8795', 'Redeploy 8795') : tr('重新部署当前项目', 'Redeploy current project');
+  $('deployImplementation').textContent = selfDeploy ? tr('重新部署 8795', 'Redeploy 8795') : tr('重新部署当前项目', 'Redeploy current project');
   $('openDeployment').classList.toggle('hidden', !selfDeploy || deployInfo.status !== 'succeeded');
   $('deployImplementation').classList.toggle('hidden', !canDeploy && !review);
   $('deployImplementation').disabled = Boolean(ws.deploymentJob);
@@ -1134,12 +1135,12 @@ $('implementationConfirmApply').onclick = async () => {
     );
     if (ws.project?.id !== projectId) return;
     ws.implementation = undefined;
-    ws.implementationReceipt = receipt;
+    ws.implementationReceipt = ws.project.write_receipt = receipt;
     if (ws.project.deployment?.target === '8795') {
       delete ws.project.deployment.review;
       ws.project.deployment.reason = 'ready';
       ws.project.deployment.status = undefined;
-      ws.project.deployment.enabled = Boolean(receipt.deployment_token);
+      ws.project.deployment.enabled = Boolean(ws.project.deployment.worker_ready && receipt.deployment_token);
       $('implementationDeployFeedback').classList.add('hidden');
     }
     try { localStorage.setItem(`frontloom-write:${projectId}`, JSON.stringify(receipt)); }
@@ -1152,26 +1153,27 @@ $('implementationConfirmApply').onclick = async () => {
     renderHandoff();
   }
 };
+$('openDeployment').onclick = () => { location.href = '/'; };
 $('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
+  if (ws.deploymentJob) return;
   const id = ws.project.id;
-  const receipt = ws.implementationReceipt;
+  let receipt = ws.implementationReceipt;
   const selfDeploy = ws.project.deployment?.target === '8795';
   const review = selfDeploy && ws.project.deployment.review;
   if (review) {
     const list = Object.entries(review.hashes).map(([path, hash]) => `${path} · ${hash.slice(0, 12)}`).join('\n');
-    const question = tr('确认以下 6 个文件的当前内容可在 8795 发布一次？不重新生成、不覆盖文件，也不会立即部署。', 'Authorize these six current files for one publication on 8795? This will not regenerate, overwrite or publish them.');
+    const question = tr('确认授权并立即部署以下已核验文件到本工作区的 8795 首页？不会重新生成或覆盖源码。', 'Authorize and publish these verified files to your 8795 homepage now? Source files will not be overwritten.');
     if (!await frontloomConfirm(`${question}\n\n${list}\n\nSHA-256: ${review.fingerprint}`)
         || ws.project?.id !== id || ws.implementationReceipt !== receipt || ws.project.deployment.review !== review) return;
     const signed = await api(`/implementation/${enc(id)}/confirm-preview`, json('POST', {fingerprint: review.fingerprint, confirmed: true}));
-    if (ws.project?.id !== id || ws.implementationReceipt !== receipt) return;
-    ws.implementationReceipt = ws.project.write_receipt = signed;
+    if (ws.project?.id !== id || ws.implementationReceipt !== receipt || ws.project.deployment.review !== review) return;
+    receipt = ws.implementationReceipt = ws.project.write_receipt = signed;
     Object.assign(ws.project.deployment, {enabled: true, reason: 'ready', review: undefined});
-    renderHandoff();
-    return;
+  } else {
+    const prompt = selfDeploy ? tr('将写回的前端发布到本工作区的 8795 首页？', 'Publish this frontend to your 8795 homepage?')
+      : tr(`重新部署当前项目「${ws.project.name}」？`, `Redeploy the current project “${ws.project.name}”?`);
+    if (!await frontloomConfirm(prompt) || ws.project?.id !== id || receipt !== ws.implementationReceipt) return;
   }
-  const prompt = selfDeploy ? tr('将写回的前端发布到本工作区的 8795 首页？', 'Publish this frontend to your 8795 homepage?')
-    : tr(`重新部署当前项目「${ws.project.name}」？`, `Redeploy the current project “${ws.project.name}”?`);
-  if (ws.deploymentJob || !await frontloomConfirm(prompt) || ws.project?.id !== id || receipt !== ws.implementationReceipt) return;
   const current = () => ws.project?.id === id && ws.implementationReceipt === receipt;
   const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: receipt.deployment_token})).catch(error => {
     if (!current()) return {};

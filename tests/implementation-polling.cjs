@@ -355,13 +355,23 @@ const validProposal = {
   assert.match($('implementationDeployStatus').textContent, /刷新原域名/);
 
   ws.implementationReceipt = {files: ['frontloom/static/style.css']};
+  project.deployment = {enabled: false, reason: 'preview_owner_mismatch'};
+  vm.runInContext('renderHandoff()', env);
+  assert.match($('implementationDeployStatus').textContent, /工作区指纹和项目 ID/);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
   project.deployment = {target: '8795', worker_ready: true, enabled: false,
     review: {fingerprint: 'approved', hashes: {'frontloom/static/style.css': 'verified'}}};
   vm.runInContext('renderHandoff()', env);
-  assert.equal($('deployImplementation').textContent, '核对并授权一次');
+  assert.equal($('deployImplementation').textContent, '重新部署 8795');
+  assert.equal($('deployImplementation').classList.contains('hidden'), false);
   const calls = [];
   env.api = async (path, options) => {
     calls.push(path);
+    if (path.endsWith('/deploy')) {
+      assert.equal(options.body.token, 'signed');
+      return {job: 'release'};
+    }
+    if (path === '/deployments/release') return {status: 'succeeded'};
     assert.equal(options.body.fingerprint, 'approved');
     assert.equal(options.body.confirmed, true);
     return {...ws.implementationReceipt, deployment_token: 'signed', preview_hashes: project.deployment.review.hashes, preview_review: 'approved'};
@@ -371,8 +381,11 @@ const validProposal = {
   assert.equal(calls.length, 0);
   env.frontloomConfirm = async text => text.includes('frontloom/static/style.css') && text.includes('approved');
   await $('deployImplementation').onclick();
-  assert.deepEqual(calls, [`/implementation/${project.id}/confirm-preview`]);
-  assert.equal($('deployImplementation').textContent, '重新部署 8795');
+  assert.deepEqual(calls, [`/implementation/${project.id}/confirm-preview`, `/implementation/${project.id}/deploy`, '/deployments/release']);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.equal($('openDeployment').classList.contains('hidden'), false);
+  $('openDeployment').onclick();
+  assert.equal(env.location.href, '/');
   assert.equal(ws.implementationReceipt.deployment_token, 'signed');
 
   console.log('IMPLEMENTATION_POLLING_OK');

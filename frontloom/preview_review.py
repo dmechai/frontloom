@@ -4,21 +4,17 @@ from hashlib import sha256
 
 from . import preview_deployment as preview
 
-PROJECT = 'beb3e6218650'
-FILES = {preview.PREFIX + name for name in (
-    'index.html', 'style.css', 'workspace.js', 'inventory.js', 'review.js', 'briefs.js')}
-
 
 def review(project):
-    from .app import writable_root
+    from .app import settings, writable_root
     receipt = project.get('write_receipt') or {}
     files = receipt.get('files')
-    if not (preview.owner(PROJECT) and project.get('path') == str(preview.SOURCE)
+    if not (preview.owner(settings.preview_project_id) and project.get('path') == str(preview.SOURCE)
             and project.get('writable') and writable_root(preview.SOURCE)
             and set(receipt) == {'files', 'pages', 'at'} and receipt.get('at')
-            and isinstance(files, list) and len(files) == len(FILES)
-            and all(isinstance(f, str) for f in files) and set(files) == FILES):
-        raise ValueError('不是指定工作区的六文件旧回执。')
+            and isinstance(files, list) and files and all(isinstance(f, str) for f in files)
+            and len(set(files)) == len(files)):
+        raise ValueError('不是当前授权项目的原始写回回执。')
     base = json.loads(preview.BASE.read_text())
     hashes = {}
     for name in preview.ASSETS:
@@ -28,7 +24,7 @@ def review(project):
         digest = sha256(path.read_bytes()).hexdigest()
         if digest != base[name]:
             hashes[preview.PREFIX + name] = digest
-    if set(hashes) != FILES:
+    if set(hashes) != set(files):
         raise ValueError('快照差异与旧回执不一致。')
     preview.bundle(preview.SOURCE, hashes, legacy=True)
     return {'fingerprint': fingerprint(receipt, hashes), 'hashes': hashes}
@@ -36,7 +32,7 @@ def review(project):
 
 def fingerprint(receipt, hashes):
     from .app import settings
-    return preview.identity(dict(workspace=settings.preview_workspace_sha256, project=PROJECT,
+    return preview.identity(dict(workspace=settings.preview_workspace_sha256, project=settings.preview_project_id,
                                  root=str(preview.SOURCE), receipt=receipt, files=hashes,
                                  base=json.loads(preview.BASE.read_text())))
 
@@ -45,7 +41,9 @@ def matches_signed(receipt):
     from .app import settings
     original = {k: v for k, v in receipt.items() if k not in ('preview_hashes', 'preview_review', 'deployment_token')}
     hashes = receipt.get('preview_hashes')
-    return (isinstance(hashes, dict) and set(hashes) == FILES
+    files = original.get('files')
+    return (isinstance(hashes, dict) and isinstance(files, list) and bool(files)
+            and all(isinstance(f, str) for f in files) and len(files) == len(hashes) and set(hashes) == set(files)
             and fingerprint(original, hashes) == receipt.get('preview_review') == settings.preview_review_sha256)
 
 
@@ -67,7 +65,7 @@ def inspect_workspace():
             continue
         token = browser_workspace.set(folder.name)
         try:
-            project = json.loads((folder / 'projects.json').read_text())[PROJECT]
+            project = json.loads((folder / 'projects.json').read_text())[settings.preview_project_id]
             return review(project)
         finally:
             browser_workspace.reset(token)
@@ -78,4 +76,4 @@ if __name__ == '__main__':
     try:
         print(json.dumps(inspect_workspace(), indent=2))
     except (OSError, ValueError, KeyError, RuntimeError):
-        raise SystemExit('核验失败：检查工作区、回执、读写权限、基线和六文件差异。') from None
+        raise SystemExit('核验失败：检查工作区、回执、读写权限、基线和文件差异。') from None

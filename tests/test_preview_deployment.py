@@ -124,16 +124,18 @@ def test_legacy_never_reauthorized_by_get_or_post(site, legacy):
     assert not list(preview.PUBLISH.iterdir())
 
 
-def test_review_once_only_by_owner_and_only_matching_snapshot(site, monkeypatch, tmp_path):
+@pytest.mark.parametrize('count', [6, 8])
+def test_review_once_only_by_owner_and_only_matching_snapshot(site, monkeypatch, tmp_path, count):
     client, root, pid, project, index = site
-    monkeypatch.setattr(preview_review, 'PROJECT', pid)
+    files = [preview.PREFIX + name for name in ('index.html', 'style.css', 'workspace.js', 'inventory.js',
+                                               'review.js', 'briefs.js', 'delivery.js', 'design.js')[:count]]
     monkeypatch.setattr(preview, 'BASE', tmp_path / 'base.json')
     preview.BASE.write_text(json.dumps({name: sha256((preview.STATIC / name).read_bytes()).hexdigest()
                                         for name in preview.ASSETS}))
-    for path in preview_review.FILES:
+    for path in files:
         with (root / path).open('a') as stream:
             stream.write('\n/* reviewed */')
-    project['write_receipt'] = {'at': '2026-12-15', 'files': sorted(preview_review.FILES), 'pages': []}
+    project['write_receipt'] = {'at': '2026-12-15', 'files': sorted(files), 'pages': []}
     index.write_text(json.dumps({pid: project}))
     before = (index.stat().st_mtime_ns, index.read_bytes())
     review = preview_review.inspect_workspace()
@@ -141,6 +143,9 @@ def test_review_once_only_by_owner_and_only_matching_snapshot(site, monkeypatch,
     url = f'/api/implementation/{pid}'
     confirm = url + '/confirm-preview'
     detail = f'/api/projects/{pid}'
+    assert client.post(confirm, json=payload).status_code == 409
+    monkeypatch.setattr(app.settings, 'preview_review_sha256', '0' * 64)
+    assert 'review' not in client.get(detail).json()['deployment']
     assert client.post(confirm, json=payload).status_code == 409
     monkeypatch.setattr(app.settings, 'preview_review_sha256', review['fingerprint'])
     assert client.get(detail).json()['deployment']['review'] == review
@@ -173,12 +178,29 @@ def test_review_once_only_by_owner_and_only_matching_snapshot(site, monkeypatch,
     assert client.post(confirm, json=payload).status_code == 409
 
 
+def test_new_write_survives_unavailable_storage_and_stale_review(site, monkeypatch):
+    client, _, pid, project, index = site
+    monkeypatch.setattr(app.settings, 'preview_review_sha256', '0' * 64)
+    project['write_receipt'] = {'preview_review': 'stale', 'preview_hashes': {'wrong': 'bad'}}
+    preview.PUBLISH.rmdir()
+    token = write(site)
+    assert 'wrong' not in project['write_receipt']['preview_hashes']
+    url = f'/api/implementation/{pid}/deploy'
+    assert client.post(url, json=token).status_code == 403
+    preview.PUBLISH.mkdir()
+    before = index.stat().st_mtime_ns, index.read_bytes()
+    assert client.get('/api/projects/' + pid).json()['deployment']['enabled']
+    assert before == (index.stat().st_mtime_ns, index.read_bytes())
+    assert client.post(url, json=token).json()['job'] in client.get('/').text
+
+
 def test_wrong_project_disabled_worker_and_source_drift(site, monkeypatch):
     client, root, pid, project, index = site
     payload = write(site)
     url = f'/api/implementation/{pid}/deploy'
     other = '123456789abd'
     index.write_text(json.dumps({pid: project, other: project}))
+    assert client.get('/api/projects/' + other).json()['deployment']['reason'] == 'preview_owner_mismatch'
     assert client.post(f'/api/implementation/{other}/deploy', json=payload).status_code == 403
     preview.PUBLISH.rmdir()
     assert client.post(url, json=payload).status_code == 403

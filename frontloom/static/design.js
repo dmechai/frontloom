@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=109';
+  button, run, views} from './core.js?v=110';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=109';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=109';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=110';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=110';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -1193,11 +1193,15 @@ function batchFailureMessage(run) {
 function renderCoverage() {
   const pages = ws.project?.pages.filter(p => p.selected) || [];
   const counts = [0, 0, 0, 0];
+  const queue = [];
   for (const page of pages) {
     const designs = pageDesigns(page.id);
+    if (!designs.length) queue.push(node('li', page.title));
     counts[!designs.length ? 0 : designs.some(isCurrentApproval) ? 3 : hasCurrentDesign(page) ? 1 : 2]++;
   }
   const [missing, pending, stale, approved] = counts;
+  $('designQueueCount').textContent = tr(`待出稿 ${missing}`, `${missing} missing`);
+  $('designQueueTargets').replaceChildren(...queue);
   const summary = pages.length < 2 ? '' : tr(`未出稿 ${missing} · 待批准 ${pending} · 需复核 ${stale} · 已批准 ${approved}`, `Missing ${missing} · Pending ${pending} · Recheck ${stale} · Approved ${approved}`);
   for (const id of ['designCoverage','reviewCoverage']) views.delivery.implementationText(id, summary);
   const retry = ws.project?.plan_run?.status === 'failed';

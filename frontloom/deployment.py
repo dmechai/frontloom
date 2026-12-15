@@ -72,7 +72,9 @@ def deployment_status_info(root: Path | None, project_id=None, project=None) -> 
 def issue_token(root: Path, receipt: dict, project_id=None, project=None, changes=None) -> None:
     info = deployment_status_info(root, project_id, project)
     if info.get('target') == '8795':
-        if info['worker_ready'] and info['reason'] != 'readonly' and changes:
+        # 回执绑定写回时的内容；发布目录暂不可用时仍保留校验，发布时复查权限和目录。
+        from .app import writable_root
+        if project.get('writable') and writable_root(root) and changes:
             previous = project.get('write_receipt') or {}
             if previous.get('preview_review') and info['reason'] != 'consumed':
                 previous = {}
@@ -84,7 +86,7 @@ def issue_token(root: Path, receipt: dict, project_id=None, project=None, change
 def confirm_preview(project_id: str, payload: ReviewConfirmation) -> dict:
     from .app import implementation_lock, project_path, project_record, store
 
-    if not payload.confirmed or project_id != preview_review.PROJECT or not preview.owner(project_id):
+    if not payload.confirmed or not preview.owner(project_id):
         raise HTTPException(403, '需要原工作区确认本次核验。')
     with implementation_lock, project_storage.write_lock():
         project = project_record(project_id)

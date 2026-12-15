@@ -53,8 +53,10 @@ def state():
 def info(root, project_id, project):
     from .app import writable_root
     from . import preview_review
-    if root != SOURCE or not owner(project_id) or not project_id:
+    if root != SOURCE or not project_id:
         return dict(enabled=False, configured=False, worker_ready=False, reason='project_not_configured')
+    if not owner(project_id):
+        return dict(enabled=False, configured=False, worker_ready=False, reason='preview_owner_mismatch')
     ready = PUBLISH.is_dir() and os.access(PUBLISH, os.W_OK | os.X_OK)
     writable = bool(project.get('writable') and writable_root(root))
     result = dict(target='8795', configured=True, enabled=ready and writable, worker_ready=ready,
@@ -69,14 +71,14 @@ def info(root, project_id, project):
         result.update(enabled=False, reason='unverified')
     current = state()
     spent = current.get('consumed_review')
-    if result['reason'] == 'unverified' and not spent and project_id == preview_review.PROJECT:
+    if result['reason'] == 'unverified' and not spent:
         review = preview_review.approved(project)
         if review:
             result.update(review=review, reason='confirmation_required')
     if receipt.get('preview_review'):
         if spent:
             result.update(enabled=False, reason='consumed')
-        elif project_id != preview_review.PROJECT or not preview_review.matches_signed(receipt):
+        elif not preview_review.matches_signed(receipt):
             result.update(enabled=False, reason='unverified')
     if current.get('receipt') and current['receipt'] == identity(receipt):
         result.update(job=current.get('job'), status=current.get('status'))
