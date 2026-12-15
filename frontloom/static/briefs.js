@@ -1,10 +1,67 @@
-import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=104';
+import {$, ws, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=105';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft} from './inventory.js?v=104';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive} from './inventory.js?v=105';
+
+const inventoryBriefNotices = new Map();
+
+function isScratchProject() {
+  return Boolean(views.workspace?.scratchProject?.() || ws.project?.source_mode === 'scratch');
+}
+function isSourceUnreadable() {
+  if (!ws.project || isScratchProject()) return false;
+  return views.workspace?.projectSourceState?.(ws.project) === 'unreadable';
+}
+function isUnboundManualPage(page) {
+  return Boolean(
+    page && page.priority === 'manual'
+    && !String(page.path || '').trim()
+    && !(page.sources?.length)
+    && !(page.evidence?.length)
+    && !(page.evidence_refs?.length)
+  );
+}
+function isManualOrLegacyBrief(page) {
+  return Boolean(page?.document?.trim()) && page.document_origin !== 'ai';
+}
+function briefSourceBlocked(page) {
+  const project = ws.project;
+  if (!project || isScratchProject() || !project.analysis?.on_demand) return false;
+  if (!project.analysis.inventory_confirmed) return true;
+  if (!page) return false;
+  if (isUnboundManualPage(page)) return false;
+  if (page.analysis_status === 'failed' || page.analysis_status === 'incomplete') return false;
+  return page.analysis_status !== 'ready';
+}
+function specMutexReason() {
+  if (!ws.project) return tr('尚未连接项目。', 'No project connected.');
+  if (ws.projectConnecting) return tr('正在读取项目，请稍候。', 'Loading project…');
+  if (planActive(ws.project.plan_run) || ws.submittingPlan || ws.watchingPlan?.unknown) {
+    return tr('批量出图运行中，请等待完成或先停止出图后再更新简报。', 'Batch image generation is running. Wait or stop it before updating briefs.');
+  }
+  if (ws.implementationBusy) {
+    return tr('实现方案生成或写入进行中，请等待完成后再更新简报。', 'Implementation generation or write-back is running. Wait for it to finish before updating briefs.');
+  }
+  if (inventoryBusy()) {
+    return tr('源码分析进行中，请等待完成后再更新简报。', 'Source analysis is running. Wait for it to finish.');
+  }
+  if (ws.generating || ws.sharedBriefBusy || ws.pageSelectionBusy || ws.analysisAdding) {
+    return tr('请等待当前操作完成后再重新生成简报。', 'Wait for the current operation to finish before regenerating briefs.');
+  }
+  return '';
+}
+function hasApprovedDesign(page) {
+  if (!page?.id) return false;
+  const versions = views.design?.pageDesigns?.(page.id) || [];
+  const latest = versions.at(-1);
+  return Boolean(latest && views.design?.isCurrentApproval?.(latest));
+}
+function hasReadyImplementation() {
+  return Boolean(ws.implementation && ws.implementation.projectId === ws.project?.id && !ws.implementation.invalid);
+}
 
 function updateBriefsSelection() {
   const count = ws.project?.pages.filter(page => page.selected).length || 0;
@@ -14,21 +71,25 @@ function updateBriefsSelection() {
   renderInventoryNext();
   updateBriefsInventoryFilter();
 }
-function draftBlock(page) {
+function draftBlock(page, {allowExisting = false, allowDirty = false} = {}) {
   if (!page?.selected) return tr('未入选', 'Not selected');
-  if (ws.project?.brief_jobs?.[page.id]?.status === 'running') return tr('后台起草中','Drafting');
-  if (page.document?.trim()) return tr('已有简报', 'Already saved');
-  if (briefDrafts.has(briefKey(ws.project.id, page.id))) return tr('有未保存草稿', 'Unsaved draft');
+  if (ws.project?.brief_jobs?.[page.id]?.status === 'running') return tr('后台起草中', 'Drafting');
+  if (!allowExisting && page.document?.trim()) return tr('已有简报', 'Already saved');
+  if (!allowDirty && briefDrafts.has(briefKey(ws.project.id, page.id))) return tr('有未保存草稿', 'Unsaved draft');
   if (ws.project.analysis?.inventory_confirmed === false) return tr('请先确认范围', 'Confirm scope first');
-  if (sourcePending(page)) return tr('源码未就绪', 'Source pending');
+  if (isSourceUnreadable()) return tr('项目源码目录不可读', 'Project source directory unreadable');
+  if (briefSourceBlocked(page)) return tr('源码未就绪', 'Source pending');
   if (!sharedDirectionReady()) return tr('请先保存共享方向', 'Save shared direction first');
   if (!(ws.config?.ai_configured || relayReady('text'))) return tr('文本模型未就绪', 'Text model unavailable');
   return '';
 }
 function specBatchPages() {
-  const missing = ws.project?.pages.filter(page => page.id && page.selected && !page.document?.trim()) || [];
-  const eligible = missing.filter(page => !draftBlock(page));
-  return {missing, eligible};
+  const selected = ws.project?.pages.filter(page => page.id && page.selected) || [];
+  const missing = selected.filter(page => !page.document?.trim());
+  const saved = selected.filter(page => Boolean(page.document?.trim()));
+  const eligibleMissing = missing.filter(page => !draftBlock(page));
+  const eligibleAll = selected.filter(page => !draftBlock(page, {allowExisting: true}));
+  return {selected, missing, saved, eligible: eligibleMissing, eligibleAll};
 }
 $('headerToggle').onclick = event => {
   const button = event.currentTarget;
@@ -37,45 +98,227 @@ $('headerToggle').onclick = event => {
 function sharedDirectionReady() {
   return Boolean(ws.project?.analysis?.design_brief?.trim()) && !ws.sharedBriefDrafts.has(ws.project.id);
 }
+function briefReceiptText(result, {hadExisting, scratch, unbound}) {
+  const restoreHint = hadExisting && result.previous_document
+    ? tr('，不满意可点「恢复上一版」。', '. Click “Restore previous version” to undo.')
+    : tr('。', '.');
+  if (scratch) {
+    return hadExisting
+      ? tr('已重新生成本页简报', 'Page brief regenerated') + restoreHint
+      : tr('已起草并保存本页简报，请复核。', 'Page brief drafted and saved. Please review.');
+  }
+  if (unbound || result.no_source_bound) {
+    return tr('此单元未绑定源码，已按共享方向与页面说明重新生成。', 'This unit has no bound source; regenerated from shared direction and page description.');
+  }
+  const changedCount = Array.isArray(result.changed_files) ? result.changed_files.length : 0;
+  if (result.source_refreshed && changedCount > 0) {
+    return tr(`已重读 ${changedCount} 个变更文件并更新简报`, `Re-read ${changedCount} changed source file(s) and updated brief`) + restoreHint;
+  }
+  if (hadExisting) {
+    return tr('源码未变化，已基于当前代码证据与共享方向重新生成简报。', 'Source unchanged; regenerated brief from current source evidence and shared direction.');
+  }
+  return tr('已基于当前代码证据与共享方向起草并保存简报，请复核。', 'Drafted and saved from current source evidence and shared direction. Please review.');
+}
+async function confirmBriefGeneration({isBatch, isRegenerate, targets, unsavedPages = [], manualPages = [], approvedPages = [], hasImplementation = false, sharedStale = false, scratch = false}) {
+  const warnings = [];
+  if (!isBatch && unsavedPages.length) {
+    warnings.push({
+      tone: 'danger',
+      text: tr('当前编辑框有未保存修改，继续重新生成将丢弃这些未保存内容（如需保留请先取消并保存）。', 'You have unsaved edits in the editor. Continuing will discard them (cancel and save first to keep them).'),
+    });
+  } else if (isBatch && unsavedPages.length) {
+    warnings.push({
+      tone: 'warning',
+      text: tr(`${unsavedPages.length} 个页面有未保存草稿，本次将自动跳过以防丢失。`, `${unsavedPages.length} page(s) have unsaved drafts and will be skipped automatically.`),
+    });
+  }
+  if (isRegenerate) {
+    if (!isBatch && manualPages.length) {
+      warnings.push({
+        tone: 'warning',
+        text: tr('本页包含人工编辑内容。覆盖前会自动备份当前版本，完成后可随时点击「恢复上一版」找回。', 'This page contains manual edits. The current version will be backed up automatically and can be restored anytime.'),
+      });
+    } else if (!isBatch) {
+      warnings.push({
+        tone: 'info',
+        text: tr('覆盖前会自动备份当前版本，完成后可随时点击「恢复上一版」找回。', 'The current version will be backed up automatically and can be restored anytime.'),
+      });
+    } else if (manualPages.length) {
+      const sample = manualPages.slice(0, 3).map(p => p.title).join(tr('、', ', ')) + (manualPages.length > 3 ? tr(' 等', '…') : '');
+      warnings.push({
+        tone: 'warning',
+        text: tr(`其中 ${manualPages.length} 个页面含人工编辑内容（如：${sample}），覆盖前均会自动备份。`, `${manualPages.length} page(s) contain manual edits (e.g. ${sample}). Current versions will be backed up automatically.`),
+      });
+    }
+  }
+  if (approvedPages.length) {
+    warnings.push({
+      tone: 'info',
+      text: tr(`更新简报不会删除历史设计稿；这 ${approvedPages.length} 个页面的已批准设计稿将自动转为「待复审」，其余未改动页面不受影响。`, `Existing designs are kept; approved designs for ${approvedPages.length} page(s) will move to “Needs review”, leaving untouched pages unaffected.`),
+    });
+  }
+  if (hasImplementation) {
+    warnings.push({
+      tone: 'info',
+      text: tr('更新简报后，已有实现方案需在设计复审完成后重新准备。', 'After updating briefs, the existing implementation proposal must be prepared again once designs are re-approved.'),
+    });
+  }
+  if (sharedStale && !scratch) {
+    warnings.push({
+      tone: 'info',
+      text: tr('检测到项目源码有变更；如本次代码改动涉及全局视觉或共享规范，建议先核对或刷新「① 共享方向」。', 'Project source changes were detected. If they affect shared tokens or global styles, review or refresh “① Shared direction” as well.'),
+    });
+  }
+
+  const modes = isRegenerate ? (scratch ? [
+    {
+      value: 'rewrite',
+      label: tr('按最新共享方向重写（推荐）', 'Rewrite from latest shared direction (recommended)'),
+      description: tr('基于当前共享方向与页面目标重新组织整份简报。', 'Reorganize the entire brief from the current shared direction and page goal.'),
+    },
+    {
+      value: 'refine',
+      label: tr('保留手稿要点精修', 'Refine keeping manual points'),
+      description: tr('尽量保留你手动编写的要点，按共享方向润色与补全结构。', 'Preserve your manually written points while polishing and completing the structure.'),
+    },
+  ] : [
+    {
+      value: 'rewrite',
+      label: tr('按最新代码重写（推荐）', 'Rewrite from latest code (recommended)'),
+      description: tr('先核对并重读最新源码，以当前代码事实与共享方向为主体重写简报；彻底消除过时描述。', 'Check and re-read changed source files first, then rewrite the brief from current code facts and shared direction.'),
+    },
+    {
+      value: 'refine',
+      label: tr('在现有简报基础上同步更新', 'Sync updates onto existing brief'),
+      description: tr('先重读最新源码，尽量保留你手动补充的业务说明和设计要求，仅同步代码变化部分。', 'Re-read changed source files while preserving your manual business notes and syncing only what changed.'),
+    },
+  ]) : [];
+
+  const defaultMode = isRegenerate
+    ? (scratch && manualPages.length > 0 ? 'refine' : 'rewrite')
+    : 'rewrite';
+
+  const title = isBatch
+    ? (isRegenerate
+      ? tr(`批量重新生成全部（${targets.length} 页）`, `Regenerate all (${targets.length} pages)`)
+      : tr(`批量生成 ${targets.length} 份缺失简报`, `Draft ${targets.length} missing briefs`))
+    : (isRegenerate
+      ? tr('重新生成本页简报', 'Regenerate this page brief')
+      : tr('起草本页简报', 'Draft this page brief'));
+
+  const message = isBatch
+    ? (scratch
+      ? tr(`将向已配置的文本模型发送 ${targets.length} 个页面的需求与共享方向，并保存生成的简报。`, `Send requirements and shared direction for ${targets.length} pages to the text model and save the briefs.`)
+      : tr(`将先核对最新源码（仅重读变更文件），再为 ${targets.length} 个页面生成并保存简报。`, `Check latest source (re-reading changed files only) and generate briefs for ${targets.length} pages.`))
+    : (scratch
+      ? tr('将向已配置的文本模型发送本页需求与共享方向，并保存生成的简报。', 'Send this page’s requirements and shared direction to the text model and save the brief.')
+      : tr('将先核对并增量重读本页最新源码，再生成并保存简报。', 'Check and incrementally re-read latest source for this page, then generate and save the brief.'));
+
+  const checkbox = isBatch && isRegenerate && manualPages.length > 0
+    ? {label: tr(`跳过这 ${manualPages.length} 个已人工编辑的页面`, `Skip these ${manualPages.length} manually edited page(s)`), checked: false}
+    : null;
+
+  if (typeof frontloomChoiceDialog === 'function') {
+    const choice = await frontloomChoiceDialog({
+      title,
+      message,
+      modes,
+      defaultMode,
+      warnings,
+      checkbox,
+      confirmText: isRegenerate ? tr('确认重新生成', 'Regenerate') : tr('确认生成', 'Generate'),
+    });
+    return choice?.confirmed ? {mode: choice.mode || defaultMode, skipManual: Boolean(choice.checked)} : null;
+  }
+  const summary = [message, ...warnings.map(item => item.text)].filter(Boolean).join('\n\n');
+  const ok = await frontloomConfirm(summary);
+  return ok ? {mode: defaultMode, skipManual: false} : null;
+}
+
 function renderPageBriefBatch() {
-  const button = $('draftMissingPageBriefs');
+  const missingBtn = $('draftMissingPageBriefs');
+  const regenBtn = $('regenerateAllPageBriefs');
   const retry = $('specRetryBatch');
-  const {missing, eligible} = specBatchPages();
+  const sourceRecovery = $('specSourceRecoveryLink');
+  const {selected, missing, saved, eligible, eligibleAll} = specBatchPages();
   const report = pageBriefBatchReports.get(ws.project?.id);
   const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
   const sharedReady = sharedDirectionReady();
-  const selectedCount = ws.project?.pages.filter(page => page.id && page.selected).length || 0;
+  const selectedCount = selected.length;
+  const scratch = isScratchProject();
+  const unreadable = isSourceUnreadable();
+  const mutexReason = specMutexReason();
   $('specBatchActions').hidden = selectedCount <= 1;
-  const blocked = !ws.project || ws.projectConnecting || ws.pageSelectionBusy || ws.pageBriefBatchBusy || ws.briefWrite || inventoryBusy() || ws.sharedBriefBusy || ws.analysisAdding;
-  const hasPages = Boolean(ws.project?.pages.some(page => page.id && page.selected));
-  button.disabled = Boolean(blocked || !eligible.length || !textReady || !sharedReady);
-  retry.hidden = !eligible.some(page => report?.get(page.id)?.state === 'failed');
-  retry.textContent = tr('继续起草未完成的简报', 'Continue unfinished briefs');
-  retry.disabled = button.disabled;
-  $('specModelSettings').hidden = !missing.length || textReady;
-  views.delivery.implementationText(button.id, ws.pageBriefBatchBusy
-    ? tr(`正在起草（${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal}）`, `Drafting (${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal})`)
-    : eligible.length ? tr(`批量生成 ${eligible.length} 份缺失的页面简报`, `Draft ${eligible.length} missing page briefs`)
-      : tr('批量生成页面简报', 'Batch draft page briefs'));
-  views.delivery.implementationText('inventoryBatchHelp', !missing.length ? '' : !sharedReady
-    ? tr('请先保存「① 共享方向」，再批量生成「② 页面简报」。', 'Save the shared direction before drafting page briefs.')
-    : !textReady ? tr('文本模型未就绪，仍可手写并保存。', 'The text model is not ready. Manual editing and saving are available.') : '');
-  views.delivery.implementationText('pageBriefCoverage', ws.projectConnecting || !hasPages ? '' : ws.pageBriefBatchBusy ? ws.pageBriefBatchProgress
-    : !missing.length ? tr('所有入选页面均已有简报。', 'All selected pages have briefs.')
-      : !sharedReady || !textReady ? tr(`${missing.length} 个页面缺少简报`, `${missing.length} missing briefs`)
-      : missing.filter(page => !eligible.includes(page)).map(page => `${page.title} · ${draftBlock(page)}`).join('；'));
+  const blocked = Boolean(!ws.project || mutexReason || ws.pageBriefBatchBusy || ws.briefWrite || unreadable);
+  const hasPages = selectedCount > 0;
+
+  const runningMissing = ws.pageBriefBatchBusy && ws.pageBriefBatchMode === 'missing';
+  const runningAll = ws.pageBriefBatchBusy && ws.pageBriefBatchMode === 'all';
+  missingBtn.hidden = (!missing.length && !runningMissing) || runningAll;
+  missingBtn.disabled = Boolean(blocked || !eligible.length || !textReady || !sharedReady);
+  views.delivery.implementationText(missingBtn.id, runningMissing
+    ? tr(`正在生成（${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal}）`, `Generating (${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal})`)
+    : tr(`批量生成 ${missing.length} 份缺失简报`, `Draft ${missing.length} missing briefs`));
+
+  if (regenBtn) {
+    regenBtn.hidden = selectedCount <= 1 || (!saved.length && !runningAll) || runningMissing;
+    regenBtn.disabled = Boolean(blocked || !eligibleAll.length || !textReady || !sharedReady);
+    views.delivery.implementationText(regenBtn.id, runningAll
+      ? tr(`正在重新生成（${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal}）`, `Regenerating (${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal})`)
+      : tr(`批量重新生成全部（${selectedCount} 页）`, `Regenerate all (${selectedCount} pages)`));
+  }
+
+  const lastScope = ws.pageBriefBatchOptions?.scope || (missing.length ? 'missing' : 'all');
+  const retryPool = lastScope === 'all' ? eligibleAll : eligible;
+  const retryTargets = retryPool.filter(page => report?.get(page.id)?.state === 'failed');
+  retry.hidden = !retryTargets.length;
+  retry.textContent = tr(`仅重试 ${retryTargets.length} 份失败项`, `Retry ${retryTargets.length} failed`);
+  retry.disabled = Boolean(blocked || !retryTargets.length || !textReady || !sharedReady);
+
+  if (sourceRecovery) sourceRecovery.hidden = !unreadable;
+  $('specModelSettings').hidden = !hasPages || textReady;
+  views.delivery.implementationText('inventoryBatchHelp', unreadable ? ''
+    : mutexReason ? ''
+      : !sharedReady ? tr('请先保存「① 共享方向」，再批量生成「② 页面简报」。', 'Save the shared direction before drafting page briefs.')
+        : !textReady ? tr('文本模型未就绪，仍可手写并保存。', 'The text model is not ready. Manual editing and saving are available.') : '');
+
+  const blockedMissingSummary = missing.filter(page => !eligible.includes(page)).map(page => `${page.title} · ${draftBlock(page)}`).join('；');
+  const coverageText = ws.projectConnecting || !hasPages ? ''
+    : ws.pageBriefBatchBusy ? ws.pageBriefBatchProgress
+      : unreadable ? tr('项目源码目录当前不可读，请返回「项目接入」检查目录与权限。', 'Project source directory is unreadable. Return to Setup to check path and permissions.')
+        : mutexReason ? mutexReason
+          : !sharedReady || !textReady ? (missing.length ? tr(`${missing.length} 个页面缺少简报`, `${missing.length} missing briefs`) : '')
+            : blockedMissingSummary ? blockedMissingSummary
+              : !scratch && saved.length ? tr('重新生成会先核对并重读最新代码。', 'Regenerating checks and re-reads the latest code first.')
+                : !missing.length ? tr('所有入选页面均已有简报。', 'All selected pages have briefs.')
+                  : tr(`${missing.length} 个页面缺少简报`, `${missing.length} missing briefs`);
+  views.delivery.implementationText('pageBriefCoverage', coverageText);
+
   const results = $('specBatchResults');
   const entries = [...(report?.values() || [])];
   const signature = JSON.stringify([ws.language, entries]);
   if (results.dataset.signature !== signature) {
     results.dataset.signature = signature;
-    results.replaceChildren(...entries.map(({title, state, reason}) => node('li', `${title} · ${state === 'saved' ? tr('已起草并保存，请复核', 'Drafted and saved, review needed') : state === 'skipped' ? tr('已跳过', 'Skipped') : tr('起草失败', 'Drafting failed')}${reason ? ` · ${reason}` : ''}`)));
+    results.replaceChildren(...entries.map(({title, state, reason, detail}) => {
+      const statusLabel = state === 'saved'
+        ? (detail || tr('已起草并保存，请复核', 'Drafted and saved, review needed'))
+        : state === 'skipped' ? tr('已跳过', 'Skipped')
+          : tr('生成失败', 'Generation failed');
+      return node('li', `${title} · ${statusLabel}${reason ? ` · ${reason}` : ''}`);
+    }));
   }
   results.hidden = !entries.length;
 }
-async function requestPageBrief(projectId, pageId) {
+async function requestPageBrief(projectId, pageId, options = {}) {
   const url = `/pages/${enc(projectId)}/${enc(pageId)}/document`;
-  let result = await api(url, json('POST', {language: ws.language}), 'text');
+  const payload = {
+    language: ws.language,
+    mode: options.mode || 'rewrite',
+    refresh_source: options.refreshSource ?? true,
+    skip_structure_scan: Boolean(options.skipStructureScan),
+  };
+  if (options.batchId) payload.batch_id = options.batchId;
+  let result = await api(url, json('POST', payload), 'text');
   while (result.job_id) {
     await new Promise(resolve => setTimeout(resolve, 2000));
     try {
@@ -90,41 +333,128 @@ async function requestPageBrief(projectId, pageId) {
   return result;
 }
 
-async function draftSpecBatch(failedOnly, control) {
+async function draftSpecBatch(scope, failedOnly, control) {
   renderPageBriefBatch();
   if (control.disabled || control.hidden) return;
   const owner = ws.project;
-  const {missing, eligible} = specBatchPages();
+  const scratch = isScratchProject();
+  const {selected, missing, eligible, eligibleAll} = specBatchPages();
   const previous = pageBriefBatchReports.get(owner.id);
-  const targets = failedOnly ? eligible.filter(page => previous?.get(page.id)?.state === 'failed') : eligible;
-  if (!targets.length || !await frontloomConfirm(tr(`将向已配置的文本模型发送 ${targets.length} 个页面的相关输入，并保存生成的简报。继续？`, `Send relevant inputs for ${targets.length} pages to the configured text model and save the generated briefs?`))) return;
+  const lastOptions = ws.pageBriefBatchOptions;
+  const effectiveScope = failedOnly ? (lastOptions?.scope || scope) : scope;
+  const isRegenerate = effectiveScope === 'all';
+  const pool = isRegenerate ? selected : missing;
+  const eligiblePool = isRegenerate ? eligibleAll : eligible;
+  let targets = failedOnly
+    ? eligiblePool.filter(page => previous?.get(page.id)?.state === 'failed')
+    : eligiblePool;
+  if (!targets.length) return;
+
+  const unsavedPages = failedOnly ? [] : pool.filter(page => briefDrafts.has(briefKey(owner.id, page.id)));
+  const manualPages = targets.filter(isManualOrLegacyBrief);
+  let mode = failedOnly ? (lastOptions?.mode || 'rewrite') : 'rewrite';
+  let skipManual = failedOnly ? Boolean(lastOptions?.skipManual) : false;
+
+  if (!failedOnly) {
+    const approvedPages = targets.filter(hasApprovedDesign);
+    const decision = await confirmBriefGeneration({
+      isBatch: true,
+      isRegenerate,
+      targets,
+      unsavedPages,
+      manualPages,
+      approvedPages,
+      hasImplementation: hasReadyImplementation(),
+      sharedStale: Boolean(owner.analysis?.design_brief_stale),
+      scratch,
+    });
+    if (!decision || ws.project !== owner) return;
+    mode = decision.mode;
+    skipManual = decision.skipManual;
+  }
+
+  const skippedByManual = skipManual ? targets.filter(isManualOrLegacyBrief) : [];
+  if (skipManual) {
+    targets = targets.filter(page => !isManualOrLegacyBrief(page));
+  }
   const report = failedOnly ? new Map(previous) : new Map();
-  if (!failedOnly) for (const page of missing) {
-    if (!eligible.includes(page)) report.set(page.id, {title: page.title, state: 'skipped', reason: draftBlock(page)});
+  if (!failedOnly) {
+    for (const page of pool) {
+      if (!eligiblePool.includes(page)) {
+        report.set(page.id, {title: page.title, state: 'skipped', reason: draftBlock(page, {allowExisting: isRegenerate})});
+      }
+    }
+    for (const page of skippedByManual) {
+      report.set(page.id, {title: page.title, state: 'skipped', reason: tr('已人工编辑（按选择跳过）', 'Manually edited (skipped)')});
+    }
   }
   pageBriefBatchReports.set(owner.id, report);
+  ws.pageBriefBatchOptions = {scope: effectiveScope, mode, skipManual};
+  if (!targets.length) {
+    localSpec(owner.id, 'report', [...report]);
+    renderPageBriefBatch();
+    return;
+  }
+
   ws.pageBriefBatchBusy = true;
+  ws.pageBriefBatchMode = effectiveScope;
   ws.pageBriefBatchCompleted = 0;
   ws.pageBriefBatchTotal = targets.length;
   for (const page of targets) pageBriefGenerating.add(page.id);
+
+  let batchId;
+  let refreshFailed = false;
+  if (!scratch && targets.some(page => !isUnboundManualPage(page))) {
+    ws.pageBriefBatchProgress = tr('正在核对并刷新项目源码指纹…', 'Checking and refreshing source fingerprints…');
+    views.workspace.renderAvailability();
+    try {
+      const refreshed = await api(`/projects/${enc(owner.id)}/source-index/refresh`, json('POST', {}));
+      batchId = refreshed.batch_id;
+    } catch (error) {
+      refreshFailed = true;
+      for (const page of targets) {
+        report.set(page.id, {title: page.title, state: 'failed', reason: error.message});
+        pageBriefGenerating.delete(page.id);
+      }
+      localSpec(owner.id, 'report', [...report]);
+    }
+  }
+
   const queue = targets.values();
   async function worker() {
     for (const page of queue) {
       if (ws.project !== owner) break;
       const current = owner.pages.find(item => item.id === page.id && item.selected);
-      const reason = draftBlock(current);
+      const reason = draftBlock(current, {allowExisting: isRegenerate});
       if (reason) {
         report.set(page.id, {title: page.title, state: 'skipped', reason});
       } else {
-        ws.pageBriefBatchProgress = tr(`正在起草 ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}：${page.title}`, `Drafting ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}: ${page.title}`);
+        const unbound = isUnboundManualPage(current);
+        ws.pageBriefBatchProgress = scratch || unbound
+          ? tr(`正在生成 ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}：${page.title}`, `Generating ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}: ${page.title}`)
+          : tr(`正在核对代码并生成 ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}：${page.title}`, `Checking code and generating ${ws.pageBriefBatchCompleted + 1}/${ws.pageBriefBatchTotal}: ${page.title}`);
         views.workspace.renderAvailability();
         try {
-          const result = await requestPageBrief(owner.id, page.id);
+          const hadExisting = Boolean(current.document?.trim());
+          const result = await requestPageBrief(owner.id, page.id, {
+            mode,
+            refreshSource: !scratch && !unbound,
+            skipStructureScan: Boolean(batchId),
+            batchId,
+          });
           if (!result.document?.trim()) throw new Error(tr('服务未返回非空简报', 'The service returned no brief'));
           Object.assign(current, result, {selected: current.selected});
           inventoryBriefErrors.delete(briefKey(owner.id, page.id));
-          report.set(page.id, {title: page.title, state: 'saved'});
+          inventoryBriefNotices.set(briefKey(owner.id, page.id), briefReceiptText(result, {hadExisting, scratch, unbound}));
+          const changedCount = Array.isArray(result.changed_files) ? result.changed_files.length : 0;
+          const detail = !scratch && !unbound && result.source_refreshed && changedCount > 0
+            ? tr(`已重读 ${changedCount} 个变更文件并更新`, `Re-read ${changedCount} changed file(s) and updated`)
+            : hadExisting
+              ? (!scratch && !unbound ? tr('源码未变化，已重新生成', 'Source unchanged; regenerated') : tr('已重新生成', 'Regenerated'))
+              : tr('已起草并保存，请复核', 'Drafted and saved, review needed');
+          report.set(page.id, {title: page.title, state: 'saved', detail});
         } catch (error) {
+          if (error.message?.includes('待复核')) current.document_stale = true;
           report.set(page.id, {title: page.title, state: 'failed', reason: error.message});
         }
       }
@@ -135,26 +465,28 @@ async function draftSpecBatch(failedOnly, control) {
     }
   }
   try {
-    await Promise.all([worker(), worker()]);
+    if (!refreshFailed) await Promise.all([worker(), worker()]);
   } finally {
     ws.pageBriefBatchBusy = false;
+    ws.pageBriefBatchMode = '';
     ws.pageBriefBatchProgress = '';
     for (const page of targets) pageBriefGenerating.delete(page.id);
     if (ws.project === owner) {
       renderPages();
-      views.design.renderDesignTargets();
-      views.delivery.renderHandoff();
-      views.workspace.updateBriefsNavigation();
+      views.design?.renderDesignTargets?.();
+      views.delivery?.renderHandoff?.();
+      views.workspace?.updateBriefsNavigation?.();
     }
-    views.workspace.renderAvailability();
+    views.workspace?.renderAvailability?.();
     if (ws.project === owner && document.body.dataset.workspaceStage === 'spec' && document.activeElement === document.body) {
       const retry = $('specRetryBatch');
       (!retry.hidden && !retry.disabled ? retry : $('specPageChoices').querySelector('input:checked') || $('specHeading')).focus({preventScroll: true});
     }
   }
 }
-$('draftMissingPageBriefs').onclick = event => draftSpecBatch(false, event.currentTarget);
-$('specRetryBatch').onclick = event => draftSpecBatch(true, event.currentTarget);
+$('draftMissingPageBriefs').onclick = event => draftSpecBatch('missing', false, event.currentTarget);
+if ($('regenerateAllPageBriefs')) $('regenerateAllPageBriefs').onclick = event => draftSpecBatch('all', false, event.currentTarget);
+$('specRetryBatch').onclick = event => draftSpecBatch(ws.pageBriefBatchOptions?.scope || 'missing', true, event.currentTarget);
 function renderPages() {
   const area = $('pageList');
   const editor = $('briefsEditor');
@@ -470,12 +802,24 @@ function briefEditor(page) {
   const error = node('p', inventoryBriefErrors.get(key) || '', 'briefs-error');
   error.id = 'inventoryBriefError';
   error.setAttribute('role', 'alert');
-  const restore = node('button', tr('恢复上一版到编辑框', 'Load previous version'), 'quiet workspace-control');
+  const receipt = node('p', inventoryBriefNotices.get(key) || '', 'brief-editor-receipt');
+  receipt.id = 'inventoryBriefReceipt';
+  receipt.setAttribute('role', 'status');
+  receipt.hidden = !inventoryBriefNotices.get(key);
+  const restore = node('button', tr('恢复上一版', 'Restore previous version'), 'quiet workspace-control');
   restore.type = 'button';
-  restore.onclick = () => {
+  restore.dataset.briefControl = `restore:${page.id}`;
+  restore.title = tr('载入编辑框，保存后生效', 'Loads into the editor; click Save to apply');
+  restore.onclick = async () => {
     if (restore.disabled || !page.previous_document) return;
+    const dirty = text.value !== (page.document || '');
+    if (dirty && !await frontloomConfirm(tr('丢弃未保存修改并载入上一版？', 'Discard unsaved edits and load the previous version?'))) return;
+    if (ws.project?.id !== id) return;
     text.value = page.previous_document;
     text.oninput();
+    inventoryBriefNotices.set(key, tr('已载入上一版，请点击「保存本页简报」生效。', 'Previous version loaded. Click “Save this page brief” to apply.'));
+    receipt.textContent = inventoryBriefNotices.get(key);
+    receipt.hidden = false;
     text.focus();
   };
   const draftHelp = node('p', '', 'briefs-meta');
@@ -493,35 +837,54 @@ function briefEditor(page) {
   const busy = () => ws.briefWrite?.key === key;
   function update() {
     const dirty = text.value !== (page.document || '');
-    const locked = ws.project?.brief_jobs?.[page.id]?.status === 'running' || inventoryBusy() || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.projectConnecting
-      || ws.pageSelectionBusy || ws.analysisAdding || ws.project?.analysis?.inventory_confirmed === false;
+    const mutexReason = specMutexReason();
+    const unreadable = isSourceUnreadable();
+    const scratch = isScratchProject();
+    const unbound = isUnboundManualPage(page);
+    const locked = Boolean(ws.project?.brief_jobs?.[page.id]?.status === 'running' || mutexReason || ws.pageBriefBatchBusy
+      || ws.project?.analysis?.inventory_confirmed === false);
     const sharedReady = sharedDirectionReady();
-    save.disabled = !sharedReady || sourcePending(page) || (!dirty && !page.document_stale) || locked || Boolean(ws.briefWrite);
-    save.textContent = busy() && !ws.briefWrite.asDraft ? tr('保存中…', 'Saving…') : inventoryBriefErrors.has(key) && dirty ? tr('重试保存', 'Retry save') : page.document_stale ? tr('确认复核并保存','Confirm review and save') : tr('保存本页简报', 'Save this page brief');
+    const saveBlockedSource = briefSourceBlocked(page);
+    save.disabled = !sharedReady || saveBlockedSource || (!dirty && !page.document_stale) || locked || Boolean(ws.briefWrite);
+    save.textContent = busy() && !ws.briefWrite.asDraft ? tr('保存中…', 'Saving…') : inventoryBriefErrors.has(key) && dirty ? tr('重试保存', 'Retry save') : page.document_stale ? tr('确认复核并保存', 'Confirm review and save') : tr('保存本页简报', 'Save this page brief');
     save.setAttribute('aria-busy', String(busy() && !ws.briefWrite.asDraft));
     const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
     const hasSavedBrief = Boolean(page.document?.trim());
     restore.hidden = !page.previous_document;
-    restore.disabled = Boolean(locked || ws.briefWrite || dirty);
-    draft.hidden = hasSavedBrief;
+    restore.disabled = Boolean(locked || ws.briefWrite || text.value === page.previous_document);
+    draft.hidden = false;
     const interrupted = ws.project?.brief_jobs?.[page.id]?.status === 'interrupted' || inventoryBriefErrors.get(key)?.includes('任务中断');
-    draft.textContent = busy() && ws.briefWrite.asDraft ? tr('正在起草…', 'Drafting…') : interrupted ? tr('继续起草', 'Resume drafting') : tr('起草本页简报', 'Draft this page brief');
-    draft.disabled = Boolean(locked || ws.briefWrite || dirty || draftBlock(page));
-    draftHelp.textContent = hasSavedBrief ? '' : sourcePending(page) ? draftBlock(page)
-      : dirty ? tr('已保留手工草稿，可继续编辑或保存。', 'Your manual draft is kept. Continue editing or save it.')
-        : !textReady ? tr('文本模型未就绪，可打开模型设置，或继续手写。', 'Open Model settings to check the text model, or continue writing manually.')
-          : !sharedReady ? tr('自动起草需先保存共享方向。', 'AI drafting needs a saved shared direction.')
-            : tr('自动起草会保存生成的简报，请复核正文。', 'AI drafting saves its result. Review the generated brief.');
-    text.readOnly = ws.projectConnecting || inventoryBusy() || (busy() && ws.briefWrite.asDraft) || pageBriefGenerating.has(page.id);
+    const singleBlock = draftBlock(page, {allowExisting: true, allowDirty: true});
+    draft.textContent = busy() && ws.briefWrite.asDraft
+      ? (!scratch && !unbound ? tr('正在重读代码并生成…', 'Re-reading code and generating…') : tr('正在生成…', 'Generating…'))
+      : hasSavedBrief ? tr('重新生成本页简报', 'Regenerate this page brief')
+        : interrupted ? tr('继续起草', 'Resume drafting') : tr('起草本页简报', 'Draft this page brief');
+    draft.disabled = Boolean(locked || ws.briefWrite || singleBlock);
+    draftHelp.textContent = unreadable ? tr('项目源码目录当前不可读，请返回「项目接入」检查目录与权限。', 'Project source directory is unreadable. Return to Setup to check path and permissions.')
+      : mutexReason ? mutexReason
+        : briefSourceBlocked(page) ? singleBlock
+          : !textReady ? tr('文本模型未就绪，可打开模型设置，或继续手写。', 'Open Model settings to check the text model, or continue writing manually.')
+            : !sharedReady ? tr('自动起草或重新生成需先保存共享方向。', 'AI drafting or regeneration needs a saved shared direction.')
+              : hasSavedBrief
+                ? (scratch || unbound ? tr('重新生成前会自动备份当前版本，完成后可随时「恢复上一版」。', 'The current version is backed up automatically before regenerating.')
+                  : tr('重新生成会先核对并增量重读本页最新代码，覆盖前自动备份上一版。', 'Regenerating checks and re-reads changed source files for this page, backing up the previous version.'))
+                : dirty ? tr('已保留手工草稿，可继续编辑、保存或重新生成。', 'Your manual draft is kept. Continue editing, save, or regenerate.')
+                  : tr('自动起草会保存生成的简报，请复核正文。', 'AI drafting saves its result. Review the generated brief.');
+    const noticeText = inventoryBriefNotices.get(key) || '';
+    receipt.textContent = noticeText;
+    receipt.hidden = !noticeText;
+    text.readOnly = Boolean(ws.projectConnecting || inventoryBusy() || ws.pageBriefBatchBusy || (busy() && ws.briefWrite.asDraft) || pageBriefGenerating.has(page.id));
     for (const control of tools.children) control.disabled = text.readOnly;
     status.dataset.state = busy() || locked ? 'busy' : inventoryBriefErrors.has(key) ? 'error' : dirty ? 'dirty' : page.document?.trim() ? 'saved' : 'empty';
-    const message = busy() ? (ws.briefWrite.asDraft ? tr('正在起草…', 'Drafting…') : tr('正在保存…', 'Saving…'))
-      : pageBriefGenerating.has(page.id) ? tr('等待批量起草完成…', 'Waiting for batch drafting…')
-        : inventoryBriefErrors.has(key) ? tr('保存失败，正文已保留。', 'Save failed. Your text is kept.')
+    const message = busy()
+      ? (ws.briefWrite.asDraft ? (!scratch && !unbound ? tr('正在重读最新代码并生成简报…', 'Re-reading latest source and generating brief…') : tr('正在生成简报…', 'Generating brief…')) : tr('正在保存…', 'Saving…'))
+      : pageBriefGenerating.has(page.id) ? tr('等待批量生成完成…', 'Waiting for batch generation…')
+        : inventoryBriefErrors.has(key) ? tr('操作未完成，原简报已保留。', 'Operation failed. Existing brief is kept.')
           : dirty ? tr('有未保存修改', 'Unsaved changes')
             : page.document?.trim() ? tr('本页简报已保存', 'Page brief saved') : tr('缺稿', 'Brief needed');
     if (status.textContent !== message) status.textContent = message;
-    save.title = save.disabled ? (dirty && !busy() ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.') : message) : '';
+    save.title = save.disabled ? (mutexReason || (dirty && !busy() ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.') : message)) : '';
+    draft.title = draft.disabled ? (mutexReason || singleBlock || '') : '';
   }
   editor.refreshBrief = update;
   text.oninput = () => {
@@ -530,6 +893,7 @@ function briefEditor(page) {
     if (busy() && !ws.briefWrite.asDraft) briefDrafts.set(key, text.value);
     keepPage(id, page);
     inventoryBriefErrors.delete(key);
+    inventoryBriefNotices.delete(key);
     error.textContent = '';
     update();
     renderInventoryOverview();
@@ -537,17 +901,34 @@ function briefEditor(page) {
     renderPageBriefBatch();
   };
   async function write(asDraft, control) {
-    if (ws.briefWrite || ws.sharedBriefBusy || ws.pageBriefBatchBusy || inventoryBusy() || ws.project?.id !== id) return;
+    if (ws.briefWrite || ws.pageBriefBatchBusy || specMutexReason() || ws.project?.id !== id) return;
     if (asDraft && draft.disabled) return;
     if (!asDraft && save.disabled) return;
-    if (!sharedDirectionReady() || sourcePending(page) || (asDraft && draftBlock(page))) {
-      error.textContent = tr('请先保存共享设计方向，再自动起草内容单元文档。', 'Save the shared direction before drafting a content-unit brief with AI.');
+    const singleBlock = asDraft ? draftBlock(page, {allowExisting: true, allowDirty: true}) : '';
+    if (!sharedDirectionReady() || (!asDraft && briefSourceBlocked(page)) || (asDraft && singleBlock)) {
+      error.textContent = singleBlock || tr('请先保存共享设计方向，再自动起草内容单元文档。', 'Save the shared direction before drafting a content-unit brief with AI.');
       return;
     }
-    if (asDraft && !await frontloomConfirm(text.value.trim()
-      ? tr('向配置的文本模型发送此内容单元的相关输入，替换当前内容并保存 AI 草稿？', 'Send relevant content-unit inputs to the configured text model, replace the current content, and save the AI draft?')
-      : tr('向配置的文本模型发送此内容单元的相关输入，并保存 AI 草稿？', 'Send relevant content-unit inputs to the configured text model and save the AI draft?'))) return;
-    if (ws.project?.id !== id || (asDraft && draftBlock(page))) return;
+    const scratch = isScratchProject();
+    const unbound = isUnboundManualPage(page);
+    const hadExisting = Boolean(page.document?.trim());
+    let mode = 'rewrite';
+    if (asDraft) {
+      const dirty = text.value !== (page.document || '');
+      const decision = await confirmBriefGeneration({
+        isBatch: false,
+        isRegenerate: hadExisting,
+        targets: [page],
+        unsavedPages: dirty ? [page] : [],
+        manualPages: isManualOrLegacyBrief(page) ? [page] : [],
+        approvedPages: hasApprovedDesign(page) ? [page] : [],
+        hasImplementation: hasReadyImplementation(),
+        sharedStale: Boolean(ws.project.analysis?.design_brief_stale),
+        scratch: scratch || unbound,
+      });
+      if (!decision || ws.project?.id !== id || draftBlock(page, {allowExisting: true, allowDirty: true})) return;
+      mode = decision.mode;
+    }
     if (!asDraft && pageBases.has(key) && pageBases.get(key) !== (page.document || '')) {
       if (!await frontloomConfirm(tr(`已保存版本有更新。保留手稿并替换以下版本？\n${page.document}`, `Replace the updated version?\n${page.document}`)) || ws.project?.id !== id) return;
       pageBases.set(key, page.document || '');
@@ -556,11 +937,13 @@ function briefEditor(page) {
     const submitted = text.value;
     ws.briefWrite = {key, asDraft};
     error.textContent = '';
+    inventoryBriefNotices.delete(key);
     update();
     views.workspace.renderAvailability();
     try {
       const url = `/pages/${enc(id)}/${enc(page.id)}`;
-      const result = asDraft ? await requestPageBrief(id, page.id)
+      const result = asDraft
+        ? await requestPageBrief(id, page.id, {mode, refreshSource: !scratch && !unbound, skipStructureScan: false})
         : await api(url, json('PATCH', {document: submitted, expected_document: pageBases.get(key) ?? page.document ?? ''}));
       const pending = briefDrafts.get(key);
       if (asDraft || pending === submitted || pending === result.document) briefDrafts.delete(key);
@@ -573,23 +956,32 @@ function briefEditor(page) {
       // A brief write must not revert a selection that completed while it was pending.
       const selected = current.selected;
       Object.assign(current, result, {selected});
+      if (asDraft) {
+        inventoryBriefNotices.set(key, briefReceiptText(result, {hadExisting, scratch, unbound}));
+      }
       text.value = briefDrafts.get(key) ?? current.document ?? '';
-      views.design.renderDesignTargets();
-      views.delivery.renderHandoff();
-      views.workspace.updateBriefsNavigation();
+      views.design?.renderDesignTargets?.();
+      views.delivery?.renderHandoff?.();
+      views.workspace?.updateBriefsNavigation?.();
     } catch (failure) {
       if (!asDraft && failure.status === 409 && ws.project?.id === id) {
-        const latest = await api(`/projects/${enc(id)}`, {cache:'no-store', signal:AbortSignal.timeout(15000)}).catch(() => null);
+        const latest = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)}).catch(() => null);
         if (latest?.id === id && ws.project?.id === id) views.workspace.openProject(latest);
       }
-      const failureText = tr(`文档未保存：${failure.message}。请检查后重试。`, `Brief not saved: ${failure.message}. Check the issue and retry.`);
+      if (asDraft && failure.message?.includes('待复核') && ws.project?.id === id) {
+        const current = ws.project.pages.find(item => item.id === page.id);
+        if (current) current.document_stale = true;
+      }
+      const failureText = asDraft
+        ? (failure.message || tr('重新生成简报失败，原简报已保留。', 'Regeneration failed. Existing brief is kept.'))
+        : tr(`文档未保存：${failure.message}。请检查后重试。`, `Brief not saved: ${failure.message}. Check the issue and retry.`);
       inventoryBriefErrors.set(key, failureText);
       error.textContent = failureText;
     } finally {
       if (asDraft) pageBriefGenerating.delete(page.id);
       ws.briefWrite = undefined;
       if (ws.project?.id === id) renderPages();
-      views.workspace.renderAvailability();
+      views.workspace?.renderAvailability?.();
       if (ws.project?.id === id && briefFocus.get(id) === page.id && document.body.dataset.workspaceStage === 'spec' && document.activeElement === document.body) {
         const replacement = [...$('briefsEditor').querySelectorAll('button')].find(item => item.dataset.briefControl === control.dataset.briefControl && !item.disabled && !item.hidden);
         (replacement || $('briefsMarkdown'))?.focus({preventScroll: true});
@@ -611,7 +1003,7 @@ function briefEditor(page) {
   if (page.document_stale && page.document?.trim()) {
     editor.append(node('p', tr('沿用旧稿，请对照盘点证据复核。', 'Review needed: the previous brief was retained. Check the current source evidence.'), 'inventory-page-change-notice'));
   }
-  editor.append(help, frame, footer, error, draftHelp);
+  editor.append(help, frame, footer, receipt, error, draftHelp);
   update();
   return editor;
 }
@@ -729,8 +1121,9 @@ function restoreSpec(data, switched) {
     }
     const job = data.brief_jobs?.[page.id];
     if (job?.status === 'running') requestAnimationFrame(() => followBrief(data, page, job));
-    if (page.document?.trim()) report.delete(page.id);
-    else if (['failed','interrupted'].includes(job?.status)) report.set(page.id, {title:page.title, state:'failed', reason:job.status === 'interrupted' ? tr('服务重启或起草中断，可继续起草','Draft interrupted, resume available') : report.get(page.id)?.reason});
+    if (job?.status === 'ready') report.delete(page.id);
+    else if (['failed', 'interrupted'].includes(job?.status)) report.set(page.id, {title: page.title, state: 'failed', reason: job.status === 'interrupted' ? tr('服务重启或任务中断，可继续重试', 'Interrupted, retry available') : report.get(page.id)?.reason});
+    else if (page.document?.trim() && report.get(page.id)?.state !== 'failed') report.delete(page.id);
   }
   if (!ws.pageBriefBatchBusy) pageBriefBatchReports.set(id, report);
   if (switched) requestAnimationFrame(() => {
@@ -758,8 +1151,9 @@ function renderSharedDesignBrief() {
   if ((textarea.dataset.projectId !== String(id ?? '') || document.activeElement !== textarea) && textarea.value !== value) textarea.value = value;
   textarea.dataset.projectId = String(id ?? '');
   const dirty = Boolean(id && textarea.value !== saved);
-  const locked = ws.projectConnecting || inventoryBusy() || ws.pageBriefBatchBusy || ws.pageSelectionBusy
-    || Boolean(ws.briefWrite) || ws.analysisAdding || ws.project?.analysis?.inventory_confirmed === false;
+  const locked = Boolean(ws.projectConnecting || inventoryBusy() || ws.pageBriefBatchBusy || ws.pageSelectionBusy
+    || ws.briefWrite || ws.analysisAdding || ws.project?.analysis?.inventory_confirmed === false
+    || planActive(ws.project?.plan_run) || ws.submittingPlan || ws.watchingPlan?.unknown || ws.implementationBusy || ws.generating);
   const failed = Boolean($('sharedDesignBriefError').textContent && !$('sharedDesignBriefError').classList.contains('hidden'));
   textarea.readOnly = Boolean(!ws.project || ws.projectConnecting || inventoryBusy() || ws.sharedBriefBusy === 'draft');
   $('briefsEditMode').disabled = !ws.project || ws.projectConnecting;

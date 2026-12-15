@@ -106,6 +106,32 @@ def compact_rules(analysis, page, pages):
     return '\n'.join(s for h, _ in sections for s in [h, *(s for t, s in rules if t == h)])
 
 
+def refine_excerpt(text: str, budget: int) -> str:
+    """精修模式旧稿超限时，按标题与强制约束优先摘录结构化要点，严禁文末追加。"""
+    if len(text.encode("utf-8")) <= budget:
+        return text
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    headings, required, normal = [], [], []
+    for idx, line in enumerate(lines):
+        if re.match(r"^#{1,6}\s+", line):
+            headings.append((idx, line))
+        elif REQUIRED.search(line):
+            required.append((idx, line))
+        else:
+            normal.append((idx, line))
+    chosen: dict[int, str] = {}
+    remaining = budget
+    for group in (headings, required, normal):
+        for idx, line in group:
+            cost = len(line.encode("utf-8")) + 1
+            if cost <= remaining:
+                chosen[idx] = line
+                remaining -= cost
+    if not chosen:
+        return text[:max(500, budget // 3)]
+    return "\n".join(chosen[idx] for idx in sorted(chosen))
+
+
 def visual_excerpt(text, budget):
     """按完整语句提取视觉要求，保留原始简报供编辑与复核。"""
     if len(text.encode()) <= budget:
@@ -203,10 +229,12 @@ def page_excerpts(excerpts):
     return result
 
 
-def document_context(project, page, neighbors, excerpts, style):
+def document_context(project, page, neighbors, excerpts, style, *, include_document: bool = True):
     analysis = project.get("analysis", {})
-    page_context = {k: page[k] for k in ("title", "path", "panelId", "purpose", "uncertainties", "evidence", "evidence_refs",
-                                         "design_notes", "document") if k in page}
+    fields = ("title", "path", "panelId", "purpose", "uncertainties", "evidence", "evidence_refs", "design_notes")
+    if include_document:
+        fields = (*fields, "document")
+    page_context = {k: page[k] for k in fields if k in page}
     # 只压缩现代盘点累积的观察。手工记录和旧项目回读的材料仍走原有路径。
     observations = brief_observations(page) if page.get("evidence_refs") else {k: page[k] for k in FACTS if k in page}
     if page.get('evidence_refs'):

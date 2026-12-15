@@ -91,12 +91,15 @@ def test_docs_controls_and_versions():
     html = (static / 'index.html').read_text()
     assert html.index('id="specTask"') < html.index('id="briefsSharedPanel"') < html.index('id="briefsPagePanel"')
     assert html.count('id="draftSharedDesignBrief"') == 1
+    assert html.count('id="draftMissingPageBriefs"') == 1
+    assert html.count('id="regenerateAllPageBriefs"') == 1
     assert html.index('id="draftSharedDesignBrief"') < html.index('spec-refinement')
     for file in [static / 'index.html', *static.glob('*.js'), *static.glob('*.css')]:
         source = file.read_text()
-        assert set(re.findall(r'\?v=(\w+)', source)) <= {'104'}
+        assert set(re.findall(r'\?v=(\w+)', source)) <= {'105'}
         assert not any(key in source for key in ('pageDirection', 'batchDirection', 'returnToDraft'))
 
 
 def test_document_interactions():
     subprocess.run(['node', str(Path(__file__).with_name('document-flow.cjs'))], check=True, timeout=10)
+    subprocess.run(['node', str(Path(__file__).with_name('brief-regenerate.cjs'))], check=True, timeout=10)

@@ -674,7 +674,7 @@ class WorkspaceTests(unittest.TestCase):
                 analysis = {'scope': 'full', 'inventory_confirmed': True, 'design_brief': '保留共享规则'}
                 module.store(project_id, {'analysis': analysis, 'pages': [page]})
                 response = client.post(f'/api/pages/{project_id}/connect/document',
-                                       json={'language': 'zh', 'style_notes': '保留键盘导航'})
+                                       json={'language': 'zh', 'mode': 'refine', 'style_notes': '保留键盘导航'})
                 self.assertEqual(response.status_code, 200, response.text)
                 chat.assert_awaited_once()
                 prompt = json.loads(chat.await_args.args[0][1]['content'])
@@ -717,12 +717,12 @@ class WorkspaceTests(unittest.TestCase):
                 saved_before = client.patch(page_url, json={'document': original})
                 self.assertEqual(saved_before.status_code, 200, saved_before.text)
                 url = f'{page_url}/document'
-                started = client.post(url)
+                started = client.post(url, json={'mode': 'refine'})
                 self.assertEqual(started.status_code, 202)
                 job_id = started.json()['job_id']
                 status_url = f'{url}/jobs/{job_id}'
                 self.assertEqual(client.get(status_url).status_code, 202)
-                self.assertEqual(client.post(url).json()['job_id'], job_id)
+                self.assertEqual(client.post(url, json={'mode': 'refine'}).json()['job_id'], job_id)
                 with TestClient(module.app) as other:
                     self.assertEqual(other.get(status_url).status_code, 404)
                 self.assertEqual(client.get(f'/api/projects/{project_id}').json()['pages'][0]['document'], original)
@@ -732,14 +732,18 @@ class WorkspaceTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertEqual(finished.status_code, 200, finished.text)
                 saved = client.get(f'/api/projects/{project_id}').json()['pages'][0]
-                self.assertEqual(saved['document'], original + '\n\n---\n\n## 本次简报更新\n\n新增要求：显示保存失败状态。')
+                self.assertEqual(saved['document'], '新增要求：显示保存失败状态。')
+                self.assertNotIn('## 本次简报更新', saved['document'])
+                self.assertEqual(saved['previous_document'], original)
+                self.assertEqual(saved['document_origin'], 'ai')
                 self.assertNotEqual(saved['brief_revision'], saved_before.json()['brief_revision'])
                 self.assertEqual(finished.json()['document'], saved['document'])
                 self.assertEqual(finished.json()['brief_revision'], saved['brief_revision'])
                 mock_chat.assert_awaited_once()
                 prompt = mock_chat.await_args.args[0]
                 self.assertLessEqual(module.size(prompt), module.DOCUMENT_LIMIT)
-                self.assertEqual(json.loads(prompt[1]['content'])['page']['document_excerpt'], original[:1000])
+                excerpt = json.loads(prompt[1]['content'])['page']['document_excerpt']
+                self.assertIn('# 原简报', excerpt)
                 self.assertNotIn('末尾的手工编辑', prompt[1]['content'])
                 logs = next((Path(tmp) / 'logs').glob('run-*.jsonl')).read_text().splitlines()
                 rows = [json.loads(line) for line in logs]

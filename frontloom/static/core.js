@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=104';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=104';
-import {installInteractionDialog} from './interaction-dialog.js?v=104';
+import {$} from './dom.js?v=105';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=105';
+import {installInteractionDialog} from './interaction-dialog.js?v=105';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {
@@ -58,6 +58,8 @@ const ws = {
   briefWrite: undefined,
   sharedBriefBusy: false,
   pageBriefBatchBusy: false,
+  pageBriefBatchMode: '',
+  pageBriefBatchOptions: undefined,
   pageBriefBatchProgress: '',
   pageBriefBatchCompleted: 0,
   pageBriefBatchTotal: 0,
@@ -236,7 +238,7 @@ async function api(path, options = {}, relayKind) {
   return result;
 }
 
-const {frontloomConfirm, frontloomNotice} = installInteractionDialog({$, tr, node});
+const {frontloomConfirm, frontloomNotice, frontloomChoiceDialog} = installInteractionDialog({$, tr, node});
 function startLongWait(kind, startedAt) {
   clearInterval(ws.longWaitTimer);
   ws.longWaitKind = kind;
@@ -472,5 +474,5 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
 export {$, ws, conflictErrors, designFailures, confirmedImplementationScopes,
   onImplementationReview, implementationOpened, designCanvas, relay, relayConnected,
   relayReady, relayHeaders, notice, tr, enc, json, api, frontloomConfirm,
-  frontloomNotice, startLongWait, stopLongWait, node, button, run,
+  frontloomNotice, frontloomChoiceDialog, startLongWait, stopLongWait, node, button, run,
   translateModelLists, views};

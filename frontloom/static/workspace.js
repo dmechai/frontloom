@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=104';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=105';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=104';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=104';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=105';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=105';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=104';
-import {renderVersionReview, setReviewFit} from './review.js?v=104';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=105';
+import {renderVersionReview, setReviewFit} from './review.js?v=105';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=104';
-import * as briefsView from './briefs.js?v=104';
-import * as designView from './design.js?v=104';
-import * as reviewView from './review.js?v=104';
-import * as deliveryView from './delivery.js?v=104';
-import {publishTestBridge} from './test-bridge.js?v=104';
+  restoreImplementation} from './delivery.js?v=105';
+import * as briefsView from './briefs.js?v=105';
+import * as designView from './design.js?v=105';
+import * as reviewView from './review.js?v=105';
+import * as deliveryView from './delivery.js?v=105';
+import {publishTestBridge} from './test-bridge.js?v=105';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -798,6 +798,7 @@ function openProject(data) {
       toggle.setAttribute('aria-expanded', 'false');
     }
     ws.inventoryExpanded = false;
+    ws.pageBriefBatchOptions = undefined;
     $('inventorySearch').value = '';
     $('analysisScope').value = data.analysis?.scope === 'single' ? 'single' : 'full';
     $('targetPage').value = data.analysis?.target_page || '';
