@@ -766,13 +766,15 @@ def test_analyze_page_reads_independent_chunks_concurrently(tmp_path, caplog):
 def test_candidate_deadline_returns_partial_facts_as_incomplete(tmp_path, monkeypatch):
     root = tmp_path / 'repo'
     root.mkdir()
-    (root / 'index.html').write_text('0123456789')
+    first_body = ('a' * 89 + '\n') * 50
+    second_body = ('b' * 89 + '\n') * 50
+    (root / 'index.html').write_text(first_body + second_body)
     index = Index.scan(root)
     page = {'stable_key': 'deadline-candidate', 'path': '/', 'route': '/', 'panelId': '',
             'title': 'Home', 'sources': ['index.html']}
     chunks = [
-        {'ref': '0:0:5', 'path': 'index.html', 'range': [0, 5], 'lines': [1, 1], 'content': '01234'},
-        {'ref': '0:5:10', 'path': 'index.html', 'range': [5, 10], 'lines': [1, 1], 'content': '56789'},
+        {'ref': '0:0:4500', 'path': 'index.html', 'range': [0, 4500], 'lines': [1, 50], 'content': first_body},
+        {'ref': '0:4500:9000', 'path': 'index.html', 'range': [4500, 9000], 'lines': [51, 100], 'content': second_body},
     ]
     monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
     release = asyncio.Event()
@@ -782,7 +784,7 @@ def test_candidate_deadline_returns_partial_facts_as_incomplete(tmp_path, monkey
         body = json.loads(msg[1]['content'])
         chunk = body['chunks'][0]
         calls.append(chunk['ref'])
-        if chunk['ref'] == '0:5:10':
+        if chunk['ref'] == '0:4500:9000':
             await release.wait()
         return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'verified first half',
                                              'features': ['retained']}]})
@@ -798,13 +800,13 @@ def test_candidate_deadline_returns_partial_facts_as_incomplete(tmp_path, monkey
             run, index, root, page, [page], task, attempt, cache, limiter, deadline=deadline)
         assert result['analysis_status'] == 'incomplete'
         assert result['features'] == ['retained']
-        assert result['source_coverage']['files']['index.html']['read'] == [[0, 5]]
-        assert result['source_coverage']['files']['index.html']['missing'] == [[5, 10]]
+        assert result['source_coverage']['files']['index.html']['read'] == [[0, 4500]]
+        assert result['source_coverage']['files']['index.html']['missing'] == [[4500, 9000]]
         release.set()
         later = page | {'stable_key': 'later-candidate', 'path': '/#later'}
         resumed = await analysis.analyze_page(run, index, root, later, [page, later], task, attempt, cache, limiter)
         assert resumed['confidence'] == 'source-verified'
-        assert calls == ['0:0:5', '0:5:10']
+        assert calls == ['0:0:4500', '0:4500:9000']
 
     asyncio.run(exercise())
 
@@ -1337,3 +1339,287 @@ def test_discovery_timeout_isolated_from_other_batches(tmp_path, monkeypatch):
     assert pages
     assert any(event.get('error') == 'discovery batch timeout' for event in events)
     assert any(event.get('batch_completed') for event in events)
+
+
+def test_real_entry_batches_chunks_even_with_source_deadline(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'index.html').write_text('0123456789abcdef')
+    index = Index.scan(root)
+    page = {'stable_key': 'batched-with-deadline', 'path': '/', 'route': '/', 'panelId': '',
+            'title': 'Home', 'sources': ['index.html']}
+    chunks = [
+        {'ref': f'0:{i*4}:{(i+1)*4}', 'path': 'index.html', 'range': [i*4, (i+1)*4],
+         'lines': [1, 1], 'content': 'abcd'}
+        for i in range(4)
+    ]
+    monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
+    batch_sizes = []
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        batch_sizes.append(len(body['chunks']))
+        return json.dumps({'observations': [
+            {'ref': c['ref'], 'purpose': 'verified'} for c in body['chunks']
+        ]})
+
+    async def exercise():
+        attempt = analysis.Attempt(tmp_path / 'cache', 'deadline-batch')
+        cache = analysis.SourceCache(tmp_path / 'cache', identity='model-a')
+        deadline = asyncio.get_running_loop().time() + 60
+        result = await analysis.analyze_page(
+            ModelRun('p', 'inv', send), index, root, page, [page], {'language': '中文'},
+            attempt, cache, asyncio.Semaphore(4), deadline=deadline,
+        )
+        assert result['confidence'] == 'source-verified'
+        assert batch_sizes == [4]
+        assert cache.stats['requests'] == 1
+        assert cache.stats['total'] == 4
+        assert cache.stats['completed'] == 4
+
+    asyncio.run(exercise())
+
+
+def test_repo_eight_entry_cold_inventory_under_40_calls_with_deadline(tmp_path):
+    root = Path(__file__).parents[1]
+    index = Index.scan(root)
+    raw_entries = index.entries()
+    pages = [
+        {**e,
+         'path': e['route'] + ('#' + e['panelId'] if e['panelId'] and not e['route'].endswith('#' + e['panelId']) else ''),
+         'stable_key': analysis.digest((e['route'], e['panelId']))[:24]}
+        for e in raw_entries[:8]
+    ]
+    task = {'language': '中文'}
+    batch_sizes = []
+
+    async def send(msg):
+        assert size(msg) <= SOURCE_LIMIT
+        body = json.loads(msg[1]['content'])
+        assert size([{'role': 'system', 'content': ''}, {'role': 'user', 'content': json.dumps(body['chunks'], ensure_ascii=False, separators=(',', ':'))}]) <= BODY_LIMIT
+        batch_sizes.append(len(body['chunks']))
+        await asyncio.sleep(0)
+        return json.dumps({'observations': [
+            {'ref': c['ref'], 'purpose': 'verified'} for c in body['chunks']
+        ]})
+
+    async def exercise():
+        run = ModelRun('p', 'inventory_full', send)
+        attempt = analysis.Attempt(tmp_path / 'cache', 'repo-8-bench')
+        cache = analysis.SourceCache(tmp_path / 'cache', identity='repo-8-bench')
+        limiter = asyncio.Semaphore(8)
+        deadline = asyncio.get_running_loop().time() + 600
+        sem = asyncio.Semaphore(4)
+
+        async def analyze_one(page):
+            async with sem:
+                return await analysis.analyze_page(
+                    run, index, root, page, pages, task, attempt, cache, limiter, deadline=deadline,
+                )
+
+        results = await asyncio.gather(*(analyze_one(p) for p in pages))
+        await cache.aclose()
+        assert len(results) == 8
+        assert all(r['confidence'] == 'source-verified' and r['source_coverage']['complete'] for r in results)
+        assert len(batch_sizes) <= 40
+        assert any(count > 1 for count in batch_sizes)
+        assert cache.stats['requests'] == len(batch_sizes)
+        assert cache.stats['total'] == cache.stats['completed']
+        assert cache.stats['failed'] == 0
+        assert cache.stats['cache_hits'] + cache.stats['shared_waits'] > 0
+
+    asyncio.run(exercise())
+
+
+def test_real_entry_batch_failure_fallback_preserves_159_count_and_isolates_cache(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    total_blocks = 159
+    content = ''.join(f'{i:04d}' for i in range(total_blocks))
+    (root / 'index.html').write_text(content)
+    index = Index.scan(root)
+    page = {'stable_key': 'fallback-159', 'path': '/', 'route': '/', 'panelId': '',
+            'title': 'Home', 'sources': ['index.html']}
+    # 每个块约 850 字节，每批约装 8 个块；159 个块分为多个多块批次。
+    chunks = [
+        {'ref': f'0:{i*4}:{(i+1)*4}', 'path': 'index.html', 'range': [i*4, (i+1)*4],
+         'lines': [1, 1], 'content': f'{i:04d}' + 'x' * 800}
+        for i in range(total_blocks)
+    ]
+    bad_ref = chunks[5]['ref']
+    monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
+    batch_rejected = False
+    calls = []
+
+    async def send(msg):
+        nonlocal batch_rejected
+        body = json.loads(msg[1]['content'])
+        refs = [c['ref'] for c in body['chunks']]
+        calls.append(refs)
+        if bad_ref in refs and len(refs) > 1:
+            batch_rejected = True
+            raise HTTPException(502, 'batch validation rejected')
+        if refs == [bad_ref]:
+            raise HTTPException(502, 'persistent chunk failure')
+        return json.dumps({'observations': [
+            {'ref': c['ref'], 'purpose': 'verified', 'features': [c['ref']]} for c in body['chunks']
+        ]})
+
+    async def exercise():
+        attempt = analysis.Attempt(tmp_path / 'cache', 'fallback-159')
+        cache = analysis.SourceCache(tmp_path / 'cache', identity='fallback-159')
+        task = {'language': '中文'}
+        deadline = asyncio.get_running_loop().time() + 60
+        result = await analysis.analyze_page(
+            ModelRun('p', 'inv', send), index, root, page, [page], task,
+            attempt, cache, asyncio.Semaphore(8), deadline=deadline,
+        )
+        assert batch_rejected
+        assert result['analysis_status'] == 'incomplete'
+        assert len(result['evidence_refs']) == 158
+        assert cache.stats['total'] == 159
+        assert cache.stats['completed'] == 159
+        assert cache.stats['failed'] == 1
+        assert cache._load(cache._key(chunks[5], task)) is None
+        assert sum(1 for c in chunks if cache._load(cache._key(c, task)) is not None) == 158
+
+        # 下一候选复用已缓存的 158 个成功块，仅对 1 个失败块发起新请求。
+        calls_before = len(calls)
+        second_page = page | {'stable_key': 'fallback-159-b', 'path': '/#b'}
+        second = await analysis.analyze_page(
+            ModelRun('p', 'inv', send), index, root, second_page, [page, second_page], task,
+            attempt, cache, asyncio.Semaphore(8), deadline=deadline,
+        )
+        assert second['analysis_status'] == 'incomplete'
+        assert len(second['evidence_refs']) == 158
+        assert calls[calls_before:] == [[bad_ref]]
+
+    asyncio.run(exercise())
+
+
+def test_real_entry_shared_batch_timeout_and_cancel_do_not_kill_sibling_candidate(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'index.html').write_text('abcdefgh')
+    index = Index.scan(root)
+    page_a = {'stable_key': 'cand-a', 'path': '/#a', 'route': '/#a', 'panelId': '', 'title': 'A', 'sources': ['index.html']}
+    page_b = {'stable_key': 'cand-b', 'path': '/#b', 'route': '/#b', 'panelId': '', 'title': 'B', 'sources': ['index.html']}
+    chunks = [
+        {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'},
+        {'ref': '0:4:8', 'path': 'index.html', 'range': [4, 8], 'lines': [1, 1], 'content': 'efgh'},
+    ]
+    monkeypatch.setattr(analysis, 'chunks_for', lambda *_: iter(chunks))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        body = json.loads(msg[1]['content'])
+        return json.dumps({'observations': [
+            {'ref': c['ref'], 'purpose': 'shared-ok', 'features': [c['ref']]} for c in body['chunks']
+        ]})
+
+    async def exercise():
+        attempt = analysis.Attempt(tmp_path / 'cache', 'shared-batch')
+        cache = analysis.SourceCache(tmp_path / 'cache', identity='shared-batch')
+        run = ModelRun('p', 'inv', send)
+        limiter = asyncio.Semaphore(4)
+        task = {'language': '中文'}
+        now = asyncio.get_running_loop().time()
+
+        task_a = asyncio.create_task(analysis.analyze_page(
+            run, index, root, page_a, [page_a, page_b], task, attempt, cache, limiter, deadline=now + 0.04,
+        ))
+        await started.wait()
+        task_b = asyncio.create_task(analysis.analyze_page(
+            run, index, root, page_b, [page_a, page_b], task, attempt, cache, limiter, deadline=now + 5.0,
+        ))
+        with pytest.raises(HTTPException) as caught:
+            await task_a
+        assert caught.value.status_code == 504
+        # 候选 A 超时不能取消正在运行的共享批任务；释放后候选 B 正常拿到全部事实且总请求仍为 1。
+        release.set()
+        res_b = await task_b
+        assert res_b['confidence'] == 'source-verified'
+        assert calls == 1
+        await cache.aclose()
+        assert not cache.inflight and not cache.batch_jobs
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_key_isolated_by_strategy_version(tmp_path):
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+    task = {'language': '中文'}
+    inv_cache = analysis.SourceCache(tmp_path, identity='same', strategy='inventory-v1')
+    other_cache = analysis.SourceCache(tmp_path, identity='same', strategy='legacy-v0')
+    assert inv_cache._key(chunk, task) != other_cache._key(chunk, task)
+
+
+def test_inventory_strategy_generalizes_across_renamed_paths_and_preserves_dynamic_js_page(tmp_path):
+    # 1) 更换项目名、目录名与资源文件名后，盘点策略依然按通用结构收敛样式与跨模块脚本。
+    def build_project(base, html_dir, css_name, hub_name, mod_a, mod_b):
+        (base / html_dir).mkdir(parents=True, exist_ok=True)
+        (base / html_dir / 'index.html').write_text(
+            f'''<link rel="stylesheet" href="{css_name}"><script type="module" src="boot.js"></script>
+<nav><a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a>
+<a href="#billing" aria-controls="billingBox" data-inventory-route="账单">账单</a></nav>
+<main>
+<section id="ordersBox"><h1>订单中心</h1><p>查看与筛选订单列表</p><button id="loadOrders" onclick="openOrders()">加载</button></section>
+<section id="billingBox"><h1>账单中心</h1><p>导出发票与核对账单</p><button id="loadBills" onclick="openBills()">导出</button></section>
+</main>'''
+        )
+        (base / html_dir / 'boot.js').write_text(f'import "./{hub_name}";\n')
+        (base / html_dir / hub_name).write_text(
+            f'import {{ openOrders }} from "./{mod_a}";\nimport {{ openBills }} from "./{mod_b}";\n'
+            'export function routeInit() { document.getElementById("loadOrders"); document.getElementById("loadBills"); }\n'
+            + '\n'.join(f'function helper{i}() {{ return "{i}" + "' + 'z' * 400 + '"; }}' for i in range(40))
+        )
+        (base / html_dir / mod_a).write_text(
+            'export function openOrders() { document.getElementById("loadOrders"); return "orders"; }\n'
+            + '\n'.join(f'function orderDetail{i}() {{ return "' + 'o' * 600 + '"; }}' for i in range(25))
+        )
+        (base / html_dir / mod_b).write_text(
+            'export function openBills() { document.getElementById("loadBills"); return "bills"; }\n'
+            + '\n'.join(f'function billDetail{i}() {{ return "' + 'b' * 600 + '"; }}' for i in range(25))
+        )
+        (base / html_dir / css_name).write_text(
+            ':root { --brand: #123456; --surface: #fafafa; }\n'
+            + '\n'.join(f'.orders-card-{i}, #loadOrders {{ padding: {i}px; color: var(--brand); }}' for i in range(800))
+        )
+        idx = Index.scan(base)
+        pages = analysis.reconcile(idx, [], idx.entries())
+        return idx, pages
+
+    idx1, pages1 = build_project(tmp_path / 'proj_one', 'web', 'theme.css', 'hub.js', 'orders.js', 'billing.js')
+    idx2, pages2 = build_project(tmp_path / 'acme_portal', 'portal', 'palette.css', 'shell.js', 'sales.js', 'invoices.js')
+
+    r1, g1 = idx1.inventory_selection(pages1[0], pages1)
+    r2, g2 = idx2.inventory_selection(pages2[0], pages2)
+    assert not g1 and not g2
+    # 盘点模式下不应把另一个业务模块（billing.js / invoices.js）扩散进来，且样式被收敛到摘要区间。
+    assert 'web/billing.js' not in r1 and 'portal/invoices.js' not in r2
+    assert 'web/orders.js' in r1 and 'portal/sales.js' in r2
+    css_bytes_1 = sum(b - a for a, b in r1.ranges['web/theme.css'])
+    css_bytes_2 = sum(b - a for a, b in r2.ranges['portal/palette.css'])
+    assert css_bytes_1 == css_bytes_2 <= 2048
+    # 同时验证文档精读 index.selection() 仍保留完整路由样式证据，未受盘点策略影响。
+    doc_r1, _ = idx1.selection(pages1[0], pages1)
+    doc_css_bytes = sum(b - a for a, b in doc_r1.ranges['web/theme.css'])
+    assert doc_css_bytes > css_bytes_1 * 5
+
+    # 2) 纯 JS 动态渲染页面（空壳 HTML + 脚本末尾注册动态路由）不得被盘点压缩漏掉必要入口。
+    spa = tmp_path / 'pure_js_spa'
+    spa.mkdir()
+    (spa / 'index.html').write_text('<div id="app"></div><script src="runtime.js"></script>')
+    (spa / 'runtime.js').write_text('// padding\n' * 1200 + 'function mountDynamicCheckout() { return "/checkout"; }\n')
+    spa_idx = Index.scan(spa)
+    spa_pages = analysis.reconcile(spa_idx, [], spa_idx.entries())
+    spa_reasons, spa_gaps = spa_idx.inventory_selection(spa_pages[0], spa_pages)
+    assert not spa_gaps and 'runtime.js' in spa_reasons
+    spa_chunks = list(analysis.chunks_for(spa_idx, spa, spa_reasons, lambda c: True))
+    assert any('mountDynamicCheckout' in c['content'] for c in spa_chunks)

@@ -23,7 +23,8 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 13
+VERSION = 14
+INVENTORY_STRATEGY_VERSION = "inventory-v1"
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
 LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}
@@ -373,6 +374,10 @@ def structure(name, text):
                                         ' '.join(link.text) or container or href[1:])
         if parser.hash_routes:
             info.update(route_evidence.dom(parser))
+        elif parser.panels:
+            panels = route_evidence.panel_regions(parser)
+            if panels:
+                info['panel_regions'] = panels
         if suffix == '.html':
             refs.extend(re.findall(r'''{%\s*(?:extends|include)\s+['"]([^'"]+\.html)['"]''', text))
         embedded = "\n".join(parser.inline)
@@ -401,6 +406,8 @@ def structure(name, text):
         if suffix in STYLE:
             info['hidden_ids'] = re.findall(r'(?m)^\s*#([\w-]+)\s*\{\s*display:\s*none\b', text)
         info['blocks'] = route_evidence.blocks(text, suffix in STYLE)
+        if suffix in STYLE:
+            info['style_summary'] = route_evidence.style_summary(text, info['blocks'])
     if parser is not None:
         # 只有在标记中明确归属面板、且没有全局引用的字面引用才缩小范围。
         info["ref_scopes"] = {ref: sorted(scopes) for ref, scopes in parser.ref_scopes.items()
@@ -645,6 +652,85 @@ class Index:
         if not roots:
             gaps.append({"path": route_key, "reason": "没有可核对的源文件"})
         route_evidence.restrict(self.files, roots, route_key, reasons, gaps)
+        return reasons, gaps
+
+    def inventory_selection(self, page, pages):
+        """全站盘点专用取材：与文档精读 selection() 解耦，收敛跨模块依赖扩散。"""
+        roots = set(page["sources"])
+        reasons, gaps = route_evidence.Selection(), []
+        route_key = page["route"]
+        panel_id = page.get("panelId", "")
+        other_roots = {n for p in pages if p["route"] != route_key for n in p["sources"]} - roots
+        foreign = set(other_roots)
+        for n, paths in self.mounts.items():
+            if paths and route_key not in paths and n not in roots:
+                foreign.add(n)
+
+        primary, kind, region = route_evidence.inventory_scope(self.files, roots, route_key, panel_id=panel_id)
+        has_static_body = bool(primary and kind in ("region", "panel") and region and region.get("ranges"))
+        shared_document = any(p.get("path") != page.get("path") and roots.intersection(p.get("sources", ()))
+                              for p in pages)
+
+        queue = deque((n, "路由、面板或已核实的证据", 0) for n in sorted(roots))
+        for n in self.files:
+            p = PurePosixPath(n)
+            if p.suffix.lower() not in SCRIPT:
+                continue
+            if p.stem in {"layout", "+layout", "_layout", "_app"} and any(
+                    PurePosixPath(s).is_relative_to(p.parent) for s in roots):
+                queue.append((n, "祖先路由布局", 1))
+            if p.stem in {"App", "main"} and str(p.parent) in {".", "src"} and n not in foreign:
+                queue.append((n, "应用挂载入口", 1))
+
+        ids = {panel_id} - {""}
+        handlers = set()
+        if has_static_body:
+            ids.update(region.get("ids", []))
+            handlers.update(region.get("handlers", []))
+        else:
+            for n in roots:
+                info = self.files.get(n, {})
+                scope = info.get("regions", {}).get("#" + route_key.partition("#")[2], info)
+                ids.update(scope.get("ids", []))
+                handlers.update(scope.get("handlers", []))
+
+        for n, info in self.files.items():
+            if n not in foreign and (ids.intersection(info.get("selectors", [])) or handlers.intersection(info.get("functions", []))):
+                queue.append((n, "反向事件绑定", 2))
+
+        while queue:
+            n, why, depth = queue.popleft()
+            if n in reasons:
+                continue
+            reasons[n] = why
+            info = self.files.get(n, {})
+            if not info.get("sha256"):
+                gaps.append({"path": n, "reason": info.get("error", "必需文件不在准入清单中")})
+                continue
+            scope = info.get("panel_scopes", {}).get(panel_id)
+            for gap in info.get("gaps", []):
+                if not scope or not gap.get("scopes") or scope in gap["scopes"]:
+                    gaps.append({"path": n, **{k: v for k, v in gap.items() if k != "scopes"}})
+            # 富静态主体多路由页面只展开根文件直接依赖与薄入口桥接，禁止沿反向绑定脚本漫游整条模块链；
+            # 动态空壳页面/独立路由组件保留常规依赖展开，避免漏掉纯 JS 页面入口。
+            can_expand = (not has_static_body) or depth == 0 or (
+                depth == 1 and info.get("length", 0) <= route_evidence.INVENTORY_THIN_ENTRY_BYTES
+            )
+            if can_expand:
+                dep_scopes = info.get("dep_scopes", {})
+                for dep in info.get("deps", []):
+                    if dep not in foreign and (not scope or dep not in dep_scopes or scope in dep_scopes[dep]):
+                        queue.append((dep, "引用：" + n, depth + 1))
+            if n in roots or why.startswith("导航挂载"):
+                for parent in sorted(self.reverse.get(n, ())):
+                    if parent not in foreign and (parent in roots or file_route(parent) in {"", route_key, "/"}):
+                        queue.append((parent, "导航挂载：" + n, 1))
+        if not roots:
+            gaps.append({"path": route_key, "reason": "没有可核对的源文件"})
+        route_evidence.restrict_inventory(
+            self.files, roots, route_key, reasons, gaps,
+            panel_id=panel_id, shared_document=shared_document,
+        )
         return reasons, gaps
 
     def neighbors(self, page, pages, paths):

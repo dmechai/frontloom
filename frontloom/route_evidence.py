@@ -68,6 +68,48 @@ def exclude(ranges, cuts):
     return result
 
 
+def _split_by_known_spans(ranges, known_spans):
+    out = []
+    for start, end in ranges:
+        inside = [[a, b] for a, b in known_spans if start <= a and b <= end]
+        if not inside:
+            out.append([start, end])
+            continue
+        cursor = start
+        for a, b in sorted(inside):
+            if a > cursor:
+                out.append([cursor, a])
+            out.append([a, b])
+            cursor = max(cursor, b)
+        if cursor < end:
+            out.append([cursor, end])
+    return out
+
+
+def panel_regions(parser, known_spans=()):
+    nodes = parser.nodes
+    source = parser.source
+    result = {}
+    for pid in parser.panels:
+        hits = [[a, b] for a, b, _tag, identifier, _classes in nodes if identifier == pid]
+        ranges = union(hits)
+        if not ranges:
+            continue
+        inside = [n for n in nodes if any(a <= n[0] < b for a, b in ranges)]
+        handlers = [key for a, b in ranges for key in re.findall(r'''\bon\w+\s*=\s*['"]\s*([\w$]+)\(''', source[a:b])]
+        visible = ''.join(re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<[^>]*>',
+                                 '', source[a:b], flags=re.I | re.S) for a, b in ranges)
+        split_ranges = _split_by_known_spans(ranges, known_spans) if known_spans else ranges
+        result[pid] = dict(
+            ranges=split_ranges,
+            ids=[n[3] for n in inside if n[3]],
+            handlers=handlers,
+            classes=sorted({c for n in inside for c in n[4]}),
+            text_len=len(''.join(visible.split())),
+        )
+    return result
+
+
 def dom(parser):
     nodes = parser.nodes
     source = parser.source
@@ -111,7 +153,9 @@ def dom(parser):
     for match in re.finditer(r'<(script|style)\b[^>]*>(.*?)</\1>', source, re.I | re.S):
         for start, end, selectors, symbol, calls in blocks(match[2], match[1].lower() == 'style'):
             inline.append([match.start(2)+start, match.start(2)+end, selectors, symbol, calls])
-    return dict(regions=regions, independent=independent, remainder=remainder, blocks=inline,
+    known = sorted([a, b] for reg in regions.values() for a, b in reg['ranges'])
+    panels = panel_regions(parser, known)
+    return dict(regions=regions, panel_regions=panels, independent=independent, remainder=remainder, blocks=inline,
                 defaults=[parser.default] if parser.default else [])
 
 
@@ -185,3 +229,197 @@ def restrict(files, roots, route, reasons, gaps):
         elif files[name].get('length', 0) > 8192:
             reasons.ranges[name] = [[0, 1024]]
             reasons.uncertain.append(f'{name} 未定位事件，只核查入口，需确认')
+
+
+INVENTORY_STYLE_BYTES = 2048
+INVENTORY_BLOCK_CAP = 2048
+INVENTORY_SCRIPT_FILE_BYTES = 4096
+INVENTORY_PAGE_SCRIPT_BYTES = 8192
+INVENTORY_THIN_ENTRY_BYTES = 1024
+STYLE_EXTENSIONS = ('.css', '.scss')
+SCRIPT_EXTENSIONS = ('.js', '.jsx', '.ts', '.tsx', '.vue', '.svelte')
+
+
+def style_summary(text, style_blocks, budget=INVENTORY_STYLE_BYTES):
+    """盘点阶段按全站统一边界提取样式设计令牌与基础规则区间，不按路由切碎样式表。"""
+    if not text:
+        return []
+    if len(text) <= budget:
+        return [[0, len(text)]]
+
+    def pack_spans(spans):
+        packed, used = [], 0
+        for a, b in union(spans):
+            if packed and b - packed[-1][0] <= budget and a - packed[-1][1] <= 512:
+                add = b - packed[-1][1]
+                if used + add <= budget:
+                    packed[-1][1] = b
+                    used += add
+                    continue
+            span_len = b - a
+            if used + span_len <= budget:
+                packed.append([a, b])
+                used += span_len
+            elif not packed:
+                packed.append([a, min(b, a + budget)])
+                break
+        return packed
+
+    root_spans = []
+    token_spans = []
+    for a, b, _selectors, _symbol, _calls in style_blocks:
+        brace = text.find('{', a, b)
+        head = text[a:brace] if brace > a else text[a:b]
+        body = text[a:b]
+        if ':root' in head or 'data-theme' in head:
+            root_spans.append([a, b])
+        elif re.search(r'--[\w-]+\s*:', body) or re.search(r'\b(?:body|html)\b', head):
+            token_spans.append([a, b])
+    for spans in (root_spans, token_spans):
+        if spans:
+            packed = pack_spans(spans)
+            if packed:
+                return packed
+    return [[0, min(len(text), budget)]]
+
+
+def panel_has_static_body(region):
+    if not region or not region.get('ranges'):
+        return False
+    return region.get('text_len', 0) >= 40 or len(region.get('ids', [])) > 1
+
+
+def inventory_scope(files, roots, route, panel_id=""):
+    """定位盘点阶段该候选的页面主体文档及区域；纯 JS 空壳或未命中时返回 None。"""
+    fragment = '#' + route.partition('#')[2]
+    for name in sorted(roots):
+        info = files.get(name, {})
+        if fragment != '#' and fragment in info.get('regions', {}):
+            return name, 'region', info['regions'][fragment]
+    if panel_id:
+        for name in sorted(roots):
+            info = files.get(name, {})
+            region = info.get('panel_regions', {}).get(panel_id)
+            if region and panel_has_static_body(region):
+                return name, 'panel', region
+    for name in sorted(roots):
+        if files.get(name, {}).get('regions'):
+            return name, 'document', None
+    return None, '', None
+
+
+def restrict_inventory(files, roots, route, reasons, gaps, *, panel_id="", shared_document=False):
+    """全站盘点专用证据收窄：保留页面主体与直接核心交互证据，收敛样式与共享脚本膨胀。"""
+    reasons.strategy = 'inventory'
+    primary, kind, region = inventory_scope(files, roots, route, panel_id=panel_id)
+    fragment = '#' + route.partition('#')[2]
+
+    def apply_style_summaries():
+        for name in list(reasons):
+            if name in roots or name not in files:
+                continue
+            if name.lower().endswith(STYLE_EXTENSIONS):
+                info = files[name]
+                summary = info.get('style_summary')
+                if summary:
+                    reasons.ranges[name] = [list(span) for span in summary]
+                elif info.get('length', 0) > INVENTORY_STYLE_BYTES:
+                    reasons.ranges[name] = [[0, INVENTORY_STYLE_BYTES]]
+
+    if not primary:
+        apply_style_summaries()
+        return
+
+    info = files[primary]
+    if kind == 'document':
+        if fragment == '#' and info.get('independent'):
+            reasons.ranges[primary] = info['remainder']
+        apply_style_summaries()
+        return
+
+    if not region or not region.get('ranges'):
+        reasons.uncertain.append('路由主体未定位，需确认页面归属')
+        for name in reasons:
+            length = files.get(name, {}).get('length', 0)
+            if length > 4096:
+                reasons.ranges[name] = [[0, 2048], [length - 1024, length]]
+        return
+
+    ids = set(region.get('ids', []))
+    if kind == 'panel' and panel_id:
+        ids.add(panel_id)
+    handlers = set(region.get('handlers', []))
+
+    # 页面主体 HTML 区间完整保留；若主文档有直接命中本页事件的内联脚本也一并保留。
+    inline_selected = []
+    for a, b, selectors, symbol, calls in info.get('blocks', []):
+        is_inline_css = not symbol and not calls
+        if not is_inline_css and (ids.intersection(selectors) or symbol in handlers):
+            inline_selected.append((a, b))
+    if inline_selected:
+        reasons.ranges[primary] = union([*region['ranges'], *inline_selected])
+    else:
+        reasons.ranges[primary] = [list(span) for span in region['ranges']]
+
+    apply_style_summaries()
+
+    # 仅在多路由/富静态主体页面对辅助脚本应用直接命中与稳定窗口预算；
+    # 空壳动态页面已在 inventory_scope 判定跳过，不截断动态渲染脚本。
+    script_candidates = []
+    for name in list(reasons):
+        if name == primary or name in roots or name not in files:
+            continue
+        if name.lower().endswith(STYLE_EXTENSIONS):
+            continue
+        if not name.lower().endswith(SCRIPT_EXTENSIONS):
+            continue
+        file_info = files[name]
+        file_blocks = file_info.get('blocks', [])
+        length = file_info.get('length', 0)
+        if not file_blocks:
+            if length <= INVENTORY_THIN_ENTRY_BYTES:
+                continue
+            if length > 8192:
+                reasons.ranges[name] = [[0, 1024]]
+                reasons.uncertain.append(f'{name} 未定位事件，只核查入口，需确认')
+            continue
+        matched = []
+        for a, b, selectors, symbol, _calls in file_blocks:
+            hits = len(ids.intersection(selectors)) + (2 if symbol in handlers else 0)
+            if hits > 0:
+                matched.append((hits, a, b))
+        if not matched:
+            del reasons[name]
+            continue
+        total_hits = sum(hit for hit, _, _ in matched)
+        script_candidates.append((total_hits, name, matched, length))
+
+    script_candidates.sort(key=lambda item: (-item[0], item[1]))
+    page_script_used = 0
+    for _total_hits, name, matched, length in script_candidates:
+        remaining_page = INVENTORY_PAGE_SCRIPT_BYTES - page_script_used
+        if remaining_page <= 0:
+            del reasons[name]
+            continue
+        file_budget = min(INVENTORY_SCRIPT_FILE_BYTES, remaining_page)
+        matched.sort(key=lambda item: (-item[0], item[1]))
+        picked = []
+        file_used = 0
+        for _hits, a, b in matched:
+            end = min(b, a + INVENTORY_BLOCK_CAP, length)
+            span_len = end - a
+            if span_len <= 0:
+                continue
+            if file_used + span_len <= file_budget:
+                picked.append([a, end])
+                file_used += span_len
+            elif not picked and span_len <= remaining_page:
+                picked.append([a, end])
+                file_used += span_len
+                break
+        if not picked:
+            del reasons[name]
+            continue
+        ranges = union(picked)
+        reasons.ranges[name] = ranges
+        page_script_used += sum(b - a for a, b in ranges)

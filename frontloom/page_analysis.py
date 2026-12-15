@@ -11,7 +11,10 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .source_index import VERSION, CODE_EXTENSIONS, address, distinct, file_route, load_json, route, save_json
+from .source_index import (
+    INVENTORY_STRATEGY_VERSION, VERSION, CODE_EXTENSIONS, address, distinct,
+    file_route, load_json, route, save_json,
+)
 from .source_requests import (
     BODY_LIMIT, SOURCE_LIMIT, STRUCTURE_LIMIT, batches, context_parts, digest,
     dump, messages, parse_json, size, slices,
@@ -462,12 +465,16 @@ class SourceCache:
     MAX_TIMEOUT_SPLIT_DEPTH = 3
     MIN_TIMEOUT_SPLIT_CHARS = 256
 
-    def __init__(self, directory, on_progress=None, identity=""):
+    def __init__(self, directory, on_progress=None, identity="", strategy=INVENTORY_STRATEGY_VERSION):
         self.directory = directory / "sources"
         self.inflight = {}
         self.batch_jobs = set()
         self.on_progress = on_progress
         self.identity = identity
+        self.strategy = strategy
+        self._registered = set()
+        self._completed = set()
+        self._failed = set()
         self.stats = {"total": 0, "completed": 0, "cache_hits": 0, "shared_waits": 0,
                       "requests": 0, "failed": 0, "sampled_chunks": 0}
 
@@ -475,8 +482,30 @@ class SourceCache:
         if self.on_progress:
             self.on_progress(dict(self.stats))
 
+    def _register_item(self, item_key):
+        if item_key not in self._registered:
+            self._registered.add(item_key)
+            self.stats["total"] += 1
+
+    def _mark_success(self, item_key):
+        if item_key not in self._completed:
+            self._completed.add(item_key)
+            self.stats["completed"] += 1
+        if item_key in self._failed:
+            self._failed.discard(item_key)
+            self.stats["failed"] = len(self._failed)
+
+    def _mark_failure(self, item_key):
+        if item_key not in self._completed:
+            self._completed.add(item_key)
+            self.stats["completed"] += 1
+        if item_key not in self._failed:
+            self._failed.add(item_key)
+            self.stats["failed"] = len(self._failed)
+
     def _key(self, chunk, task):
-        return digest([VERSION, self.identity, digest(SOURCE_SYSTEM), chunk["path"], chunk["range"], chunk["content"], task])
+        return digest([VERSION, self.strategy, self.identity, digest(SOURCE_SYSTEM),
+                       chunk["path"], chunk["range"], chunk["content"], task])
 
     def _file(self, key):
         return self.directory / (key + ".json")
@@ -562,79 +591,113 @@ class SourceCache:
             # 等待页面可能已超时，仍要取出后台任务的异常。
             job.exception()
 
-    async def analyze(self, run, chunks, task, limiter, *, deadline=None):
-        self.stats["total"] += len(chunks)
+    @staticmethod
+    def _pack_groups(chunks, fits):
+        groups = []
+        for chunk in sorted(chunks, key=lambda item: len(item["content"]), reverse=True):
+            placed = False
+            for group in groups:
+                if fits([*group, chunk]):
+                    group.append(chunk)
+                    placed = True
+                    break
+            if not placed:
+                if not fits([chunk]):
+                    raise HTTPException(422, "索引键或不可拆分的输入超过单批预算，请缩小范围。")
+                groups.append([chunk])
+        return groups
+
+    async def analyze(self, run, chunks, task, limiter, *, deadline=None, candidate_id=None, return_exceptions=False):
+        owner = candidate_id if candidate_id is not None else object()
+        loop = asyncio.get_running_loop()
+        expired = deadline is not None and deadline <= loop.time()
+        chunk_keys = [self._key(chunk, task) for chunk in chunks]
+        for key in chunk_keys:
+            self._register_item((owner, key))
         self._notify()
-        jobs, cached = {}, {}
-        to_schedule = []
-        for chunk in chunks:
-            key = self._key(chunk, task)
+
+        cached = {}
+        jobs_by_key = {}
+        to_schedule = {}
+        for chunk, key in zip(chunks, chunk_keys):
+            if key in cached or key in jobs_by_key or key in to_schedule:
+                continue
             if (facts := self._load(key)) is not None:
                 self.stats["cache_hits"] += 1
-                self.stats["completed"] += 1
-                cached[chunk["ref"]] = facts
+                self._mark_success((owner, key))
+                cached[key] = facts
             elif key in self.inflight:
                 self.stats["shared_waits"] += 1
-                jobs[chunk["ref"]] = self.inflight[key]
-            else:
-                to_schedule.append((key, chunk))
+                jobs_by_key[key] = self.inflight[key]
+            elif not expired:
+                to_schedule[key] = chunk
+
         # Reserve all chunk keys before yielding so parallel candidates join these
         # futures rather than starting duplicate requests.
-        unique = {}
-        for key, chunk in to_schedule:
-            unique.setdefault(key, chunk)
-        chunks_by_key = list(unique.items())
-        def fits(group):
-            message = messages(SOURCE_SYSTEM, {"task": task, "chunks": group})
-            return size(messages("", group)) <= BODY_LIMIT and size(message) <= SOURCE_LIMIT
-        for group in batches([chunk for _, chunk in chunks_by_key], fits):
-            keys = [self._key(chunk, task) for chunk in group]
-            if len(group) == 1:
-                chunk = group[0]
-                job = asyncio.create_task(self._wait_for_chunk(run, chunk, task, limiter, deadline))
-                jobs[chunk["ref"]] = job
-                continue
-            self.stats["requests"] += 1
-            batch_job = asyncio.create_task(self._run_batch(run, group, task, limiter, deadline))
-            self.batch_jobs.add(batch_job)
-            batch_job.add_done_callback(self._batch_finished)
-            for chunk, key in zip(group, keys):
-                job = asyncio.create_task(self._batch_result(batch_job, chunk["ref"]))
-                self.inflight[key] = job
-                job.add_done_callback(lambda finished, cache_key=key: self._finished(cache_key, finished))
-                jobs[chunk["ref"]] = job
+        if to_schedule:
+            def fits(group):
+                message = messages(SOURCE_SYSTEM, {"task": task, "chunks": group})
+                return size(messages("", group)) <= BODY_LIMIT and size(message) <= SOURCE_LIMIT
+            for group in self._pack_groups(list(to_schedule.values()), fits):
+                keys = [self._key(chunk, task) for chunk in group]
+                self.stats["requests"] += 1
+                if len(group) == 1:
+                    chunk, key = group[0], keys[0]
+                    job = asyncio.create_task(self._run_chunk(run, chunk, task, limiter))
+                    self.inflight[key] = job
+                    job.add_done_callback(lambda finished, cache_key=key: self._finished(cache_key, finished))
+                    jobs_by_key[key] = job
+                    continue
+                batch_job = asyncio.create_task(self._run_batch(run, group, task, limiter))
+                self.batch_jobs.add(batch_job)
+                batch_job.add_done_callback(self._batch_finished)
+                for chunk, key in zip(group, keys):
+                    job = asyncio.create_task(self._batch_result(batch_job, chunk["ref"]))
+                    self.inflight[key] = job
+                    job.add_done_callback(lambda finished, cache_key=key: self._finished(cache_key, finished))
+                    jobs_by_key[key] = job
         self._notify()
-        async def result(chunk):
-            if chunk["ref"] in cached:
-                return cached[chunk["ref"]]
+
+        async def result(chunk, key):
+            item_key = (owner, key)
+            if key in cached:
+                return cached[key]
+            reason = "candidate_deadline"
             try:
-                facts = await asyncio.shield(jobs[chunk["ref"]])
-                self.stats["completed"] += 1
+                if deadline is not None and deadline <= loop.time():
+                    raise TimeoutError
+                job = jobs_by_key.get(key)
+                if job is None:
+                    raise TimeoutError
+                async with asyncio.timeout_at(deadline):
+                    facts = await asyncio.shield(job)
+                self._mark_success(item_key)
                 self._notify()
                 return facts
             except TimeoutError:
-                self.stats["failed"] += 1
-                self.stats["completed"] += 1
-                self._notify()
-                partial, missing = self._cached_subchunks(chunk, task)
-                if not missing:
-                    return self._merge_facts([part["facts"] for part in partial])
-                error = HTTPException(504, "页面等待共享源码片超时，已保留核验结果。")
-                error.failed_dependency = {field: chunk[field] for field in ("path", "ref", "range")}
-                self._set_partial_error(error, partial, missing if partial else [error.failed_dependency])
-                raise error
+                status, detail = 504, "页面等待共享源码片超时，已保留核验结果。"
             except HTTPException as exc:
-                self.stats["failed"] += 1
-                self.stats["completed"] += 1
+                status, detail = exc.status_code, exc.detail
+                reason = getattr(exc, "reason", "request_failed")
+            partial, missing = self._cached_subchunks(chunk, task)
+            if not missing:
+                self._mark_success(item_key)
                 self._notify()
-                partial, missing = self._cached_subchunks(chunk, task)
-                if not missing:
-                    return self._merge_facts([part["facts"] for part in partial])
-                error = HTTPException(exc.status_code, exc.detail)
-                error.failed_dependency = {field: chunk[field] for field in ("path", "ref", "range")}
-                self._set_partial_error(error, partial, missing if partial else [error.failed_dependency])
-                raise error from exc
-        values = await asyncio.gather(*(result(chunk) for chunk in chunks))
+                return self._merge_facts([part["facts"] for part in partial])
+            self._mark_failure(item_key)
+            self._notify()
+            dependency = {field: chunk[field] for field in ("path", "ref", "range")}
+            error = HTTPException(status, detail)
+            error.failed_dependency = dependency
+            self._set_partial_error(error, partial, missing if partial else [dependency])
+            run.log(event="source_chunk_partial", stage="page_source", path=chunk["path"],
+                    chunk_id=f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}",
+                    partial_chunk_ids=[f"{part['path']}:{part['range'][0]}:{part['range'][1]}" for part in partial],
+                    failed_ranges=error.failed_dependencies, status=status, reason=reason)
+            raise error
+
+        values = await asyncio.gather(*(result(chunk, key) for chunk, key in zip(chunks, chunk_keys)),
+                                      return_exceptions=return_exceptions)
         return {chunk["ref"]: facts for chunk, facts in zip(chunks, values)}
 
     async def _batch_result(self, batch_job, ref):
@@ -643,13 +706,14 @@ class SourceCache:
             raise value
         return value
 
-    async def _run_batch(self, run, chunks, task, limiter, deadline):
-        if deadline is not None and deadline <= asyncio.get_running_loop().time():
-            raise HTTPException(504, "源码读取预算已用尽。")
+    async def _run_batch(self, run, chunks, task, limiter):
+        # 共享批任务使用独立的共享总时限，不绑定单个候选的等待 deadline，防止误杀共享任务。
+        deadline = asyncio.get_running_loop().time() + SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS
         msg = messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
         try:
-            async with limiter:
-                facts_by_ref = await read_source_batch(run, msg, chunks[0]["path"], chunks, deadline=deadline)
+            async with asyncio.timeout_at(deadline):
+                async with limiter:
+                    facts_by_ref = await read_source_batch(run, msg, chunks[0]["path"], chunks, deadline=deadline)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -657,52 +721,25 @@ class SourceCache:
             # independently, retaining the existing split/timeout protections.
             self.stats["requests"] += len(chunks)
             self._notify()
-            results = await asyncio.gather(*(
-                self._read_chunk(run, chunk, task, limiter, 0, deadline) for chunk in chunks
-            ), return_exceptions=True)
+            async def fallback_one(chunk):
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        return await self._read_chunk(run, chunk, task, limiter, 0, deadline)
+                except TimeoutError as exc:
+                    error = HTTPException(504, f"源码片分析超过 {SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS} 秒总时限，已停止等待和拆分。")
+                    error.reason = "shared_chunk_deadline"
+                    return error
+            results = await asyncio.gather(*(fallback_one(chunk) for chunk in chunks), return_exceptions=True)
+            succeeded = sum(1 for value in results if not isinstance(value, BaseException))
+            if succeeded:
+                self.stats["sampled_chunks"] += succeeded
+                self._notify()
             return {chunk["ref"]: value for chunk, value in zip(chunks, results)}
         self.stats["sampled_chunks"] += len(chunks)
         for chunk in chunks:
             self._save(self._key(chunk, task), facts_by_ref[chunk["ref"]])
         self._notify()
         return facts_by_ref
-
-    async def _wait_for_chunk(self, run, chunk, task, limiter, deadline):
-        key = self._key(chunk, task)
-        if (facts := self._load(key)) is not None:
-            return facts
-        loop = asyncio.get_running_loop()
-        reason = "candidate_deadline"
-        try:
-            if deadline is not None and deadline <= loop.time():
-                raise TimeoutError
-            if (job := self.inflight.get(key)) is None:
-                self.stats["requests"] += 1
-                job = self.inflight[key] = asyncio.create_task(self._run_chunk(run, chunk, task, limiter))
-                job.add_done_callback(lambda finished: self._finished(key, finished))
-            else:
-                self.stats["shared_waits"] += 1
-            self._notify()
-            async with asyncio.timeout_at(deadline):
-                facts = await asyncio.shield(job)
-            return facts
-        except TimeoutError:
-            status, detail = 504, "页面等待共享源码片超时，已保留核验结果。"
-        except HTTPException as exc:
-            status, detail = exc.status_code, exc.detail
-            reason = getattr(exc, "reason", "request_failed")
-        partial, missing = self._cached_subchunks(chunk, task)
-        if not missing:
-            return self._merge_facts([part["facts"] for part in partial])
-        dependency = {key: chunk[key] for key in ("path", "ref", "range")}
-        error = HTTPException(status, detail)
-        error.failed_dependency = dependency
-        self._set_partial_error(error, partial, missing if partial else [dependency])
-        run.log(event="source_chunk_partial", stage="page_source", path=chunk["path"],
-                chunk_id=f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}",
-                partial_chunk_ids=[f"{part['path']}:{part['range'][0]}:{part['range'][1]}" for part in partial],
-                failed_ranges=error.failed_dependencies, status=status, reason=reason)
-        raise error
 
     async def _run_chunk(self, run, chunk, task, limiter):
         deadline = asyncio.get_running_loop().time() + SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS
@@ -873,16 +910,21 @@ def chunks_for(index, root, reasons, fits):
             return {"ref": f"{num}:{a}:{b}", "path": name, "range": [a, b],
                     "lines": [1+bisect.bisect_left(starts, a), 1+bisect.bisect_left(starts, b-1)], "content": text[a:b]}
         ranges = getattr(reasons, 'ranges', {}).get(name, [[0, len(text)]])
-        # Route evidence may contain many small function/CSS blocks. Keep nearby
-        # evidence in one request so per-selector fragments do not fan out into
-        # hundreds of tiny model calls; the normal fit/slicing budget still caps
-        # each resulting chunk and distant regions stay isolated.
-        packed = []
-        for start, stop in ranges:
-            if packed and start - packed[-1][1] <= 2048 and stop - packed[-1][0] <= 2048:
-                packed[-1][1] = stop
-            else:
-                packed.append([start, stop])
+        if getattr(reasons, 'strategy', '') == 'inventory':
+            # 盘点模式保留每个独立证据块的规范文件区间边界，确保跨候选命中同一缓存键；
+            # 多个小块由 SourceCache.analyze() 在单次请求预算内统一合批发送。
+            packed = ranges
+        else:
+            # Route evidence may contain many small function/CSS blocks. Keep nearby
+            # evidence in one request so per-selector fragments do not fan out into
+            # hundreds of tiny model calls; the normal fit/slicing budget still caps
+            # each resulting chunk and distant regions stay isolated.
+            packed = []
+            for start, stop in ranges:
+                if packed and start - packed[-1][1] <= 2048 and stop - packed[-1][0] <= 2048:
+                    packed[-1][1] = stop
+                else:
+                    packed.append([start, stop])
         for start, stop in packed:
             for a, b in slices(text[start:stop], lambda a, b: fits([part(start+a, start+b)]), overlap=160):
                 yield part(start+a, start+b)
@@ -890,12 +932,13 @@ def chunks_for(index, root, reasons, fits):
 
 async def analyze_page(run, index, root, page, pages, task, attempt, source_cache=None, request_limiter=None,
                        deadline=None):
-    reasons, gaps = index.selection(page, pages)
+    select = getattr(index, "inventory_selection", index.selection)
+    reasons, gaps = select(page, pages)
     coverage = coverage_for(index, reasons, gaps)
     if getattr(reasons, 'uncertain', []):
         page = page | {'uncertainties': distinct((page.get('uncertainties') or []) + reasons.uncertain)}
         coverage['pending_confirmation'] = reasons.uncertain
-    version = digest([VERSION, page, coverage, task])
+    version = digest([VERSION, INVENTORY_STRATEGY_VERSION, page, coverage, task])
     reports = []
     started = time.monotonic()
     candidate = page.get("stable_key", page.get("path", ""))
@@ -925,36 +968,28 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             return cached
 
         async def analyze_chunks(batch):
-            if deadline is not None:
-                return await asyncio.gather(*(
-                    cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
-                ), return_exceptions=True)
-            if len(batch) == 1:
-                return await asyncio.gather(*(
-                    cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
-                ), return_exceptions=True)
-            try:
-                combined = await cache.analyze(run, batch, task, limiter, deadline=deadline)
-                if isinstance(combined, dict) and all(chunk["ref"] in combined for chunk in batch):
-                    return [{chunk["ref"]: combined[chunk["ref"]]} if not isinstance(combined[chunk["ref"]], BaseException)
-                            else combined[chunk["ref"]] for chunk in batch]
-            except (HTTPException, TimeoutError):
-                pass
+            if isinstance(cache, SourceCache):
+                combined = await cache.analyze(
+                    run, batch, task, limiter, deadline=deadline,
+                    candidate_id=candidate, return_exceptions=True,
+                )
+                return [
+                    combined[chunk["ref"]] if isinstance(combined[chunk["ref"]], BaseException)
+                    else {chunk["ref"]: combined[chunk["ref"]]}
+                    for chunk in batch
+                ]
             return await asyncio.gather(*(
                 cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
             ), return_exceptions=True)
 
-        outcomes = []
-        for batch in batches(chunks, lambda rows: len(rows) <= 8):
-            outcomes.extend(await analyze_chunks(batch))
+        outcomes = await analyze_chunks(chunks) if chunks else []
         # 先核验其他区间，再补一次共享失败的区间。核验成功的区间直接复用。
         retry_indices = [i for i, outcome in enumerate(outcomes)
                          if isinstance(outcome, HTTPException) and outcome.status_code == 504]
         if retry_indices and (deadline is None or asyncio.get_running_loop().time() < deadline):
-            for indices in batches(retry_indices, lambda rows: len(rows) <= 8):
-                retried = await analyze_chunks([chunks[i] for i in indices])
-                for i, outcome in zip(indices, retried):
-                    outcomes[i] = outcome
+            retried = await analyze_chunks([chunks[i] for i in retry_indices])
+            for i, outcome in zip(retry_indices, retried):
+                outcomes[i] = outcome
         for chunk, outcome in zip(chunks, outcomes):
             if isinstance(outcome, BaseException):
                 if isinstance(outcome, HTTPException):
