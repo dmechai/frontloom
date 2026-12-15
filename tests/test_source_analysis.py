@@ -1825,3 +1825,90 @@ def test_routed_dynamic_shell_unconfirmed_body_marks_pending_confirmation_and_no
     chunks_d = list(analysis.chunks_for(idx_d, repo_d, reasons_d, lambda c: True))
     assert any('小文件订单详情' in c['content'] for c in chunks_d)
     assert res_d['source_coverage']['complete'] is True
+
+
+def test_routed_dynamic_shell_with_inline_script_merges_ranges_without_type_error(tmp_path):
+    # 回归：带路由动态空壳及富静态兄弟页包含 HTML 内联 <script> 时，
+    # union() 混收 list 与 tuple 区间不得抛出 TypeError，且完整保留命中渲染链并保持兄弟页隔离。
+    repo = tmp_path / 'routed_inline_shell'
+    repo.mkdir()
+    (repo / 'index.html').write_text(
+        '''<nav>
+  <a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a>
+  <a href="#billing" aria-controls="billingBox" data-inventory-route="账单">账单</a>
+</nav>
+<main>
+  <section id="ordersBox"></section>
+  <section id="billingBox">
+    <h1>账单中心</h1>
+    <p>查看与导出历史账单、核对发票信息与付款记录</p>
+    <button id="loadBills" onclick="openBills()">导出</button>
+  </section>
+</main>
+<script>
+function mountOrders() {
+  const el = document.getElementById("ordersBox");
+  renderInlineOrders(el);
+}
+function renderInlineOrders(el) {
+  el.innerHTML = "<h1>内联订单详情</h1><p>动态渲染正文标记</p>";
+}
+function openBills() {
+  document.getElementById("loadBills");
+  return "inline-billing-action";
+}
+function unusedInlineHelper() {
+  return "unused-inline-marker";
+}
+</script>'''
+    )
+
+    idx = Index.scan(repo)
+    pages = analysis.reconcile(idx, [], idx.entries())
+    orders_page = next(p for p in pages if p['route'] == '/#orders')
+    billing_page = next(p for p in pages if p['route'] == '/#billing')
+
+    # 1) 带路由动态空壳 + 内联 <script>（覆盖 restrict_inventory shell 分支 union 调用）
+    orders_reasons, orders_gaps = idx.inventory_selection(orders_page, pages)
+    assert not orders_gaps
+    assert not orders_reasons.uncertain
+    orders_text = '\n'.join(c['content'] for c in analysis.chunks_for(idx, repo, orders_reasons, lambda c: True))
+    assert 'function mountOrders()' in orders_text
+    assert '动态渲染正文标记' in orders_text
+    assert 'inline-billing-action' not in orders_text
+    assert 'unused-inline-marker' not in orders_text
+
+    # 2) 富静态兄弟页 + 内联 <script>（覆盖 restrict_inventory 静态分支 union 调用）
+    billing_reasons, billing_gaps = idx.inventory_selection(billing_page, pages)
+    assert not billing_gaps
+    billing_text = '\n'.join(c['content'] for c in analysis.chunks_for(idx, repo, billing_reasons, lambda c: True))
+    assert 'inline-billing-action' in billing_text
+    assert '动态渲染正文标记' not in billing_text
+    assert 'unused-inline-marker' not in billing_text
+
+    # 3) 文档精读模式 index.selection()（覆盖 restrict() union 调用）
+    doc_reasons, doc_gaps = idx.selection(orders_page, pages)
+    assert not doc_gaps
+    doc_text = '\n'.join(c['content'] for c in analysis.chunks_for(idx, repo, doc_reasons, lambda c: True))
+    assert '动态渲染正文标记' in doc_text
+
+    # 4) 走真实 analyze_page 入口确认完整覆盖
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        return json.dumps({'observations': [
+            {'ref': c['ref'], 'purpose': 'verified'} for c in body['chunks']
+        ]})
+
+    async def exercise():
+        attempt = analysis.Attempt(tmp_path / 'cache', 'inline-shell-ok')
+        cache = analysis.SourceCache(tmp_path / 'cache', identity='inline-shell-ok')
+        result = await analysis.analyze_page(
+            ModelRun('p', 'inv', send), idx, repo, orders_page, pages, {'language': '中文'},
+            attempt, cache, asyncio.Semaphore(4), deadline=asyncio.get_running_loop().time() + 60,
+        )
+        await cache.aclose()
+        assert result['confidence'] == 'source-verified'
+        assert result['source_coverage']['complete'] is True
+        assert not result['source_coverage'].get('pending_confirmation')
+
+    asyncio.run(exercise())

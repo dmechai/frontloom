@@ -44,7 +44,7 @@ def canonical(files, name):
 
 def union(ranges):
     out = []
-    for start, end in sorted(ranges):
+    for start, end in sorted((a, b) for a, b in ranges):
         if out and start <= out[-1][1]:
             out[-1][1] = max(end, out[-1][1])
         elif start < end:
