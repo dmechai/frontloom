@@ -1623,3 +1623,205 @@ def test_inventory_strategy_generalizes_across_renamed_paths_and_preserves_dynam
     assert not spa_gaps and 'runtime.js' in spa_reasons
     spa_chunks = list(analysis.chunks_for(spa_idx, spa, spa_reasons, lambda c: True))
     assert any('mountDynamicCheckout' in c['content'] for c in spa_chunks)
+
+
+def test_routed_dynamic_shell_reads_called_render_functions_and_keeps_sibling_static_isolated(tmp_path):
+    # 反例回归：带路由的空壳容器由 mount() 二次调用 renderOrders() -> renderOrderSummary() 生成正文，
+    # 盘点策略必须识别其为空壳容器、跨文件追踪并完整保留被调用渲染函数，同时不向静态兄弟页扩散。
+    repo = tmp_path / 'routed_shell'
+    repo.mkdir()
+    (repo / 'index.html').write_text(
+        '''<link rel="stylesheet" href="theme.css">
+<script type="module" src="app.js"></script>
+<nav>
+  <a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a>
+  <a href="#billing" aria-controls="billingBox" data-inventory-route="账单">账单</a>
+</nav>
+<main>
+  <section id="ordersBox"></section>
+  <section id="billingBox">
+    <h1>账单中心</h1>
+    <p>查看与导出历史账单、核对发票信息与付款记录</p>
+    <button id="loadBills" onclick="openBills()">导出</button>
+  </section>
+</main>'''
+    )
+    (repo / 'theme.css').write_text(
+        ':root { --brand: #123456; }\n'
+        + '\n'.join(f'.row-{i} {{ padding: {i}px; }}' for i in range(400))
+    )
+    (repo / 'app.js').write_text(
+        'import { renderOrders } from "./orders_view.js";\n'
+        'import { openBills } from "./billing.js";\n'
+        'export function mount() {\n'
+        '  const el = document.getElementById("ordersBox");\n'
+        '  renderOrders(el);\n'
+        '}\n'
+        'export function bindBilling() {\n'
+        '  document.getElementById("loadBills").addEventListener("click", openBills);\n'
+        '}\n'
+        + '\n'.join(f'function padApp{i}() {{ return "' + 'a' * 200 + '"; }}' for i in range(20))
+    )
+    # 让 renderOrders() 本体超过 2048B，验证空壳动态渲染正文不会被静态主体窗口截断。
+    long_markup = '\n'.join(f'  rows.push("<li>订单项-{i}：金额与物流明细</li>");' for i in range(60))
+    (repo / 'orders_view.js').write_text(
+        'export function renderOrders(el) {\n'
+        '  const rows = [];\n'
+        f'{long_markup}\n'
+        '  el.innerHTML = "<h1>订单详情</h1>" + rows.join("") + renderOrderSummary();\n'
+        '}\n'
+        'function renderOrderSummary() {\n'
+        '  return "<footer class=\\"order-summary\\">订单汇总确认标记</footer>";\n'
+        '}\n'
+        + '\n'.join(f'function unusedOrderHelper{i}() {{ return "' + 'u' * 200 + '"; }}' for i in range(20))
+    )
+    (repo / 'billing.js').write_text(
+        'export function openBills() { document.getElementById("loadBills"); return "bills"; }\n'
+        'function billingOnlySecret() { return "billing-only"; }\n'
+    )
+
+    idx = Index.scan(repo)
+    pages = analysis.reconcile(idx, [], idx.entries())
+    orders_page = next(p for p in pages if p['route'] == '/#orders')
+    billing_page = next(p for p in pages if p['route'] == '/#billing')
+
+    # 1) 带路由空壳页：保留 mount() + 完整 renderOrders() + renderOrderSummary()，裁剪 billing.js，CSS 仍收敛。
+    orders_reasons, orders_gaps = idx.inventory_selection(orders_page, pages)
+    assert not orders_gaps
+    assert not orders_reasons.uncertain
+    assert 'app.js' in orders_reasons and 'orders_view.js' in orders_reasons
+    assert 'billing.js' not in orders_reasons
+    assert sum(b - a for a, b in orders_reasons.ranges['theme.css']) <= 2048
+
+    orders_chunks = list(analysis.chunks_for(idx, repo, orders_reasons, lambda c: True))
+    orders_text = '\n'.join(c['content'] for c in orders_chunks)
+    assert 'function mount()' in orders_text
+    assert 'function renderOrders(el)' in orders_text
+    assert '订单项-59：金额与物流明细' in orders_text
+    assert '订单汇总确认标记' in orders_text
+    assert 'billingOnlySecret' not in orders_text and 'unusedOrderHelper0' not in orders_text
+
+    # 2) 文档选择策略 index.selection() 保持一致，不受影响。
+    doc_reasons, doc_gaps = idx.selection(orders_page, pages)
+    assert not doc_gaps and 'orders_view.js' in doc_reasons
+
+    # 3) 富静态兄弟页 #billing 仍走静态快速路径，不扩散进 orders_view.js。
+    billing_reasons, billing_gaps = idx.inventory_selection(billing_page, pages)
+    assert not billing_gaps and 'orders_view.js' not in billing_reasons and 'billing.js' in billing_reasons
+
+    # 4) 走真实 analyze_page 入口核对覆盖判定：完整读到动态渲染函数后返回 complete=True。
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        return json.dumps({'observations': [
+            {'ref': c['ref'], 'purpose': 'verified'} for c in body['chunks']
+        ]})
+
+    async def exercise():
+        attempt = analysis.Attempt(tmp_path / 'cache', 'routed-shell-ok')
+        cache = analysis.SourceCache(tmp_path / 'cache', identity='routed-shell-ok')
+        result = await analysis.analyze_page(
+            ModelRun('p', 'inv', send), idx, repo, orders_page, pages, {'language': '中文'},
+            attempt, cache, asyncio.Semaphore(4), deadline=asyncio.get_running_loop().time() + 60,
+        )
+        await cache.aclose()
+        assert result['confidence'] == 'source-verified'
+        assert result['source_coverage']['complete'] is True
+        assert not result['source_coverage'].get('pending_confirmation')
+        assert any(ref['path'] == 'orders_view.js' for ref in result['evidence_refs'])
+
+    asyncio.run(exercise())
+
+
+def test_routed_dynamic_shell_unconfirmed_body_marks_pending_confirmation_and_not_complete(tmp_path):
+    async def run_page(repo, route_key):
+        idx = Index.scan(repo)
+        pages = analysis.reconcile(idx, [], idx.entries())
+        page = next(p for p in pages if p['route'] == route_key)
+
+        async def send(msg):
+            body = json.loads(msg[1]['content'])
+            return json.dumps({'observations': [
+                {'ref': c['ref'], 'purpose': 'verified'} for c in body['chunks']
+            ]})
+
+        attempt = analysis.Attempt(tmp_path / f'cache-{repo.name}', repo.name)
+        cache = analysis.SourceCache(tmp_path / f'cache-{repo.name}', identity=repo.name)
+        res = await analysis.analyze_page(
+            ModelRun('p', 'inv', send), idx, repo, page, pages, {'language': '中文'},
+            attempt, cache, asyncio.Semaphore(4), deadline=asyncio.get_running_loop().time() + 60,
+        )
+        await cache.aclose()
+        return idx, pages, page, res
+
+    # 场景 A：空壳容器 + 动态路由脚本未静态命中容器选择器 -> 必须输出待确认标记且 complete=False。
+    repo_a = tmp_path / 'shell_unmatched_router'
+    repo_a.mkdir()
+    (repo_a / 'index.html').write_text(
+        '<script src="router.js"></script>'
+        '<nav><a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a></nav>'
+        '<main><section id="ordersBox"></section></main>'
+    )
+    (repo_a / 'router.js').write_text(
+        'function dispatch() {\n'
+        '  const key = location.hash.slice(1);\n'
+        '  document.querySelector("[data-view=" + key + "]").innerHTML = "<h1>订单</h1>";\n'
+        '}\n'
+        + '\n'.join(f'function extra{i}() {{ return "' + 'x' * 250 + '"; }}' for i in range(25))
+    )
+    _idx_a, _pages_a, _page_a, res_a = asyncio.run(run_page(repo_a, '/#orders'))
+    assert res_a['source_coverage']['complete'] is False
+    assert res_a['source_coverage'].get('pending_confirmation')
+    assert res_a.get('uncertainties')
+
+    # 场景 B：空壳容器无任何脚本 -> 必须输出待确认标记且 complete=False。
+    repo_b = tmp_path / 'shell_no_script'
+    repo_b.mkdir()
+    (repo_b / 'index.html').write_text(
+        '<nav><a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a></nav>'
+        '<main><section id="ordersBox"></section></main>'
+    )
+    _idx_b, _pages_b, _page_b, res_b = asyncio.run(run_page(repo_b, '/#orders'))
+    assert res_b['source_coverage']['complete'] is False
+    assert res_b['source_coverage'].get('pending_confirmation')
+
+    # 场景 C：被调用渲染函数为未分块的 export default function，超大文件（>8KB）无法精确定位 -> 必须 pending_confirmation 且 complete=False；
+    # 小文件（<=8KB）则整文件保留并完整覆盖。
+    repo_c = tmp_path / 'shell_unparsed_large'
+    repo_c.mkdir()
+    (repo_c / 'index.html').write_text(
+        '<script type="module" src="app.js"></script>'
+        '<nav><a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a></nav>'
+        '<main><section id="ordersBox"></section></main>'
+    )
+    (repo_c / 'app.js').write_text(
+        'import renderOrders from "./orders_default.js";\n'
+        'export function mount() { renderOrders(document.getElementById("ordersBox")); }\n'
+    )
+    (repo_c / 'orders_default.js').write_text(
+        '\n'.join(f'function noise{i}() {{ return "' + 'n' * 300 + '"; }}' for i in range(35))
+        + '\nexport default function renderOrders(el) { el.innerHTML = "<h1>订单详情</h1>"; }\n'
+    )
+    _idx_c, _pages_c, _page_c, res_c = asyncio.run(run_page(repo_c, '/#orders'))
+    assert res_c['source_coverage']['complete'] is False
+    assert any('orders_default.js' in msg for msg in res_c['source_coverage'].get('pending_confirmation', []))
+
+    repo_d = tmp_path / 'shell_unparsed_small'
+    repo_d.mkdir()
+    (repo_d / 'index.html').write_text(
+        '<script type="module" src="app.js"></script>'
+        '<nav><a href="#orders" aria-controls="ordersBox" data-inventory-route="订单">订单</a></nav>'
+        '<main><section id="ordersBox"></section></main>'
+    )
+    (repo_d / 'app.js').write_text(
+        'import renderOrders from "./orders_default.js";\n'
+        'export function mount() { renderOrders(document.getElementById("ordersBox")); }\n'
+    )
+    (repo_d / 'orders_default.js').write_text(
+        'function helper() { return 1; }\n'
+        'export default function renderOrders(el) { el.innerHTML = "<h1>小文件订单详情</h1>"; }\n'
+    )
+    idx_d, pages_d, page_d, res_d = asyncio.run(run_page(repo_d, '/#orders'))
+    reasons_d, _ = idx_d.inventory_selection(page_d, pages_d)
+    chunks_d = list(analysis.chunks_for(idx_d, repo_d, reasons_d, lambda c: True))
+    assert any('小文件订单详情' in c['content'] for c in chunks_d)
+    assert res_d['source_coverage']['complete'] is True

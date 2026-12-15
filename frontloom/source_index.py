@@ -23,8 +23,8 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 14
-INVENTORY_STRATEGY_VERSION = "inventory-v1"
+VERSION = 15
+INVENTORY_STRATEGY_VERSION = "inventory-v2"
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
 LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}
@@ -684,7 +684,7 @@ class Index:
 
         ids = {panel_id} - {""}
         handlers = set()
-        if has_static_body:
+        if region and region.get("ranges"):
             ids.update(region.get("ids", []))
             handlers.update(region.get("handlers", []))
         else:

@@ -86,6 +86,14 @@ def _split_by_known_spans(ranges, known_spans):
     return out
 
 
+def _visible_text_len(source, ranges):
+    visible = ''.join(re.sub(
+        r'<!--.*?-->|<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<[^>]*>',
+        '', source[a:b], flags=re.I | re.S,
+    ) for a, b in ranges)
+    return len(''.join(visible.split()))
+
+
 def panel_regions(parser, known_spans=()):
     nodes = parser.nodes
     source = parser.source
@@ -97,15 +105,13 @@ def panel_regions(parser, known_spans=()):
             continue
         inside = [n for n in nodes if any(a <= n[0] < b for a, b in ranges)]
         handlers = [key for a, b in ranges for key in re.findall(r'''\bon\w+\s*=\s*['"]\s*([\w$]+)\(''', source[a:b])]
-        visible = ''.join(re.sub(r'<!--.*?-->|<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<[^>]*>',
-                                 '', source[a:b], flags=re.I | re.S) for a, b in ranges)
         split_ranges = _split_by_known_spans(ranges, known_spans) if known_spans else ranges
         result[pid] = dict(
             ranges=split_ranges,
             ids=[n[3] for n in inside if n[3]],
             handlers=handlers,
             classes=sorted({c for n in inside for c in n[4]}),
-            text_len=len(''.join(visible.split())),
+            text_len=_visible_text_len(source, ranges),
         )
     return result
 
@@ -135,7 +141,8 @@ def dom(parser):
         inside = [n for n in nodes if any(a <= n[0] < b for a, b in ranges)]
         handlers = [key for a, b in ranges for key in re.findall(r'''\bon\w+\s*=\s*['"]\s*([\w$]+)\(''', source[a:b])]
         regions[href] = dict(ranges=ranges, ids=[n[3] for n in inside if n[3]], handlers=handlers,
-                             classes=sorted({c for n in inside for c in n[4]}))
+                             classes=sorted({c for n in inside for c in n[4]}),
+                             text_len=_visible_text_len(source, ranges))
     main = [n[:2] for n in nodes if n[2] == 'main'] or [[0, len(source)]]
     skip = union([s for spans in areas.values() for s in spans] + [n[:2] for n in nodes
                  if n[2] in ('nav', 'script', 'style', 'head', 'dialog', 'footer') or
@@ -283,24 +290,33 @@ def style_summary(text, style_blocks, budget=INVENTORY_STYLE_BYTES):
     return [[0, min(len(text), budget)]]
 
 
-def panel_has_static_body(region):
+def region_has_static_body(region):
     if not region or not region.get('ranges'):
         return False
-    return region.get('text_len', 0) >= 40 or len(region.get('ids', [])) > 1
+    text_len = region.get('text_len', 0)
+    if text_len >= 40:
+        return True
+    return text_len >= 12 and (len(region.get('ids', [])) > 1 or bool(region.get('handlers')))
+
+
+panel_has_static_body = region_has_static_body
 
 
 def inventory_scope(files, roots, route, panel_id=""):
-    """定位盘点阶段该候选的页面主体文档及区域；纯 JS 空壳或未命中时返回 None。"""
+    """定位盘点阶段该候选的页面主体文档及区域；区分实质静态主体与带路由动态空壳容器。"""
     fragment = '#' + route.partition('#')[2]
     for name in sorted(roots):
         info = files.get(name, {})
         if fragment != '#' and fragment in info.get('regions', {}):
-            return name, 'region', info['regions'][fragment]
+            region = info['regions'][fragment]
+            if not region.get('ranges'):
+                return name, 'region', region
+            return name, ('region' if region_has_static_body(region) else 'shell'), region
     if panel_id:
         for name in sorted(roots):
             info = files.get(name, {})
             region = info.get('panel_regions', {}).get(panel_id)
-            if region and panel_has_static_body(region):
+            if region and region_has_static_body(region):
                 return name, 'panel', region
     for name in sorted(roots):
         if files.get(name, {}).get('regions'):
@@ -346,9 +362,105 @@ def restrict_inventory(files, roots, route, reasons, gaps, *, panel_id="", share
         return
 
     ids = set(region.get('ids', []))
-    if kind == 'panel' and panel_id:
+    if panel_id and kind in ('panel', 'shell'):
         ids.add(panel_id)
     handlers = set(region.get('handlers', []))
+
+    if kind == 'shell':
+        # 带路由/面板的空壳容器依赖 JS 动态渲染：沿选择器、事件回调与被调用函数多跳追踪渲染链，
+        # 不按富静态主体策略裁剪动态渲染函数；无法确认正文时必须输出待确认标记。
+        functions = set(handlers)
+        selected = set()
+        converged = False
+        for _ in range(8):
+            before = (len(selected), len(functions))
+            for name in reasons:
+                if name not in files:
+                    continue
+                if name != primary and not name.lower().endswith(SCRIPT_EXTENSIONS):
+                    continue
+                for a, b, selectors, symbol, calls in files[name].get('blocks', []):
+                    if name == primary and not symbol and not calls:
+                        continue
+                    if ids.intersection(selectors) or (symbol and symbol in functions):
+                        selected.add((name, a, b))
+                        functions.update(x or y for x, y in calls)
+            if (len(selected), len(functions)) == before:
+                converged = True
+                break
+
+        inline_selected = [(a, b) for n, a, b in selected if n == primary]
+        if inline_selected:
+            reasons.ranges[primary] = union([*region['ranges'], *inline_selected])
+        else:
+            reasons.ranges[primary] = [list(span) for span in region['ranges']]
+
+        apply_style_summaries()
+
+        resolved_symbols = {
+            symbol
+            for n, a, b in selected
+            for a2, b2, _sel, symbol, _calls in files.get(n, {}).get('blocks', [])
+            if (a2, b2) == (a, b) and symbol
+        }
+        unresolved_calls = functions - resolved_symbols
+        if unresolved_calls & set(info.get('functions', [])):
+            reasons.uncertain.append(f'{primary} 中动态渲染函数未精确定位，需确认')
+
+        if not selected:
+            full_script_matched = False
+            for name in list(reasons):
+                if name == primary or name in roots or name not in files:
+                    continue
+                if not name.lower().endswith(SCRIPT_EXTENSIONS):
+                    continue
+                file_info = files[name]
+                file_blocks = file_info.get('blocks', [])
+                length = file_info.get('length', 0)
+                if not file_blocks and length <= 8192 and (
+                    ids.intersection(file_info.get('selectors', []))
+                    or handlers.intersection(file_info.get('functions', []))
+                ):
+                    full_script_matched = True
+            if not full_script_matched:
+                reasons.uncertain.append('路由容器缺少静态正文且未定位动态渲染函数，需确认页面正文来源')
+                for name in list(reasons):
+                    if name == primary or name in roots or name not in files:
+                        continue
+                    if not name.lower().endswith(SCRIPT_EXTENSIONS):
+                        continue
+                    length = files[name].get('length', 0)
+                    if length > 4096:
+                        reasons.ranges[name] = [[0, 2048], [length - 1024, length]]
+                return
+
+        if selected and not converged:
+            reasons.uncertain.append('动态渲染调用链未完全展开，需确认页面正文')
+
+        for name in list(reasons):
+            if name == primary or name in roots or name not in files:
+                continue
+            if not name.lower().endswith(SCRIPT_EXTENSIONS):
+                continue
+            file_info = files[name]
+            file_blocks = file_info.get('blocks', [])
+            length = file_info.get('length', 0)
+            ranges = union((a, b) for n, a, b in selected if n == name)
+            if unresolved_calls & set(file_info.get('functions', [])):
+                if length <= 8192:
+                    reasons.ranges.pop(name, None)
+                else:
+                    reasons.ranges[name] = ranges or [[0, 1024]]
+                    reasons.uncertain.append(f'{name} 中动态渲染函数未精确定位，需确认')
+                continue
+            if ranges:
+                reasons.ranges[name] = ranges
+            elif file_blocks:
+                del reasons[name]
+            elif length > 8192:
+                reasons.ranges[name] = [[0, 1024]]
+                reasons.uncertain.append(f'{name} 未定位事件，只核查入口，需确认')
+        return
 
     # 页面主体 HTML 区间完整保留；若主文档有直接命中本页事件的内联脚本也一并保留。
     inline_selected = []
