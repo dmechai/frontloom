@@ -9,11 +9,16 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from starlette.routing import Match
 
-from . import preview_deployment as preview, project_storage
+from . import preview_deployment as preview, preview_review, project_storage
 
 
 class ApplyImplementationInput(BaseModel):
     token: str
+
+
+class ReviewConfirmation(BaseModel):
+    fingerprint: str
+    confirmed: bool
 
 
 class DeploymentRoute(APIRoute):
@@ -30,6 +35,9 @@ def register(router: APIRouter, *, enabled: bool) -> None:
     router.add_api_route('/api/implementation/{project_id}/deploy', request_deployment,
                          methods=['POST'], status_code=202, route_class_override=DeploymentRoute,
                          include_in_schema=enabled)
+    router.add_api_route('/api/implementation/{project_id}/confirm-preview', confirm_preview,
+                         methods=['POST'], route_class_override=DeploymentRoute,
+                         include_in_schema=enabled and preview.configured())
     router.add_api_route('/api/deployments/{job}', deployment_status, methods=['GET'],
                          route_class_override=DeploymentRoute, include_in_schema=enabled)
 
@@ -64,10 +72,29 @@ def deployment_status_info(root: Path | None, project_id=None, project=None) -> 
 def issue_token(root: Path, receipt: dict, project_id=None, project=None, changes=None) -> None:
     info = deployment_status_info(root, project_id, project)
     if info.get('target') == '8795':
-        if info['reason'] in ('ready', 'unverified') and changes:
-            preview.bind(receipt, changes, project.get('write_receipt'))
+        if info['worker_ready'] and info['reason'] != 'readonly' and changes:
+            previous = project.get('write_receipt') or {}
+            if previous.get('preview_review') and info['reason'] != 'consumed':
+                previous = {}
+            preview.bind(receipt, changes, previous)
     elif info['enabled']:
         receipt["deployment_token"] = uuid4().hex
+
+
+def confirm_preview(project_id: str, payload: ReviewConfirmation) -> dict:
+    from .app import implementation_lock, project_path, project_record, store
+
+    if not payload.confirmed or project_id != preview_review.PROJECT or not preview.owner(project_id):
+        raise HTTPException(403, '需要原工作区确认本次核验。')
+    with implementation_lock, project_storage.write_lock():
+        project = project_record(project_id)
+        review = preview.info(project_path(project_id), project_id, project).get('review')
+        if not review or review['fingerprint'] != payload.fingerprint:
+            raise HTTPException(409, '旧回执、授权或文件已变化，请重新核验。')
+        receipt = dict(project['write_receipt'], preview_hashes=review['hashes'],
+                       preview_review=payload.fingerprint, deployment_token=uuid4().hex)
+        store(project_id, {'write_receipt': receipt})
+        return receipt
 
 
 def request_deployment(project_id: str, payload: ApplyImplementationInput) -> dict[str, str]:

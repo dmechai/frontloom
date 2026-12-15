@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     deployment_projects: str = ""
     preview_project_id: str = ""
     preview_workspace_sha256: str = ""
+    preview_review_sha256: str = ""
     deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""

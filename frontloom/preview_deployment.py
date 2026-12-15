@@ -16,6 +16,7 @@ from .project_storage import atomic_text
 RECIPE = 'frontloom-8795'
 SOURCE = Path('/host/root/code/frontloom')
 PUBLISH = Path('/app/preview-8795')
+BASE = Path(__file__).parent / 'preview_base.json'
 STATIC = Path(__file__).parent / 'static'
 ASSETS = tuple(sorted(p.name for p in STATIC.iterdir() if p.suffix in {'.js', '.css', '.html'}))
 PREFIX = 'frontloom/static/'
@@ -51,6 +52,7 @@ def state():
 
 def info(root, project_id, project):
     from .app import writable_root
+    from . import preview_review
     if root != SOURCE or not owner(project_id) or not project_id:
         return dict(enabled=False, configured=False, worker_ready=False, reason='project_not_configured')
     ready = PUBLISH.is_dir() and os.access(PUBLISH, os.W_OK | os.X_OK)
@@ -66,6 +68,16 @@ def info(root, project_id, project):
             and set(hashes) <= {PREFIX + name for name in ASSETS})) and writable and ready:
         result.update(enabled=False, reason='unverified')
     current = state()
+    spent = current.get('consumed_review')
+    if result['reason'] == 'unverified' and not spent and project_id == preview_review.PROJECT:
+        review = preview_review.approved(project)
+        if review:
+            result.update(review=review, reason='confirmation_required')
+    if receipt.get('preview_review'):
+        if spent:
+            result.update(enabled=False, reason='consumed')
+        elif project_id != preview_review.PROJECT or not preview_review.matches_signed(receipt):
+            result.update(enabled=False, reason='unverified')
     if current.get('receipt') and current['receipt'] == identity(receipt):
         result.update(job=current.get('job'), status=current.get('status'))
     return result
@@ -88,10 +100,12 @@ def bind(receipt, changes, previous):
     receipt.update(preview_hashes=hashes, deployment_token=uuid4().hex)
 
 
-def bundle(root, hashes):
+def bundle(root, hashes, *, legacy=False):
     """使用一个完整的、受信的前端基线，不把旧版模块拼入新版。"""
-    base = json.loads((Path(__file__).parent / 'preview_base.json').read_text())
-    candidates = [base, {name: sha256((STATIC / name).read_bytes()).hexdigest() for name in ASSETS}]
+    base = json.loads(BASE.read_text())
+    candidates = [base]
+    if not legacy:
+        candidates.append({name: sha256((STATIC / name).read_bytes()).hexdigest() for name in ASSETS})
     result = {}
     for name in ASSETS:
         path = root / PREFIX / name
@@ -119,7 +133,8 @@ def publish(root, project_id, project):
         return {'job': prior['job']}
     job = uuid4().hex
     output = directory() / job
-    record = dict(job=job, receipt=key, active=prior.get('active'), previous=prior.get('previous'), status='failed')
+    record = dict(job=job, receipt=key, active=prior.get('active'), previous=prior.get('previous'),
+                  consumed_review=prior.get('consumed_review'), status='failed')
     # 先原子记录保守结果。即使进程在构建中被终止，下次也只读到失败和旧版本。
     pointer = directory() / 'state.json'
     try:
@@ -127,7 +142,7 @@ def publish(root, project_id, project):
     except OSError as exc:
         raise HTTPException(503, '8795 发布目录不可写，未切换版本。') from exc
     try:
-        assets = bundle(root, receipt['preview_hashes'])
+        assets = bundle(root, receipt['preview_hashes'], legacy=bool(receipt.get('preview_review')))
         output.mkdir(parents=True)
         for name, text in assets.items():
             text = re.sub(r'(?<=\.js)\?v=[a-zA-Z0-9]+|(?<=\.css)\?v=[a-zA-Z0-9]+', '?v=' + job, text)
@@ -135,6 +150,8 @@ def publish(root, project_id, project):
                 subprocess.run(['node', '--input-type=module', '--check'], input=text.encode(), check=True,
                                timeout=5, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             (output / name).write_text(text, encoding='utf-8')
+        if receipt.get('preview_review'):
+            record['consumed_review'] = receipt['preview_review']
         record.update(active=job, previous=prior.get('active'), status='succeeded')
         atomic_text(pointer, json.dumps(record))
     except (ValueError, OSError, subprocess.SubprocessError):

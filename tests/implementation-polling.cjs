@@ -354,6 +354,27 @@ const validProposal = {
   assert.equal($('openDeployment').classList.contains('hidden'), false);
   assert.match($('implementationDeployStatus').textContent, /刷新原域名/);
 
+  ws.implementationReceipt = {files: ['frontloom/static/style.css']};
+  project.deployment = {target: '8795', worker_ready: true, enabled: false,
+    review: {fingerprint: 'approved', hashes: {'frontloom/static/style.css': 'verified'}}};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').textContent, '核对并授权一次');
+  const calls = [];
+  env.api = async (path, options) => {
+    calls.push(path);
+    assert.equal(options.body.fingerprint, 'approved');
+    assert.equal(options.body.confirmed, true);
+    return {...ws.implementationReceipt, deployment_token: 'signed', preview_hashes: project.deployment.review.hashes, preview_review: 'approved'};
+  };
+  env.frontloomConfirm = async () => false;
+  await $('deployImplementation').onclick();
+  assert.equal(calls.length, 0);
+  env.frontloomConfirm = async text => text.includes('frontloom/static/style.css') && text.includes('approved');
+  await $('deployImplementation').onclick();
+  assert.deepEqual(calls, [`/implementation/${project.id}/confirm-preview`]);
+  assert.equal($('deployImplementation').textContent, '重新部署 8795');
+  assert.equal(ws.implementationReceipt.deployment_token, 'signed');
+
   console.log('IMPLEMENTATION_POLLING_OK');
 })().catch(error => {
   console.error(error);

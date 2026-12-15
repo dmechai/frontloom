@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=107';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=108';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=107';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=107';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=108';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=108';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=107';
-import {renderVersionReview, setReviewFit} from './review.js?v=107';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=108';
+import {renderVersionReview, setReviewFit} from './review.js?v=108';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=107';
-import * as briefsView from './briefs.js?v=107';
-import * as designView from './design.js?v=107';
-import * as reviewView from './review.js?v=107';
-import * as deliveryView from './delivery.js?v=107';
-import {publishTestBridge} from './test-bridge.js?v=107';
+  restoreImplementation} from './delivery.js?v=108';
+import * as briefsView from './briefs.js?v=108';
+import * as designView from './design.js?v=108';
+import * as reviewView from './review.js?v=108';
+import * as deliveryView from './delivery.js?v=108';
+import {publishTestBridge} from './test-bridge.js?v=108';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');

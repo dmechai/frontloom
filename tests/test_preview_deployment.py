@@ -5,7 +5,7 @@ from hashlib import sha256
 import pytest
 from fastapi.testclient import TestClient
 
-from frontloom import app, deployment, preview_deployment as preview, preview_rollback
+from frontloom import app, deployment, preview_deployment as preview, preview_review, preview_rollback
 
 
 @pytest.fixture
@@ -122,6 +122,55 @@ def test_legacy_never_reauthorized_by_get_or_post(site, legacy):
     assert client.post(f'/api/implementation/{pid}/deploy', json={'token': 'old'}).status_code == 403
     assert (index.stat().st_mtime_ns, index.read_bytes()) == before
     assert not list(preview.PUBLISH.iterdir())
+
+
+def test_review_once_only_by_owner_and_only_matching_snapshot(site, monkeypatch, tmp_path):
+    client, root, pid, project, index = site
+    monkeypatch.setattr(preview_review, 'PROJECT', pid)
+    monkeypatch.setattr(preview, 'BASE', tmp_path / 'base.json')
+    preview.BASE.write_text(json.dumps({name: sha256((preview.STATIC / name).read_bytes()).hexdigest()
+                                        for name in preview.ASSETS}))
+    for path in preview_review.FILES:
+        with (root / path).open('a') as stream:
+            stream.write('\n/* reviewed */')
+    project['write_receipt'] = {'at': '2026-12-15', 'files': sorted(preview_review.FILES), 'pages': []}
+    index.write_text(json.dumps({pid: project}))
+    before = (index.stat().st_mtime_ns, index.read_bytes())
+    review = preview_review.inspect_workspace()
+    payload = {'fingerprint': review['fingerprint'], 'confirmed': True}
+    url = f'/api/implementation/{pid}'
+    confirm = url + '/confirm-preview'
+    detail = f'/api/projects/{pid}'
+    assert client.post(confirm, json=payload).status_code == 409
+    monkeypatch.setattr(app.settings, 'preview_review_sha256', review['fingerprint'])
+    assert client.get(detail).json()['deployment']['review'] == review
+    with TestClient(app.app) as stranger:
+        assert stranger.post(confirm, json=payload).status_code == 403
+    assert client.post(confirm, json={**payload, 'confirmed': False}).status_code == 403
+    assert client.post(confirm, json={**payload, 'fingerprint': 'old'}).status_code == 409
+    path = root / preview.PREFIX / 'style.css'
+    original = path.read_bytes()
+    path.write_bytes(original + b' ')
+    assert client.post(confirm, json=payload).status_code == 409
+    path.write_bytes(original)
+    assert before == (index.stat().st_mtime_ns, index.read_bytes())
+    signed = client.post(confirm, json=payload).json()
+    assert signed['preview_hashes'] == review['hashes']
+    assert client.post(confirm, json=payload).status_code == 409
+    assert not preview.state()
+    token = {'token': signed['deployment_token']}
+    path.write_bytes(original + b' ')
+    failed = client.post(url + '/deploy', json=token).json()['job']
+    assert client.get('/api/deployments/' + failed).json()['status'] == 'failed'
+    path.write_bytes(original)
+    job = client.post(url + '/deploy', json=token).json()['job']
+    assert job in client.get('/').text and path.read_bytes() == original
+    assert client.get(detail).json()['deployment']['reason'] == 'consumed'
+    assert client.post(url + '/deploy', json=token).status_code == 403
+    preview_rollback.rollback(job)
+    assert client.post(url + '/deploy', json=token).status_code == 403
+    index.write_bytes(before[1])
+    assert client.post(confirm, json=payload).status_code == 409
 
 
 def test_wrong_project_disabled_worker_and_source_drift(site, monkeypatch):
