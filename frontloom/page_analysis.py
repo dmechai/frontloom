@@ -462,9 +462,15 @@ class SourceCache:
     MAX_TIMEOUT_SPLIT_DEPTH = 3
     MIN_TIMEOUT_SPLIT_CHARS = 256
 
-    def __init__(self, directory):
+    def __init__(self, directory, on_progress=None):
         self.directory = directory / "sources"
         self.inflight = {}
+        self.on_progress = on_progress
+        self.stats = {"total": 0, "completed": 0, "cache_hits": 0, "shared_waits": 0, "requests": 0, "failed": 0}
+
+    def _notify(self):
+        if self.on_progress:
+            self.on_progress(dict(self.stats))
 
     def _key(self, chunk, task):
         return digest([VERSION, chunk["path"], chunk["range"], chunk["content"], task])
@@ -548,6 +554,8 @@ class SourceCache:
             job.exception()
 
     async def analyze(self, run, chunks, task, limiter, *, deadline=None):
+        self.stats["total"] += len(chunks)
+        self._notify()
         results = await asyncio.gather(*(
             self._wait_for_chunk(run, chunk, task, limiter, deadline) for chunk in chunks
         ))
@@ -556,6 +564,9 @@ class SourceCache:
     async def _wait_for_chunk(self, run, chunk, task, limiter, deadline):
         key = self._key(chunk, task)
         if (facts := self._load(key)) is not None:
+            self.stats["cache_hits"] += 1
+            self.stats["completed"] += 1
+            self._notify()
             return facts
         loop = asyncio.get_running_loop()
         reason = "candidate_deadline"
@@ -563,15 +574,25 @@ class SourceCache:
             if deadline is not None and deadline <= loop.time():
                 raise TimeoutError
             if (job := self.inflight.get(key)) is None:
+                self.stats["requests"] += 1
                 job = self.inflight[key] = asyncio.create_task(self._run_chunk(run, chunk, task, limiter))
                 job.add_done_callback(lambda finished: self._finished(key, finished))
+            else:
+                self.stats["shared_waits"] += 1
+            self._notify()
             async with asyncio.timeout_at(deadline):
-                return await asyncio.shield(job)
+                facts = await asyncio.shield(job)
+            self.stats["completed"] += 1
+            self._notify()
+            return facts
         except TimeoutError:
             status, detail = 504, "页面等待共享源码片超时，已保留核验结果。"
         except HTTPException as exc:
             status, detail = exc.status_code, exc.detail
             reason = getattr(exc, "reason", "request_failed")
+        self.stats["failed"] += 1
+        self.stats["completed"] += 1
+        self._notify()
         # 按当前页面的引用重建缺口，不复用发起者的引用或异常对象。
         partial, missing = self._cached_subchunks(chunk, task)
         if not missing:

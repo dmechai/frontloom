@@ -858,8 +858,14 @@ async def logged_inventory(payload, request, row, *, version=None):
                             ("text-model", "text-base-url", "base-url", "text-protocol")]])
         attempt = page_analysis.Attempt(directory, identity)
         analyzed = []
-        source_cache = page_analysis.SourceCache(directory)
+        def update_source_progress(stats):
+            progress.update(source_chunks_total=stats["total"], source_chunks_completed=stats["completed"],
+                            source_cache_hits=stats["cache_hits"], source_shared_waits=stats["shared_waits"],
+                            source_requests=stats["requests"], source_chunks_failed=stats["failed"])
+        source_cache = page_analysis.SourceCache(directory, on_progress=update_source_progress)
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
+                        source_chunks_total=0, source_chunks_completed=0, source_cache_hits=0,
+                        source_shared_waits=0, source_requests=0, source_chunks_failed=0,
                         incomplete=0, incomplete_candidates=[], failed_candidates=[], eta_seconds=None, started=0,
                         candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
         for position, page in enumerate(chosen, 1):
