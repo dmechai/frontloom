@@ -180,6 +180,47 @@ def test_shared_js_excerpt_only_scopes_multi_page_shared_files():
     assert "unrelatedPageHandler120" not in ctx_single["shared.js"]
 
 
+def test_low_ratio_high_absolute_js_context_is_bounded_in_single_and_multi_page_modes():
+    from frontloom.implementation_excerpt import MAX_JS_CONTEXT_CHARS, js_page_excerpt_with_spans
+    from frontloom.implementation_sources import page_implementation_context_with_spans
+
+    orders = "\n".join(
+        f"function ordersHandler{i}() {{ const el = document.getElementById('ordersRoot'); return el ? '{'o' * 125}' : ''; }}"
+        for i in range(100)
+    )
+    billing = "\n".join(
+        f"function billingHandler{i}() {{ const el = document.getElementById('billingRoot'); return el ? '{'b' * 125}' : ''; }}"
+        for i in range(100)
+    )
+    shared_js = orders + "\n" + billing
+    assert len(shared_js) > 33_000
+    page = {"id": "orders", "path": "/#orders", "evidence": ["index.html", "shared.js"]}
+    pages = [page, {"id": "billing", "path": "/#billing", "evidence": ["index.html", "shared.js"]}]
+    source = {
+        "index.html": '<main id="ordersRoot"></main>',
+        "shared.js": shared_js,
+    }
+    owners = app.implementation_source_owners(source, pages)
+
+    for count, selected_owners in ((1, {"shared.js": {"orders"}}), (2, owners)):
+        context, spans = page_implementation_context_with_spans(
+            source, page, selected_owners, selected_page_count=count
+        )
+        excerpt = context["shared.js"]
+        assert sum(end - start for start, end in spans["shared.js"]) <= MAX_JS_CONTEXT_CHARS
+        assert "billingHandler" not in excerpt
+
+    # High-ratio targets are bounded by the same absolute source budget.
+    high_ratio_source = "\n".join(
+        f"function ordersHandler{i}() {{ const el = document.getElementById('ordersRoot'); return el; }}"
+        for i in range(120)
+    )
+    high_excerpt, _, high_spans = js_page_excerpt_with_spans(
+        high_ratio_source, page, [source["index.html"]], "shared.js"
+    )
+    assert sum(end - start for start, end in high_spans) <= MAX_JS_CONTEXT_CHARS
+    assert len(high_excerpt) >= sum(end - start for start, end in high_spans)
+
 def test_apply_model_edits_rejects_omitted_markers():
     source = {"style.css": ".a { color: red; }\n.b { color: blue; }\n"}
     with pytest.raises(ValueError, match="excerpt separator"):

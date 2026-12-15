@@ -878,26 +878,27 @@ def js_page_target_spans(
 def _bounded_js_spans(source: str, spans: list[tuple[int, int]], limit: int = MAX_JS_CONTEXT_CHARS) -> tuple[str, list[tuple[int, int]]]:
     """Keep a page-scoped JS excerpt within the model budget at statement boundaries."""
     if not spans:
-        return source[:limit] + ("\n/* omitted; source continues */" if len(source) > limit else ""), [(0, min(len(source), limit))]
+        end = min(len(source), limit)
+        return source[:end] + ("\n/* omitted; source continues */" if end < len(source) else ""), [(0, end)] if end else []
     if sum(end - start for start, end in spans) <= limit:
-        return _render_verbatim_spans(source, spans, is_js=True)
+        excerpt, final_spans = _render_verbatim_spans(source, spans, is_js=True)
+        if sum(end - start for start, end in final_spans) <= limit:
+            return excerpt, final_spans
     kept: list[tuple[int, int]] = []
-    used = 0
     for start, end in spans:
-        size = end - start
-        if kept and used + size > limit:
+        candidate = [*kept, (start, end)]
+        rendered, candidate_spans = _render_verbatim_spans(source, candidate, is_js=True)
+        if sum(span_end - span_start for span_start, span_end in candidate_spans) <= limit:
+            kept = candidate_spans
+            continue
+        if not kept and end - start > limit:
+            continue
+        if not kept:
             break
-        if not kept and size > limit:
-            end = start + limit
-            newline = source.rfind("\n", start, end)
-            if newline > start:
-                end = newline
-            kept.append((start, end))
-            break
-        kept.append((start, end))
-        used += size
+        break
     excerpt, final_spans = _render_verbatim_spans(source, kept, is_js=True)
-    return excerpt + "\n/* omitted; source continues */", final_spans
+    return excerpt + ("\n/* omitted; source continues */" if sum(e - s for s, e in final_spans) < len(source) else ""), final_spans
+
 
 
 def js_page_excerpt_with_spans(
@@ -909,7 +910,6 @@ def js_page_excerpt_with_spans(
     parse_cache: ExcerptParseCache | None = None,
 ) -> tuple[str, str, list[tuple[int, int]]]:
     """Return (excerpt, mode, verbatim_spans) for a large shared JS/TS file."""
-    full_spans = [(0, len(source))]
     stmts = parse_js_statements(source, parse_cache=parse_cache)
     if not stmts or len(stmts) < 3:
         excerpt, spans = _bounded_js_spans(source, list(stmts or ()))
@@ -939,7 +939,11 @@ def js_page_excerpt_with_spans(
     kept_spans = [stmts[idx] for idx in sorted(kept_indices)]
     excerpt, final_spans = _render_verbatim_spans(source, kept_spans, is_js=True)
     if not excerpt:
-        return source, "full_fallback", full_spans
+        excerpt, spans = _bounded_js_spans(source, list(stmts))
+        return excerpt, "budget_fallback", spans
+    if sum(end - start for start, end in final_spans) > MAX_JS_CONTEXT_CHARS:
+        excerpt, final_spans = _bounded_js_spans(source, kept_spans)
+        return excerpt, "target_budget", final_spans
     if len(excerpt) >= len(source) * 0.85:
         excerpt, final_spans = _bounded_js_spans(source, kept_spans)
         return excerpt, "target_budget", final_spans
