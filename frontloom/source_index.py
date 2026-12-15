@@ -23,7 +23,7 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 12
+VERSION = 13
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
 LEGACY_WORKSPACE_ALIASES = {"#project": "#setup", "#briefs": "#inventory", "#implementationReview": "#implementation"}

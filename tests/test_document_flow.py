@@ -94,7 +94,7 @@ def test_docs_controls_and_versions():
     assert html.index('id="draftSharedDesignBrief"') < html.index('spec-refinement')
     for file in [static / 'index.html', *static.glob('*.js'), *static.glob('*.css')]:
         source = file.read_text()
-        assert set(re.findall(r'\?v=(\w+)', source)) <= {'102'}
+        assert set(re.findall(r'\?v=(\w+)', source)) <= {'103'}
         assert not any(key in source for key in ('pageDirection', 'batchDirection', 'returnToDraft'))
 
 

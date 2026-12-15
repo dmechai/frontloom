@@ -1073,6 +1073,107 @@ def test_source_cache_does_not_split_previous_timeout_leaf_after_reread(tmp_path
     asyncio.run(exercise())
 
 
+def test_source_cache_batches_chunks_and_shares_batch_across_candidates(tmp_path):
+    cache = analysis.SourceCache(tmp_path)
+    chunks = [
+        {'ref': f'0:{i}:{i+4}', 'path': 'index.html', 'range': [i, i + 4],
+         'lines': [1, 1], 'content': 'abcd'} for i in (0, 10, 20)
+    ]
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        body = json.loads(msg[1]['content'])
+        return json.dumps({'observations': [
+            {'ref': chunk['ref'], 'purpose': 'verified'} for chunk in body['chunks']
+        ]})
+
+    async def exercise():
+        run = ModelRun('p', 'test', send)
+        limiter = asyncio.Semaphore(8)
+        results = await asyncio.gather(
+            cache.analyze(run, chunks, {'language': 'en'}, limiter),
+            cache.analyze(run, chunks, {'language': 'en'}, limiter),
+        )
+        assert calls == 1
+        assert len(results[0]) == len(results[1]) == 3
+        assert cache.stats['requests'] == 1
+        assert cache.stats['shared_waits'] == 3
+        assert cache.stats['cache_hits'] == 0
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_batch_failure_isolated_and_failed_chunk_not_cached(tmp_path, monkeypatch):
+    cache = analysis.SourceCache(tmp_path)
+    chunks = [
+        {'ref': label, 'path': 'index.html', 'range': [i, i + 4],
+         'lines': [1, 1], 'content': content}
+        for label, i, content in [('good', 0, 'good'), ('bad', 10, 'fail')]
+    ]
+    calls = []
+
+    async def read(run, msg, page, requested, *, deadline, **kwargs):
+        calls.append([chunk['ref'] for chunk in requested])
+        if len(requested) > 1:
+            raise HTTPException(502, 'batch rejected')
+        chunk, = requested
+        if chunk['ref'] == 'bad':
+            raise HTTPException(502, 'bad chunk')
+        return {'good': {'features': ['verified']}}
+
+    monkeypatch.setattr(analysis, 'read_source_batch', read)
+
+    async def exercise():
+        with pytest.raises(HTTPException, match='bad chunk'):
+            await cache.analyze(ModelRun('p', 'test', None), chunks, {}, asyncio.Semaphore(2))
+        assert calls == [['good', 'bad'], ['good'], ['bad']]
+        assert cache._load(cache._key(chunks[0], {})) == {'features': ['verified']}
+        assert cache._load(cache._key(chunks[1], {})) is None
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_closes_batched_read_on_task_shutdown(tmp_path):
+    cache = analysis.SourceCache(tmp_path)
+    chunks = [
+        {'ref': f'0:{i}:{i+4}', 'path': 'index.html', 'range': [i, i + 4],
+         'lines': [1, 1], 'content': 'abcd'} for i in (0, 10, 20)
+    ]
+
+    async def exercise():
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def send(_):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        task = asyncio.create_task(cache.analyze(
+            ModelRun('p', 'test', send), chunks, {'language': 'en'}, asyncio.Semaphore(2)))
+        await entered.wait()
+        await cache.aclose()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled.is_set() and not cache.inflight and not cache.batch_jobs
+
+    asyncio.run(exercise())
+
+
+def test_source_cache_key_isolated_by_model_identity_and_prompt_version(tmp_path, monkeypatch):
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+    task = {'language': '中文'}
+    first = analysis.SourceCache(tmp_path, identity='model-a')
+    second = analysis.SourceCache(tmp_path, identity='model-b')
+    assert first._key(chunk, task) != second._key(chunk, task)
+    original = first._key(chunk, task)
+    monkeypatch.setattr(analysis, 'SOURCE_SYSTEM', analysis.SOURCE_SYSTEM + ' prompt revision')
+    assert first._key(chunk, task) != original
+
+
 def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
     cache = analysis.SourceCache(tmp_path)
     calls = 0
@@ -1098,6 +1199,8 @@ def test_source_cache_shares_failed_chunk_attempt_across_candidates(tmp_path):
             'path': 'index.html', 'ref': chunk['ref'], 'range': chunk['range']
         } for result in results)
         assert calls == 1
+        assert cache.stats == {"total": 2, "completed": 2, "cache_hits": 0,
+                               "shared_waits": 1, "requests": 1, "failed": 2, "sampled_chunks": 0}
 
     asyncio.run(exercise())
 

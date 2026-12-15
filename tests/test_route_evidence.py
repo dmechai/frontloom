@@ -6,7 +6,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from frontloom import app, brief_material as material, design_helpers as design, page_analysis as analysis
+from frontloom import app, brief_material as material, design_helpers as design, page_analysis as analysis, route_evidence
 from frontloom.source_index import Index, MAX_RESOURCE_BYTES
 from frontloom.source_requests import DOCUMENT_LIMIT, ModelRun, markdown, messages, size
 
@@ -52,6 +52,22 @@ def test_route_ranges_and_middle_function(tmp_path):
     assert coverage['required'][0][0] > 90000 and coverage['outside_route'] and coverage['sha256']
     for c in chunks:
         assert (tmp_path / c['path']).read_text()[slice(*c['range'])] == c['content']
+
+
+def test_chunks_pack_nearby_route_evidence_into_single_request_chunk(tmp_path):
+    source = ''.join(f'function f{i}() {{ return {i}; }}\n' for i in range(300))
+    (tmp_path / 'app.js').write_text(source)
+    index = Index.scan(tmp_path)
+    reasons = route_evidence.Selection()
+    reasons['app.js'] = 'route evidence'
+    reasons.ranges['app.js'] = [[0, 20], [100, 120], [5000, 5020]]
+
+    chunks = list(analysis.chunks_for(index, tmp_path, reasons, lambda _: True))
+
+    assert len(chunks) == 2
+    assert chunks[0]['range'] == [0, 120]
+    assert chunks[0]['content'] == source[:120]
+    assert chunks[1]['range'] == [5000, 5020]
 
 
 def test_simple_anchor_and_large_vendor(tmp_path):

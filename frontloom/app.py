@@ -755,11 +755,12 @@ async def cancel_analysis_job(project_id: str) -> dict[str, Any]:
         analysis = project_record(project_id)['analysis']
         analysis['scope_version'] = uuid4().hex
         store(project_id, {'analysis': analysis, 'source_read_status': {'state': 'cancelled', 'scope': 'selected'}})
+    progress = analysis_progress.get(owner, {})
+    progress.update(status="cancelled", stage="cancelled", cancel_requested=True,
+                    cancel_requested_at=time.time())
     await jobs.cancel_and_wait(task)
     if task is not analysis_jobs.get(owner):
         return {'status': 'cancelled'}
-    progress = analysis_progress.get(owner, {})
-    progress.update(status="cancelled", stage="cancelled")
     return {"status": "cancelled", "progress": progress}
 
 
@@ -858,14 +859,20 @@ async def logged_inventory(payload, request, row, *, version=None):
                             ("text-model", "text-base-url", "base-url", "text-protocol")]])
         attempt = page_analysis.Attempt(directory, identity)
         analyzed = []
+        source_progress_started = time.monotonic()
         def update_source_progress(stats):
-            progress.update(source_chunks_total=stats["total"], source_chunks_completed=stats["completed"],
-                            source_cache_hits=stats["cache_hits"], source_shared_waits=stats["shared_waits"],
-                            source_requests=stats["requests"], source_chunks_failed=stats["failed"])
-        source_cache = page_analysis.SourceCache(directory, on_progress=update_source_progress)
+            completed_chunks = stats["completed"]
+            elapsed = max(0.001, time.monotonic() - source_progress_started)
+            sampled_chunks = stats["sampled_chunks"]
+            eta = round(max(0, stats["total"] - completed_chunks) * elapsed / sampled_chunks) if sampled_chunks >= 3 else None
+            progress.update(source_chunks_total=stats["total"], source_chunks_completed=completed_chunks,
+                            source_sampled_chunks=sampled_chunks, source_cache_hits=stats["cache_hits"], source_shared_waits=stats["shared_waits"],
+                            source_requests=stats["requests"], source_chunks_failed=stats["failed"],
+                            source_eta_seconds=eta)
+        source_cache = page_analysis.SourceCache(directory, on_progress=update_source_progress, identity=identity)
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
-                        source_chunks_total=0, source_chunks_completed=0, source_cache_hits=0,
-                        source_shared_waits=0, source_requests=0, source_chunks_failed=0,
+                        source_chunks_total=0, source_chunks_completed=0, source_sampled_chunks=0, source_cache_hits=0,
+                        source_shared_waits=0, source_requests=0, source_chunks_failed=0, source_eta_seconds=None,
                         incomplete=0, incomplete_candidates=[], failed_candidates=[], eta_seconds=None, started=0,
                         candidate_status={page.get("stable_key", str(i)): "queued" for i, page in enumerate(chosen)})
         for position, page in enumerate(chosen, 1):
@@ -930,6 +937,10 @@ async def logged_inventory(payload, request, row, *, version=None):
                 return item
             except asyncio.CancelledError:
                 progress["candidate_status"][page.get("stable_key", str(position))] = "cancelled"
+                run.log(event="candidate_cancelled", stage="page_analysis",
+                        candidate_id=page.get("stable_key", str(position)),
+                        cancellation_requested=bool(progress.get("cancel_requested")),
+                        cancellation_count=asyncio.current_task().cancelling())
                 raise
             except Exception:
                 if version:
