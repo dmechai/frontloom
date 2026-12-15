@@ -122,6 +122,7 @@ def test_compatibility_protections_remain_in_the_redesigned_workspace():
     assert 'confirmBriefGeneration({' in briefs
     assert 'draftBlock(page' in briefs
     assert "implementationCondition('implementationDeployStatus'" in delivery
+    assert re.search(r'@media\s*\(max-width:\s*620px\).*?button\.primary,\s*a\.primary\s*\{\s*min-height:\s*44px', (static / 'style.css').read_text(), re.S)
 
 
 def test_document_interactions():

@@ -4963,3 +4963,7 @@ body[data-workspace-stage='spec'] #pagesPanel #specTask {
 .brief-confirm-check { display:flex; align-items:center; gap:9px; margin-top:12px; padding:8px 10px; border:1px solid var(--fl-line); border-radius:8px; background:#fbfcfb; font-size:13.5px; cursor:pointer; }
 .brief-confirm-check input[type="checkbox"] { width:16px; height:16px; margin:0; accent-color:#278c4b; }
 body[data-workspace-stage="spec"] #pagesPanel .spec-document-direction .spec-refinement[open] > summary::before { transform:rotate(45deg); }
+
+@media (max-width: 620px) {
+  button.primary, a.primary { min-height: 44px; }
+}
