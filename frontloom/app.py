@@ -48,14 +48,17 @@ from .design_helpers import (
     fallback_image_plan, discovered_pages, merge_discovered_pages, page_identity, preserve_aliases, _token_constraints,
     design_prompt, review_is_current, normalize_design_directions,
 )
+from .implementation_excerpt import ExcerptParseCache
 from .implementation_sources import (
-    MergeConflictError,
+    EditMatchError, MergeConflictError,
     implementation_file, validate_implementation, apply_model_edits, apply_page_model_edits,
+    resolve_model_edits, resolve_page_model_edits,
     page_evidence_paths, implementation_file_hash, implementation_source_hash,
     apply_implementation_source_edit, merge_page_edits_transactionally,
     reduced_implementation_source, is_html_entry,
     implementation_sources, implementation_source_owners, page_implementation_paths,
-    page_implementation_context,
+    page_implementation_context, page_implementation_context_with_spans,
+    build_page_conflict_dag,
 )
 from .project_repository import (
     workspace_data, projects_file, load_projects, save_projects, permitted_path, project_record,
@@ -2999,6 +3002,10 @@ async def logged_implementation_plan(project_id, text_channel, row):
     if not source:
         raise HTTPException(422, "No eligible frontend source files found in the project inventory.")
     source_hashes = {name: implementation_source_hash(root, name) for name in source}
+    reduced_paths = {
+        name for name, text in source.items()
+        if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]
+    }
     owners = implementation_source_owners(source, project["pages"])
     # Preflight every selected page before calling the relay, but keep paths
     # rather than snapshots so later pages see the staged version of shared files.
@@ -3021,12 +3028,15 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "design_notes": next((project_storage.notes(item, page)[:500] for item in designs if item["page_id"] == page["id"]), ""),
         } for page in pages],
     }
-    base_source = dict(source)
     staged = dict(source)
     full_sources: dict[str, str] = {}
     full_originals: dict[str, str] = {}
+    full_bases: dict[str, str] = {}
+    staged_appends: dict[str, dict[int, list[str]]] = {}
     modified_spans: dict[str, list[tuple[int, int]]] = {}
-    coverage_report: list[dict[str, str]] = []
+    parse_cache = ExcerptParseCache()
+    coverage_by_index: dict[int, dict[str, Any]] = {}
+    file_first_touch: dict[str, tuple[int, int]] = {}
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
     task_id = implementation_task_context.get() or uuid4().hex
@@ -3034,105 +3044,147 @@ async def logged_implementation_plan(project_id, text_channel, row):
     implementation_page_context.set(None)
     plan_started = time.monotonic()
     implementation_log("plan_started", input_bytes=sum(len(content.encode("utf-8")) for content in source.values()), page_count=len(pages), source_file_count=len(source))
+
     async def generate_page_output(index, page, design, page_source, prior_coverage):
         page_started = time.monotonic()
-        implementation_page_context.set(page["id"])
-        implementation_request_number.set(0)
-        prompt_source = await asyncio.to_thread(
-            page_implementation_context, page_source, page, owners, selected_page_count=len(pages),
-        )
-        implementation_log("page_started", page_index=index + 1, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in prompt_source.values()))
-        system = (
-            "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
-            "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
-            "Map its path, evidence and functional brief to the actual component or section in the supplied source; these pages may be anchors within one SPA, not separate routes. "
-            "PRESERVATION RULES are hard requirements for the target page; page-specific approved exceptions apply only to that page. Creative freedom applies only to explicitly open areas. "
-            "Strictness level: " + analysis.get("design_strictness", "standard") + ". In strict mode, report all deviations; in standard mode, report material deviations; in loose mode, report only shared-contract conflicts. "
-            "PRECEDENCE RULE: the shared visual contract governs cross-page shared controls and tokens; the approved design and functional brief govern page-specific composition. If they conflict, report the exact contract rule and image evidence instead of silently overriding either. "
-            "Restructure markup, replace legacy classes, and rewrite page sections as needed to match the approved design; preserve functionality, data flow, API calls, and accessibility — not obsolete layout or styling. "
-            "When the functional brief names HTML id/class anchors, target those anchors precisely; when an anchor no longer exists in current source, locate the equivalent section by purpose and note the remapping in coverage.summary. "
-            "Make concrete, page-specific changes to that component/section. A generic global palette, global card styling, or injecting a new <style> element from JavaScript does NOT count as implementing the page. "
-            "Use the page's cited source evidence to target its actual UI. Every page change must either touch at least one file cited by that page's evidence or touch a file that clearly contains the page's named anchors. Shared files may be changed only where the exact target page component/anchor is in scope. "
-            "Change markup/layout when the reference requires it; use existing CSS files for styles. A style-only change is acceptable only when the target structure already matches, and the coverage summary must say why. "
-            "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
-            "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
-            "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
-            "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,old,new}]}. " +
-            "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
-            "HTML excerpts may contain <!-- omitted --> separators and CSS/JS excerpts may contain /* omitted */ separators. Never edit or span these separators. "
-            "Every path must exactly match a supplied source key. Each old string must occur exactly once in the current supplied version of that file."
-        )
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": json.dumps({
-                "target_page": {"id": page["id"], "title": page["title"], "path": page.get("path", ""),
-                                "source_evidence": sorted(page_evidence_paths(page)),
-                                "functional_brief": page.get("document", ""),
-                                "preservation_rules": page_preservation_rules(project, page),
-                                "approved_page_exceptions": page.get("design_overrides", []),
-                                "creative_freedom": analysis.get("creative_freedom", ""),
-                                "design_strictness": analysis.get("design_strictness", "standard")},
-                "prior_pages_applied": [
-                    {"page_id": entry["page_id"], "title": entry["title"], "component": entry["component"],
-                     "summary": entry["summary"], "files": entry["files"]}
-                    for entry in prior_coverage
-                ],
-                "available_source_files": sorted(page_source),
-                "all_selected_pages_for_context": shared_context,
-                "approved_design_order": [{"id": item["id"], "page_id": item["page_id"]} for item in designs],
-                "current_source_after_previous_page_stages": prompt_source,
-            }, ensure_ascii=False)},
-        ]
-        last_error = "invalid JSON"
-        page_changes = None
-        page_coverage = None
-        page_edits = None
-        model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
-        for attempt in range(4):
-            implementation_attempt.set(attempt + 1)
-            with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
-                          page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
-                try:
-                    async with asyncio.timeout_at(model_deadline):
-                        if asyncio.get_running_loop().time() >= model_deadline:
-                            raise TimeoutError
-                        result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
-                except TimeoutError as exc:
-                    implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))
-                    raise HTTPException(504, f"页面「{page['title']}」的文本模型响应超时。请重试，或在模型设置中换用响应更快的模型。") from exc
-                if unit is not None:
-                    unit['response'] = result
-                try:
-                    page_changes, page_coverage = apply_page_model_edits(result, page_source, page["id"], page_evidence_paths(page))
-                    page_edits = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", result.strip(), flags=re.I))["edits"]
-                    self_check = page_coverage.get("self_check") or {}
-                    check_states = [self_check.get(key, {}).get("status") for key in ("shared_contract", "page_layout", "file_scope", "component_reuse")]
-                    check_passed = len(check_states) == 4 and all(state == "passed" for state in check_states)
-                    page_coverage["self_check_status"] = "passed" if check_passed else "needs_review"
-                    implementation_log("page_self_check", result=page_coverage["self_check_status"], conflict_count=len(page_coverage.get("conflicts", [])), checks={key: self_check.get(key, {}).get("status", "missing") for key in ("shared_contract", "page_layout", "file_scope", "component_reuse")})
-                    validation = validate_implementation({name: {"after": text} for name, text in page_changes.items()})
+        page_token = implementation_page_context.set(page["id"])
+        attempt_token = implementation_attempt.set(1)
+        request_token = implementation_request_number.set(0)
+        try:
+            prompt_source, excerpt_spans = await asyncio.to_thread(
+                page_implementation_context_with_spans,
+                page_source,
+                page,
+                owners,
+                selected_page_count=len(pages),
+                parse_cache=parse_cache,
+            )
+            implementation_log(
+                "page_started",
+                page_index=index + 1,
+                page_count=len(pages),
+                stage="generating",
+                source_file_count=len(page_source),
+                input_bytes=sum(len(content.encode("utf-8")) for content in prompt_source.values()),
+            )
+            system = (
+                "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
+                "Implement ONE approved page at a time in the existing frontend. The only attached image is the approved design for the target page named in the user message. "
+                "Map its path, evidence and functional brief to the actual component or section in the supplied source; these pages may be anchors within one SPA, not separate routes. "
+                "PRESERVATION RULES are hard requirements for the target page; page-specific approved exceptions apply only to that page. Creative freedom applies only to explicitly open areas. "
+                "Strictness level: " + analysis.get("design_strictness", "standard") + ". In strict mode, report all deviations; in standard mode, report material deviations; in loose mode, report only shared-contract conflicts. "
+                "PRECEDENCE RULE: the shared visual contract governs cross-page shared controls and tokens; the approved design and functional brief govern page-specific composition. If they conflict, report the exact contract rule and image evidence instead of silently overriding either. "
+                "Restructure markup, replace legacy classes, and rewrite page sections as needed to match the approved design; preserve functionality, data flow, API calls, and accessibility — not obsolete layout or styling. "
+                "When the functional brief names HTML id/class anchors, target those anchors precisely; when an anchor no longer exists in current source, locate the equivalent section by purpose and note the remapping in coverage.summary. "
+                "Make concrete, page-specific changes to that component/section. A generic global palette, global card styling, or injecting a new <style> element from JavaScript does NOT count as implementing the page. "
+                "Use the page's cited source evidence to target its actual UI. Every page change must either touch at least one file cited by that page's evidence or touch a file that clearly contains the page's named anchors. Shared files may be changed only where the exact target page component/anchor is in scope. "
+                "Change markup/layout when the reference requires it; use existing CSS files for styles. A style-only change is acceptable only when the target structure already matches, and the coverage summary must say why. "
+                "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
+                "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
+                "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
+                "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,op?,old?,new,hint_line?}]}. "
+                "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
+                "op defaults to \"replace\"; when adding new CSS rules or new top-level declarations at the end of a stylesheet/script without modifying existing rules, prefer {path, op: \"append\", new} instead of replacing the last rule. "
+                "HTML excerpts may contain <!-- omitted; lines ... --> separators and CSS/JS excerpts may contain /* omitted; lines ... */ separators. Never edit or span these separators. "
+                "Every path must exactly match a supplied source key. For replace edits, copy old verbatim from the supplied source (include surrounding context or optional hint_line if the snippet may repeat)."
+            )
+            base_messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps({
+                    "target_page": {"id": page["id"], "title": page["title"], "path": page.get("path", ""),
+                                    "source_evidence": sorted(page_evidence_paths(page)),
+                                    "functional_brief": page.get("document", ""),
+                                    "preservation_rules": page_preservation_rules(project, page),
+                                    "approved_page_exceptions": page.get("design_overrides", []),
+                                    "creative_freedom": analysis.get("creative_freedom", ""),
+                                    "design_strictness": analysis.get("design_strictness", "standard")},
+                    "prior_pages_applied": [
+                        {"page_id": entry["page_id"], "title": entry["title"], "component": entry["component"],
+                         "summary": entry["summary"], "files": entry["files"]}
+                        for entry in prior_coverage
+                    ],
+                    "available_source_files": sorted(page_source),
+                    "all_selected_pages_for_context": shared_context,
+                    "approved_design_order": [{"id": item["id"], "page_id": item["page_id"]} for item in designs],
+                    "current_source_after_previous_page_stages": prompt_source,
+                }, ensure_ascii=False)},
+            ]
+            messages = list(base_messages)
+            last_error = "invalid JSON"
+            retry_summary = "invalid JSON"
+            page_changes = None
+            page_coverage = None
+            page_edits = None
+            model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
+            for attempt in range(4):
+                implementation_attempt.set(attempt + 1)
+                with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
+                              page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
+                    try:
+                        async with asyncio.timeout_at(model_deadline):
+                            if asyncio.get_running_loop().time() >= model_deadline:
+                                raise TimeoutError
+                            result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                    except TimeoutError as exc:
+                        implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))
+                        raise HTTPException(504, f"页面「{page['title']}」的文本模型响应超时。请重试，或在模型设置中换用响应更快的模型。") from exc
                     if unit is not None:
-                        unit['proposed_paths'] = list(page_changes)
-                    break
-                except HTTPException as exc:
-                    if "upstream relay returned http" in str(exc.detail).lower():
-                        raise HTTPException(422, f"The upstream relay rejected the complete source context: {exc.detail}") from exc
-                    if exc.status_code not in {409, 422, 502}:
-                        raise
-                    last_error = str(exc.detail)
-                except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-                    last_error = str(exc)
-                if unit is not None:
-                    unit['error'] = last_error
-            implementation_log("page_attempt", attempt=attempt + 1, parse_result="accepted" if page_changes is not None else "rejected", elapsed_ms=round((time.monotonic() - page_started) * 1000))
-            if attempt == 3:
-                raise HTTPException(502, f"页面「{page['title']}」经过 4 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
-            messages.extend([
-                {"role": "assistant", "content": result[:30_000]},
-                {"role": "user", "content": f"页面级方案未通过检查：{last_error}。只修复当前目标页，返回完整 JSON；必须包含正确 page_id、实际组件、页面专属改动说明、共享视觉规则一致性说明和精确文件清单。不要只添加全局主题或动态注入全局 CSS。"},
-            ])
-        assert page_changes is not None and page_coverage is not None and page_edits is not None
-        return page_changes, page_coverage, page_edits, attempt, time.monotonic() - page_started
+                        unit['response'] = result
+                    try:
+                        page_changes, page_coverage, page_edits = resolve_page_model_edits(
+                            result,
+                            page_source,
+                            page["id"],
+                            page_evidence_paths(page),
+                            excerpt_spans=excerpt_spans,
+                            parse_cache=parse_cache,
+                        )
+                        self_check = page_coverage.get("self_check") or {}
+                        check_states = [self_check.get(k, {}).get("status") for k in ("shared_contract", "page_layout", "file_scope", "component_reuse")]
+                        check_passed = len(check_states) == 4 and all(state == "passed" for state in check_states)
+                        page_coverage["self_check_status"] = "passed" if check_passed else "needs_review"
+                        implementation_log("page_self_check", result=page_coverage["self_check_status"], conflict_count=len(page_coverage.get("conflicts", [])), checks={k: self_check.get(k, {}).get("status", "missing") for k in ("shared_contract", "page_layout", "file_scope", "component_reuse")})
+                        validate_implementation(
+                            {name: {"after": text} for name, text in page_changes.items() if name not in reduced_paths},
+                            parse_cache=parse_cache,
+                        )
+                        if unit is not None:
+                            unit['proposed_paths'] = list(page_changes)
+                        break
+                    except HTTPException as exc:
+                        if "upstream relay returned http" in str(exc.detail).lower():
+                            raise HTTPException(422, f"The upstream relay rejected the complete source context: {exc.detail}") from exc
+                        if exc.status_code not in {409, 422, 502}:
+                            raise
+                        last_error = str(exc.detail)
+                        retry_summary = f"语法或校验失败：{last_error[:400]}"
+                    except EditMatchError as exc:
+                        last_error = str(exc)
+                        retry_summary = exc.concise_diagnostic()
+                    except json.JSONDecodeError as exc:
+                        last_error = str(exc)
+                        retry_summary = f"JSON 解析失败（第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}），请输出完整且合法的 JSON 对象"
+                    except (ValueError, KeyError, TypeError) as exc:
+                        last_error = str(exc)
+                        retry_summary = last_error[:400]
+                    if unit is not None:
+                        unit['error'] = last_error
+                implementation_log("page_attempt", attempt=attempt + 1, parse_result="accepted" if page_changes is not None else "rejected", elapsed_ms=round((time.monotonic() - page_started) * 1000))
+                if attempt == 3:
+                    raise HTTPException(502, f"页面「{page['title']}」经过 4 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
+                # Keep retry context compact: never re-inject 30 KB of rejected JSON into history.
+                messages = [
+                    *base_messages,
+                    {"role": "assistant", "content": json.dumps({"attempt": attempt + 1, "rejected": retry_summary[:400]}, ensure_ascii=False)},
+                    {"role": "user", "content": f"页面级方案未通过检查：{retry_summary}。只修复当前目标页，返回完整 JSON；必须包含正确 page_id、实际组件、页面专属改动说明、共享视觉规则一致性说明和精确文件清单。不要只添加全局主题或动态注入全局 CSS。"},
+                ]
+            assert page_changes is not None and page_coverage is not None and page_edits is not None
+            return page_changes, page_coverage, page_edits, attempt, time.monotonic() - page_started
+        finally:
+            implementation_request_number.reset(request_token)
+            implementation_attempt.reset(attempt_token)
+            implementation_page_context.reset(page_token)
+
     progress_lock = asyncio.Lock()
     active_pages: set[str] = set()
     generated_count = 0
@@ -3175,20 +3227,33 @@ async def logged_implementation_plan(project_id, text_channel, row):
                         updated_at=datetime.now(timezone.utc).isoformat(),
                     )
 
-    # Decouple read-only concurrent page drafting from deterministic ordered merge/validation.
-    # Every page drafts against the immutable baseline snapshot under PLAN_GENERATION_CONCURRENCY;
-    # edits are then validated and merged transactionally in page order with conflict rebase fallback.
-    draft_tasks = [
-        asyncio.create_task(run_page(
-            i, pages[i], designs[i],
-            {name: base_source[name] for name in paths_by_page[pages[i]["id"]]}, [],
-        ))
-        for i in range(len(pages))
-    ]
+    # Region-aware conflict DAG scheduling:
+    # - Independent page regions run concurrently under PLAN_GENERATION_CONCURRENCY.
+    # - Conflicting regions execute in topological order, consuming the latest staged source.
+    # - Pure appends materialize deterministically by ascending page_index; unexpected conflicts
+    #   still fall back safely to transactional rollback + single-page rebase.
+    dag_edges, dag_deps, downstream_depth = await asyncio.to_thread(
+        build_page_conflict_dag, source, pages, paths_by_page, owners, parse_cache=parse_cache,
+    )
+    in_degree = {i: len(dag_deps[i]) for i in range(len(pages))}
+    ready_queue = sorted(
+        (i for i in range(len(pages)) if in_degree[i] == 0),
+        key=lambda node: (-downstream_depth[node], node),
+    )
+    implementation_log(
+        "plan_dag_built",
+        node_count=len(pages),
+        edge_count=sum(len(children) for children in dag_edges.values()),
+        initial_ready=len(ready_queue),
+    )
+
+    in_flight: dict[asyncio.Task, int] = {}
+    all_spawned: set[asyncio.Task] = set()
     first_error: BaseException | None = None
     error_event = asyncio.Event()
+    completed_count = 0
 
-    def _on_draft_done(done_task: asyncio.Task) -> None:
+    def _on_node_done(done_task: asyncio.Task) -> None:
         nonlocal first_error
         if done_task.cancelled():
             return
@@ -3196,52 +3261,35 @@ async def logged_implementation_plan(project_id, text_channel, row):
         if exc is not None and first_error is None:
             first_error = exc
             error_event.set()
-            for sibling in draft_tasks:
+            for sibling in list(all_spawned):
                 if sibling is not done_task and not sibling.done():
                     sibling.cancel()
 
-    for task in draft_tasks:
-        task.add_done_callback(_on_draft_done)
+    def _launch_ready() -> None:
+        while ready_queue and first_error is None:
+            idx = ready_queue.pop(0)
+            page = pages[idx]
+            design = designs[idx]
+            page_source_snapshot = {name: staged[name] for name in paths_by_page[page["id"]]}
+            prior_snapshot = [coverage_by_index[k] for k in sorted(coverage_by_index)]
+            task = asyncio.create_task(run_page(idx, page, design, page_source_snapshot, prior_snapshot))
+            task.add_done_callback(_on_node_done)
+            in_flight[task] = idx
+            all_spawned.add(task)
 
     try:
-        for index, (page, design) in enumerate(zip(pages, designs)):
-            task = draft_tasks[index]
-            if not task.done():
-                waiter = asyncio.create_task(error_event.wait())
-                try:
-                    await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    if not waiter.done():
-                        waiter.cancel()
-                        await asyncio.gather(waiter, return_exceptions=True)
+        _launch_ready()
+        while in_flight:
+            done, _ = await asyncio.wait(in_flight.keys(), return_when=asyncio.FIRST_COMPLETED)
+            completed_pairs = sorted(((in_flight.pop(t), t) for t in done), key=lambda pair: pair[0])
             if first_error is not None:
                 raise first_error
-            page_changes, page_coverage, page_edits, attempt, elapsed_page = await task
-            try:
-                merge_page_edits_transactionally(
-                    page_edits,
-                    root=root,
-                    source_hashes=source_hashes,
-                    full_sources=full_sources,
-                    full_originals=full_originals,
-                    staged=staged,
-                    modified_spans=modified_spans,
-                    check_original_overlap=True,
-                )
-            except MergeConflictError as conflict:
-                implementation_log(
-                    "page_merge_conflict",
-                    page_id=page["id"],
-                    file=conflict.path,
-                    reason=conflict.reason,
-                    action="rebase",
-                )
-                rebase_source = {name: staged[name] for name in paths_by_page[page["id"]]}
-                page_changes, page_coverage, page_edits, rebase_attempt, rebase_elapsed = await run_page(
-                    index, page, design, rebase_source, list(coverage_report), count_generated=False,
-                )
-                attempt += rebase_attempt + 1
-                elapsed_page += rebase_elapsed
+            for idx, task in completed_pairs:
+                if first_error is not None:
+                    raise first_error
+                page = pages[idx]
+                design = designs[idx]
+                page_changes, page_coverage, page_edits, attempt, elapsed_page = task.result()
                 try:
                     merge_page_edits_transactionally(
                         page_edits,
@@ -3251,55 +3299,128 @@ async def logged_implementation_plan(project_id, text_channel, row):
                         full_originals=full_originals,
                         staged=staged,
                         modified_spans=modified_spans,
-                        check_original_overlap=False,
+                        check_original_overlap=True,
+                        page_index=idx,
+                        full_bases=full_bases,
+                        staged_appends=staged_appends,
+                        parse_cache=parse_cache,
                     )
-                except MergeConflictError as exc:
-                    raise HTTPException(
-                        409, f"Could not safely apply the proposal to the complete source: {exc.path}",
-                    ) from exc
+                except MergeConflictError as conflict:
+                    implementation_log(
+                        "page_merge_conflict",
+                        page_id=page["id"],
+                        file=conflict.path,
+                        reason=conflict.reason,
+                        action="rebase",
+                    )
+                    rebase_source = {name: staged[name] for name in paths_by_page[page["id"]]}
+                    prior_snapshot = [coverage_by_index[k] for k in sorted(coverage_by_index)]
+                    rebase_task = asyncio.create_task(
+                        run_page(idx, page, design, rebase_source, prior_snapshot, count_generated=False)
+                    )
+                    all_spawned.add(rebase_task)
+                    waiter = asyncio.create_task(error_event.wait())
+                    try:
+                        await asyncio.wait({rebase_task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        if not waiter.done():
+                            waiter.cancel()
+                            await asyncio.gather(waiter, return_exceptions=True)
+                    if first_error is not None:
+                        if not rebase_task.done():
+                            rebase_task.cancel()
+                        await asyncio.gather(rebase_task, return_exceptions=True)
+                        raise first_error
+                    page_changes, page_coverage, page_edits, rebase_attempt, rebase_elapsed = await rebase_task
+                    attempt += rebase_attempt + 1
+                    elapsed_page += rebase_elapsed
+                    try:
+                        merge_page_edits_transactionally(
+                            page_edits,
+                            root=root,
+                            source_hashes=source_hashes,
+                            full_sources=full_sources,
+                            full_originals=full_originals,
+                            staged=staged,
+                            modified_spans=modified_spans,
+                            check_original_overlap=False,
+                            page_index=idx,
+                            full_bases=full_bases,
+                            staged_appends=staged_appends,
+                            parse_cache=parse_cache,
+                        )
+                    except MergeConflictError as exc:
+                        raise HTTPException(
+                            409, f"Could not safely apply the proposal to the complete source: {exc.path}",
+                        ) from exc
 
-            coverage_report.append({
-                "page_id": page["id"], "title": page["title"],
-                "component": page_coverage["component"], "summary": page_coverage["summary"],
-                "consistency": page_coverage["consistency"],
-                "files": ", ".join(page_coverage["files"]),
-                "self_check": page_coverage.get("self_check", {}),
-                "self_check_status": page_coverage.get("self_check_status", "needs_review"),
-                "conflicts": page_coverage.get("conflicts", []),
-            })
+                for order_in_page, touched_name in enumerate(page_changes):
+                    touch_key = (idx, order_in_page)
+                    if touched_name not in file_first_touch or touch_key < file_first_touch[touched_name]:
+                        file_first_touch[touched_name] = touch_key
 
-            implementation_page_context.set(None)
-            prior_durations = implementation_progress[key].get("durations", [])
-            prior_durations.append(elapsed_page)
-            completed = index + 1
-            remaining = len(pages) - completed
-            if remaining == 0:
-                eta = 0.0
-            elif completed >= 2:
-                wall_elapsed = max(0.0, time.monotonic() - plan_started)
-                eta = (wall_elapsed / completed) * remaining
-            else:
-                eta = None
-            async with progress_lock:
-                implementation_progress[key].update(
-                    status="running", completed=completed, total=len(pages),
-                    stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
-                    updated_at=datetime.now(timezone.utc).isoformat(),
+                coverage_by_index[idx] = {
+                    "page_id": page["id"], "title": page["title"],
+                    "component": page_coverage["component"], "summary": page_coverage["summary"],
+                    "consistency": page_coverage["consistency"],
+                    "files": ", ".join(page_coverage["files"]),
+                    "self_check": page_coverage.get("self_check", {}),
+                    "self_check_status": page_coverage.get("self_check_status", "needs_review"),
+                    "conflicts": page_coverage.get("conflicts", []),
+                }
+
+                implementation_page_context.set(None)
+                completed_count += 1
+                prior_durations = implementation_progress[key].get("durations", [])
+                prior_durations.append(elapsed_page)
+                remaining = len(pages) - completed_count
+                if remaining == 0:
+                    eta = 0.0
+                elif completed_count >= 2:
+                    wall_elapsed = max(0.0, time.monotonic() - plan_started)
+                    eta = (wall_elapsed / completed_count) * remaining
+                else:
+                    eta = None
+                async with progress_lock:
+                    implementation_progress[key].update(
+                        status="running", completed=completed_count, total=len(pages),
+                        stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
+                        updated_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                implementation_log(
+                    "page_completed",
+                    page_id=page["id"],
+                    elapsed_ms=round(elapsed_page * 1000),
+                    retry_count=attempt,
+                    parse_result="accepted",
+                    changed_file_count=len(page_changes),
+                    stage="complete",
                 )
-            implementation_log("page_completed", elapsed_ms=round(elapsed_page * 1000), retry_count=attempt,
-                               parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
+
+                for succ in dag_edges[idx]:
+                    in_degree[succ] -= 1
+                    if in_degree[succ] == 0:
+                        ready_queue.append(succ)
+                if ready_queue:
+                    ready_queue.sort(key=lambda node: (-downstream_depth[node], node))
+                    _launch_ready()
     finally:
-        pending_tasks = [task for task in draft_tasks if not task.done()]
+        pending_tasks = [task for task in all_spawned if not task.done()]
         for task in pending_tasks:
             task.cancel()
-        if draft_tasks:
-            await asyncio.gather(*draft_tasks, return_exceptions=True)
+        if all_spawned:
+            await asyncio.gather(*all_spawned, return_exceptions=True)
 
-    changes = {name: text for name, text in full_sources.items()
-               if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]}
-    files = {name: {"before": source_hashes[name], "after": text}
-             for name, text in changes.items()}
-    validation = validate_implementation(files)
+    coverage_report = [coverage_by_index[i] for i in range(len(pages))]
+    ordered_changed_names = sorted(
+        (
+            name for name, text in full_sources.items()
+            if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]
+        ),
+        key=lambda name: (file_first_touch.get(name, (len(pages), 0)), name),
+    )
+    files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
+    validation = validate_implementation(files, parse_cache=parse_cache)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     basis_summary = proposal_basis_summary(project, designs, source_version or "", root)

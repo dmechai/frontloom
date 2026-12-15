@@ -240,8 +240,9 @@ def _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=4):
 
 def test_shared_file_pages_draft_concurrently_and_merge_without_overwriting(tmp_path, monkeypatch):
     async def exercise():
-        project_id, source_root, texts, pages, progress = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=6)
+        project_id, source_root, texts, pages, progress = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=8)
         active = peak = 0
+        request_pages = []
 
         async def respond(messages, channel, *, images=()):
             nonlocal active, peak
@@ -251,6 +252,7 @@ def test_shared_file_pages_draft_concurrently_and_merge_without_overwriting(tmp_
                 await asyncio.sleep(0.02)
                 payload = json.loads(messages[1]['content'])
                 page_id = payload['target_page']['id']
+                request_pages.append(page_id)
                 idx = int(page_id[1:])
                 return json.dumps({
                     'coverage': {
@@ -274,9 +276,11 @@ def test_shared_file_pages_draft_concurrently_and_merge_without_overwriting(tmp_
         result = await module.logged_implementation_plan(
             project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
         assert peak == module.PLAN_GENERATION_CONCURRENCY
-        assert [item['page_id'] for item in result['coverage']] == [f'p{i}' for i in range(6)]
+        assert sorted(request_pages) == [f'p{i}' for i in range(8)]
+        assert len(request_pages) == 8  # one model request per page; no conflict re-drafts
+        assert [item['page_id'] for item in result['coverage']] == [f'p{i}' for i in range(8)]
         plan_data = json.loads(module.implementation_plan_file(project_id).read_text(encoding='utf-8'))
-        for idx in range(6):
+        for idx in range(8):
             assert f'<section id="page{idx}" class="v2">Page {idx}</section>' in plan_data['files']['index.html']['after']
             assert f'#page{idx} {{ color: var(--brand); padding: {idx + 8}px; }}' in plan_data['files']['style.css']['after']
             assert f'function renderPage{idx}() {{ return {idx + 100}; }}' in plan_data['files']['app.js']['after']

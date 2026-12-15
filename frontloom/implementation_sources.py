@@ -1,4 +1,4 @@
-"""代码方案的源码上下文、归属判定与编辑校验。"""
+"""代码方案的源码上下文、归属判定、摘录消歧、区域冲突 DAG 与事务编辑合并。"""
 from __future__ import annotations
 
 import shutil
@@ -11,18 +11,30 @@ from typing import Any
 from fastapi import HTTPException
 from .implementation_excerpt import (
     CSS_CONTEXT_THRESHOLD,
+    ExcerptParseCache,
     JS_CONTEXT_THRESHOLD,
     OMITTED_COMMENT,
-    css_page_excerpt,
+    OMITTED_MARKER_RE,
+    css_page_excerpt_with_spans,
     is_css_file,
     is_js_file,
-    js_page_excerpt,
+    is_within_parse_limit,
+    js_page_excerpt_with_spans,
+    js_page_target_spans,
+    parse_css_statements,
+    parse_js_statements,
 )
-from .implementation_html import HTML_CONTEXT_THRESHOLD, html_page_excerpt
+from .implementation_html import (
+    HTML_CONTEXT_THRESHOLD,
+    html_page_excerpt_with_spans,
+    html_page_region,
+)
 from .source_index import IGNORE_DIRS
 
-_OMITTED_MARKERS = ("<!-- omitted -->", OMITTED_COMMENT)
 _STYLE_INJECTION_RE = re.compile(r"(?:document\s*\.\s*)?createElement\s*\(\s*['\"]style['\"]", re.I)
+_NON_CSS_SCRIPT_SUFFIXES = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".svelte"}
+_HINT_LINE_WINDOW = 20
+_MAX_CANONICALIZE_LINES = 120
 
 
 class MergeConflictError(ValueError):
@@ -32,6 +44,39 @@ class MergeConflictError(ValueError):
         self.path = path
         self.reason = reason
         super().__init__(f"{path}: {reason}")
+
+
+class EditMatchError(ValueError):
+    """Structured edit match diagnostic used for concise retry feedback."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        edit_index: int,
+        path: str,
+        kind: str,
+        candidate_lines: list[int] | None = None,
+        total_matches: int = 0,
+    ) -> None:
+        self.edit_index = edit_index
+        self.path = path
+        self.kind = kind
+        self.candidate_lines = candidate_lines or []
+        self.total_matches = total_matches
+        super().__init__(message)
+
+    def concise_diagnostic(self) -> str:
+        if self.kind == "not_found":
+            return f"edit #{self.edit_index} ({self.path}): 0 次匹配（old 片段在当前文件中不存在，请从原文摘录精确复制或改用 op='append'）"
+        if self.kind == "multiple_matches":
+            lines_note = f"，候选行号 {self.candidate_lines}" if self.candidate_lines else ""
+            return (
+                f"edit #{self.edit_index} ({self.path}): 多次匹配（命中 {self.total_matches} 处{lines_note}；"
+                "请补充前后上下文行或提供 hint_line）"
+            )
+        return f"edit #{self.edit_index} ({self.path}): {self}"
+
 
 # 在调用时读取应用绑定，保留运行时替换的配置、上下文与回调。
 
@@ -47,7 +92,11 @@ def implementation_file(root: Path, relative: str) -> Path:
     return path
 
 
-def validate_implementation(files: dict[str, Any]) -> dict[str, list[str]]:
+def validate_implementation(
+    files: dict[str, Any],
+    *,
+    parse_cache: ExcerptParseCache | None = None,
+) -> dict[str, list[str]]:
     checked = []
     skipped = []
     node = shutil.which("node")
@@ -73,6 +122,19 @@ def validate_implementation(files: dict[str, Any]) -> dict[str, list[str]]:
             else:
                 diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("SyntaxError:")), "Invalid JavaScript syntax")
                 raise HTTPException(422, f"{name}: {diagnostic}. Generate a new proposal.")
+        elif suffix in {".css", ".scss"}:
+            if not is_within_parse_limit(text):
+                skipped.append(name)
+                continue
+            if parse_css_statements(
+                text,
+                allow_line_comments=(suffix == ".scss"),
+                parse_cache=parse_cache,
+            ) is None:
+                raise HTTPException(
+                    422,
+                    f"{name}: Invalid CSS syntax (unbalanced braces, strings, or comments). Generate a new proposal.",
+                )
         else:
             skipped.append(name)
             continue
@@ -80,31 +142,325 @@ def validate_implementation(files: dict[str, Any]) -> dict[str, list[str]]:
     return {"checked": checked, "skipped": skipped}
 
 
-def apply_model_edits(result: str, source: dict[str, str]) -> dict[str, str]:
+def _find_all_occurrences(text: str, needle: str) -> list[int]:
+    if not needle:
+        return []
+    positions: list[int] = []
+    start = 0
+    step = len(needle)
+    while True:
+        idx = text.find(needle, start)
+        if idx < 0:
+            break
+        positions.append(idx)
+        start = idx + step
+    return positions
+
+
+def _line_number_at(text: str, offset: int) -> int:
+    return text.count("\n", 0, max(0, offset)) + 1
+
+
+def _shift_spans(
+    spans: list[tuple[int, int]],
+    pos: int,
+    old_len: int,
+    new_len: int,
+) -> list[tuple[int, int]]:
+    delta = new_len - old_len
+    end_old = pos + old_len
+    updated: list[tuple[int, int]] = []
+    for s, e in spans:
+        if e <= pos:
+            updated.append((s, e))
+        elif s >= end_old:
+            updated.append((s + delta, e + delta))
+        else:
+            new_s = s if s <= pos else pos
+            new_e = max(pos + new_len, e + delta)
+            updated.append((new_s, new_e))
+    return updated
+
+
+def _widen_to_unique_anchor(
+    text: str,
+    pos: int,
+    old: str,
+    new: str,
+    *,
+    max_expand_lines: int = _MAX_CANONICALIZE_LINES,
+) -> tuple[str, str] | None:
+    """Minimally expand [pos, pos + len(old)) line-by-line until unique in full text."""
+    end = pos + len(old)
+    w_start = pos
+    w_end = end
+
+    # Step A: snap to enclosing line boundaries first.
+    line_start = text.rfind("\n", 0, w_start)
+    w_start = 0 if line_start < 0 else line_start + 1
+    line_end = text.find("\n", w_end)
+    w_end = len(text) if line_end < 0 else line_end + 1
+
+    def is_unique(s: int, e: int) -> bool:
+        candidate = text[s:e]
+        return bool(candidate) and text.count(candidate) == 1
+
+    if is_unique(w_start, w_end):
+        return text[w_start:w_end], text[w_start:pos] + new + text[end:w_end]
+
+    # Step B: alternate expanding one line upward and one line downward.
+    for _ in range(max_expand_lines):
+        expanded = False
+        if w_start > 0:
+            prev_nl = text.rfind("\n", 0, max(0, w_start - 1))
+            w_start = 0 if prev_nl < 0 else prev_nl + 1
+            expanded = True
+            if is_unique(w_start, w_end):
+                return text[w_start:w_end], text[w_start:pos] + new + text[end:w_end]
+        if w_end < len(text):
+            next_nl = text.find("\n", w_end)
+            w_end = len(text) if next_nl < 0 else next_nl + 1
+            expanded = True
+            if is_unique(w_start, w_end):
+                return text[w_start:w_end], text[w_start:pos] + new + text[end:w_end]
+        if not expanded:
+            break
+    return None
+
+
+def _join_append_chunk(base_text: str, chunk: str) -> str:
+    if not base_text:
+        return chunk
+    if base_text.endswith("\n") or chunk.startswith("\n"):
+        return base_text + chunk
+    return base_text + "\n" + chunk
+
+
+def materialize_appends(base_text: str, appends_by_page: dict[int, list[str]] | None) -> str:
+    """Deterministically materialize appended chunks in ascending page_index order."""
+    result = base_text
+    if not appends_by_page:
+        return result
+    for page_index in sorted(appends_by_page):
+        for chunk in appends_by_page[page_index]:
+            result = _join_append_chunk(result, chunk)
+    return result
+
+
+def _can_promote_tail_append(
+    name: str,
+    text: str,
+    pos: int,
+    old: str,
+    new: str,
+    *,
+    parse_cache: ExcerptParseCache | None = None,
+) -> str | None:
+    """Detect safe pure tail-append expressed as replace(last_stmt, last_stmt + delta)."""
+    if not (is_css_file(name) or is_js_file(name)):
+        return None
+    if not new.startswith(old):
+        return None
+    delta = new[len(old):]
+    if not delta.strip():
+        return None
+    tail = text[pos + len(old):]
+    cleaned_tail = re.sub(r"/\*.*?\*/", "", tail, flags=re.S)
+    if is_js_file(name) or Path(name).suffix.lower() == ".scss":
+        cleaned_tail = re.sub(r"//[^\n]*", "", cleaned_tail)
+    if cleaned_tail.strip():
+        return None
+    if is_css_file(name):
+        stmts = parse_css_statements(
+            text,
+            allow_line_comments=(Path(name).suffix.lower() == ".scss"),
+            parse_cache=parse_cache,
+        )
+    else:
+        stmts = parse_js_statements(text, parse_cache=parse_cache)
+    if not stmts:
+        return None
+    if pos + len(old) < stmts[-1][1]:
+        return None
+    return delta
+
+
+def _check_omitted_markers(name: str, source_text: str, *fragments: str) -> None:
+    for fragment in fragments:
+        for match in OMITTED_MARKER_RE.finditer(fragment):
+            marker = match.group(0)
+            if marker not in source_text:
+                raise ValueError(f"edit must not include or span excerpt separator {marker} in {name}")
+
+
+def resolve_model_edits(
+    result: str,
+    source: dict[str, str],
+    *,
+    excerpt_spans: dict[str, list[tuple[int, int]]] | None = None,
+    parse_cache: ExcerptParseCache | None = None,
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Resolve, disambiguate, auto-canonicalize and apply model edits onto full source."""
     payload = re.sub(r"^```(?:json)?\s*|\s*```$", "", result.strip(), flags=re.I)
     edits = json.loads(payload)["edits"]
     if not isinstance(edits, list) or not 1 <= len(edits) <= 100:
         raise ValueError("expected 1–100 edits")
     changes: dict[str, str] = {}
-    for edit in edits:
+    working_spans: dict[str, list[tuple[int, int]]] = {
+        name: list(spans) for name, spans in (excerpt_spans or {}).items()
+    }
+    canonical_edits: list[dict[str, Any]] = []
+
+    for edit_index, edit in enumerate(edits):
         if not isinstance(edit, dict):
             raise ValueError("edit must be an object")
-        name, old, new = edit.get("path"), edit.get("old"), edit.get("new")
+        name = edit.get("path")
         if not isinstance(name, str) or name not in source:
             raise ValueError(f"path is not in supplied source: {name}")
-        if not isinstance(old, str) or not old or not isinstance(new, str):
-            raise ValueError(f"invalid old/new text for {name}")
-        for marker in _OMITTED_MARKERS:
-            if (marker in old or marker in new) and marker not in source[name]:
-                raise ValueError(f"edit must not include or span excerpt separator {marker} in {name}")
+        raw_op = edit.get("op")
+        op = "replace" if raw_op is None else str(raw_op).strip().lower()
+        if op not in {"replace", "append"}:
+            raise EditMatchError(
+                f"unsupported edit op {op!r} for {name}",
+                edit_index=edit_index, path=name, kind="invalid_edit",
+            )
+        new = edit.get("new")
         text = changes.get(name, source[name])
-        if text.count(old) != 1:
-            raise ValueError(f"old text must occur exactly once in current {name}")
-        changes[name] = text.replace(old, new, 1)
-    return {name: text for name, text in changes.items() if text != source[name]}
+
+        if op == "append":
+            if not isinstance(new, str) or not new.strip():
+                raise EditMatchError(
+                    f"invalid append text for {name}",
+                    edit_index=edit_index, path=name, kind="invalid_edit",
+                )
+            _check_omitted_markers(name, source[name], new)
+            if is_css_file(name) and is_within_parse_limit(text):
+                if parse_css_statements(
+                    text,
+                    allow_line_comments=(Path(name).suffix.lower() == ".scss"),
+                    parse_cache=parse_cache,
+                ) is None:
+                    raise EditMatchError(
+                        f"cannot append to unbalanced CSS file {name}",
+                        edit_index=edit_index, path=name, kind="invalid_edit",
+                    )
+            changes[name] = _join_append_chunk(text, new)
+            canonical_edits.append({"path": name, "op": "append", "new": new})
+            continue
+
+        old = edit.get("old")
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise EditMatchError(
+                f"invalid old/new text for {name}",
+                edit_index=edit_index, path=name, kind="invalid_edit",
+            )
+        _check_omitted_markers(name, source[name], old, new)
+        hint_line = edit.get("hint_line")
+        if not isinstance(hint_line, int) or isinstance(hint_line, bool) or hint_line <= 0:
+            hint_line = None
+
+        all_matches = _find_all_occurrences(text, old)
+        if not all_matches:
+            raise EditMatchError(
+                f"old text must occur exactly once in current {name}",
+                edit_index=edit_index, path=name, kind="not_found", total_matches=0,
+            )
+
+        resolved_pos: int | None = None
+        needs_canonicalize = False
+
+        if len(all_matches) == 1:
+            resolved_pos = all_matches[0]
+        else:
+            # Step 2: disambiguate using exact verbatim excerpt spans shown to the model.
+            spans = working_spans.get(name)
+            excerpt_matches = (
+                [p for p in all_matches if any(s <= p and p + len(old) <= e for s, e in spans)]
+                if spans is not None else []
+            )
+            if len(excerpt_matches) == 1:
+                resolved_pos = excerpt_matches[0]
+                needs_canonicalize = True
+            else:
+                candidates = excerpt_matches if excerpt_matches else all_matches
+                # Step 3: optional hint_line (+/-20 lines) disambiguation.
+                if hint_line is not None:
+                    near = [p for p in candidates if abs(_line_number_at(text, p) - hint_line) <= _HINT_LINE_WINDOW]
+                    if len(near) == 1:
+                        resolved_pos = near[0]
+                        needs_canonicalize = True
+                if resolved_pos is None:
+                    cand_lines = [_line_number_at(text, p) for p in candidates[:10]]
+                    raise EditMatchError(
+                        f"old text must occur exactly once in current {name}",
+                        edit_index=edit_index,
+                        path=name,
+                        kind="multiple_matches",
+                        candidate_lines=cand_lines,
+                        total_matches=len(candidates),
+                    )
+
+        assert resolved_pos is not None
+        if needs_canonicalize:
+            widened = _widen_to_unique_anchor(text, resolved_pos, old, new)
+            if widened is None:
+                cand_lines = [_line_number_at(text, p) for p in all_matches[:10]]
+                raise EditMatchError(
+                    f"old text must occur exactly once in current {name}",
+                    edit_index=edit_index,
+                    path=name,
+                    kind="multiple_matches",
+                    candidate_lines=cand_lines,
+                    total_matches=len(all_matches),
+                )
+            canonical_old, canonical_new = widened
+            canonical_pos = text.index(canonical_old)
+        else:
+            canonical_old, canonical_new = old, new
+            canonical_pos = resolved_pos
+
+        promoted_delta = _can_promote_tail_append(
+            name, text, canonical_pos, canonical_old, canonical_new, parse_cache=parse_cache
+        )
+        if promoted_delta is not None:
+            changes[name] = _join_append_chunk(text, promoted_delta)
+            canonical_edits.append({"path": name, "op": "append", "new": promoted_delta})
+        else:
+            updated = text[:resolved_pos] + new + text[resolved_pos + len(old):]
+            changes[name] = updated
+            if name in working_spans:
+                working_spans[name] = _shift_spans(working_spans[name], resolved_pos, len(old), len(new))
+            canonical_edits.append({
+                "path": name,
+                "op": "replace",
+                "old": canonical_old,
+                "new": canonical_new,
+            })
+
+    return {name: text for name, text in changes.items() if text != source[name]}, canonical_edits
 
 
-def apply_page_model_edits(result: str, source: dict[str, str], page_id: str, required_paths: set[str] | None = None, allowed_paths: set[str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+def apply_model_edits(
+    result: str,
+    source: dict[str, str],
+    *,
+    excerpt_spans: dict[str, list[tuple[int, int]]] | None = None,
+    parse_cache: ExcerptParseCache | None = None,
+) -> dict[str, str]:
+    changes, _ = resolve_model_edits(result, source, excerpt_spans=excerpt_spans, parse_cache=parse_cache)
+    return changes
+
+
+def resolve_page_model_edits(
+    result: str,
+    source: dict[str, str],
+    page_id: str,
+    required_paths: set[str] | None = None,
+    allowed_paths: set[str] | None = None,
+    *,
+    excerpt_spans: dict[str, list[tuple[int, int]]] | None = None,
+    parse_cache: ExcerptParseCache | None = None,
+) -> tuple[dict[str, str], dict[str, str], list[dict[str, Any]]]:
     payload = re.sub(r"^```(?:json)?\s*|\s*```$", "", result.strip(), flags=re.I)
     response = json.loads(payload)
     if not isinstance(response, dict):
@@ -118,7 +474,12 @@ def apply_page_model_edits(result: str, source: dict[str, str], page_id: str, re
         raise ValueError("coverage must explain the page-specific changes")
     if not isinstance(coverage.get("consistency"), str) or not coverage["consistency"].strip():
         raise ValueError("coverage must explain how shared design rules and page-specific differences were checked")
-    changes = apply_model_edits(json.dumps({"edits": response.get("edits")}), source)
+    changes, canonical_edits = resolve_model_edits(
+        json.dumps({"edits": response.get("edits")}),
+        source,
+        excerpt_spans=excerpt_spans,
+        parse_cache=parse_cache,
+    )
     for name, text in changes.items():
         if len(_STYLE_INJECTION_RE.findall(text)) > len(_STYLE_INJECTION_RE.findall(source[name])):
             raise ValueError("do not inject runtime global styles; edit the relevant page markup or existing stylesheet")
@@ -144,6 +505,28 @@ def apply_page_model_edits(result: str, source: dict[str, str], page_id: str, re
     declared_files = coverage.get("files")
     if not isinstance(declared_files, list) or set(declared_files) != set(changes):
         raise ValueError("coverage files must exactly match the changed source files")
+    return changes, coverage, canonical_edits
+
+
+def apply_page_model_edits(
+    result: str,
+    source: dict[str, str],
+    page_id: str,
+    required_paths: set[str] | None = None,
+    allowed_paths: set[str] | None = None,
+    *,
+    excerpt_spans: dict[str, list[tuple[int, int]]] | None = None,
+    parse_cache: ExcerptParseCache | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    changes, coverage, _ = resolve_page_model_edits(
+        result,
+        source,
+        page_id,
+        required_paths,
+        allowed_paths,
+        excerpt_spans=excerpt_spans,
+        parse_cache=parse_cache,
+    )
     return changes, coverage
 
 
@@ -183,6 +566,23 @@ def apply_implementation_source_edit(full_source: str, old: str, new: str) -> st
     return full_source.replace(old, new, 1)
 
 
+def _apply_replace_in_appends(appends_by_page: dict[int, list[str]], old: str, new: str) -> bool:
+    """If a dependent page edited text appended by an earlier page, patch that chunk uniquely."""
+    hits: list[tuple[int, int]] = []
+    for p_idx in sorted(appends_by_page):
+        for c_idx, chunk in enumerate(appends_by_page[p_idx]):
+            count = chunk.count(old)
+            if count > 1:
+                return False
+            if count == 1:
+                hits.append((p_idx, c_idx))
+    if len(hits) != 1:
+        return False
+    p_idx, c_idx = hits[0]
+    appends_by_page[p_idx][c_idx] = appends_by_page[p_idx][c_idx].replace(old, new, 1)
+    return True
+
+
 def merge_page_edits_transactionally(
     page_edits: list[dict[str, Any]],
     *,
@@ -193,6 +593,10 @@ def merge_page_edits_transactionally(
     staged: dict[str, str],
     modified_spans: dict[str, list[tuple[int, int]]],
     check_original_overlap: bool = True,
+    page_index: int = 0,
+    full_bases: dict[str, str] | None = None,
+    staged_appends: dict[str, dict[int, list[str]]] | None = None,
+    parse_cache: ExcerptParseCache | None = None,
 ) -> dict[str, str]:
     """Validate and apply one page's edits atomically onto accumulated full_sources and staged."""
     touched_order: list[str] = []
@@ -209,23 +613,61 @@ def merge_page_edits_transactionally(
                 raise HTTPException(409, f"Source changed while generating the proposal: {name}")
             loaded_originals[name] = original
 
-    candidate_full = {
-        name: full_sources[name] if name in full_sources else loaded_originals[name]
-        for name in touched_order
-    }
     candidate_originals = {
         name: full_originals[name] if name in full_originals else loaded_originals[name]
         for name in touched_order
     }
+    candidate_base = {
+        name: (
+            full_bases[name] if full_bases is not None and name in full_bases
+            else (full_sources[name] if name in full_sources else loaded_originals[name])
+        )
+        for name in touched_order
+    }
+    candidate_appends: dict[str, dict[int, list[str]]] = {
+        name: {k: list(v) for k, v in (staged_appends or {}).get(name, {}).items()}
+        for name in touched_order
+    }
     candidate_staged = {name: staged[name] for name in touched_order if name in staged}
+    current_full_ref = {
+        name: full_sources[name] if name in full_sources else loaded_originals[name]
+        for name in touched_order
+    }
     staged_is_full = {
-        name: name in candidate_staged and candidate_staged[name] == candidate_full[name]
+        name: name in candidate_staged and candidate_staged[name] == current_full_ref[name]
         for name in touched_order
     }
     new_spans: dict[str, list[tuple[int, int]]] = {name: [] for name in touched_order}
 
     for edit in page_edits:
-        name, old, new = edit["path"], edit["old"], edit["new"]
+        name = edit["path"]
+        op = str(edit.get("op") or "replace").strip().lower()
+        new = edit["new"]
+
+        if op == "append":
+            if not isinstance(new, str) or not new.strip():
+                raise MergeConflictError(name, "invalid append text")
+            if is_css_file(name) and is_within_parse_limit(candidate_base[name]):
+                if parse_css_statements(
+                    candidate_base[name],
+                    allow_line_comments=(Path(name).suffix.lower() == ".scss"),
+                    parse_cache=parse_cache,
+                ) is None:
+                    raise MergeConflictError(name, "cannot append to unbalanced CSS file")
+            candidate_appends[name].setdefault(page_index, []).append(new)
+            continue
+
+        old = edit["old"]
+        # Defense-in-depth: also promote pure EOF tail-append if caller supplied raw replace edit.
+        if candidate_base[name].count(old) == 1:
+            pos_in_base = candidate_base[name].index(old)
+            promoted_delta = _can_promote_tail_append(
+                name, candidate_base[name], pos_in_base, old, new, parse_cache=parse_cache
+            )
+            if promoted_delta is not None:
+                candidate_appends[name].setdefault(page_index, []).append(promoted_delta)
+                continue
+
         original_text = candidate_originals[name]
         if check_original_overlap and original_text.count(old) == 1:
             start = original_text.index(old)
@@ -236,26 +678,39 @@ def merge_page_edits_transactionally(
             new_spans[name].append((start, end))
 
         try:
-            updated_full = apply_implementation_source_edit(candidate_full[name], old, new)
+            candidate_base[name] = apply_implementation_source_edit(candidate_base[name], old, new)
         except ValueError as exc:
-            raise MergeConflictError(name, str(exc)) from exc
-        candidate_full[name] = updated_full
+            if not _apply_replace_in_appends(candidate_appends[name], old, new):
+                raise MergeConflictError(name, str(exc)) from exc
 
+        if name in candidate_staged and not staged_is_full[name]:
+            try:
+                candidate_staged[name] = apply_implementation_source_edit(candidate_staged[name], old, new)
+            except ValueError as exc:
+                raise MergeConflictError(name, f"staged source conflict: {exc}") from exc
+
+    candidate_full = {
+        name: materialize_appends(candidate_base[name], candidate_appends[name])
+        for name in touched_order
+    }
+    for name in touched_order:
         if name in candidate_staged:
             if staged_is_full[name]:
-                candidate_staged[name] = updated_full
-            else:
-                try:
-                    candidate_staged[name] = apply_implementation_source_edit(candidate_staged[name], old, new)
-                except ValueError as exc:
-                    raise MergeConflictError(name, f"staged source conflict: {exc}") from exc
+                candidate_staged[name] = candidate_full[name]
+            elif candidate_appends[name]:
+                # For reduced staged files, append only newly added chunks from this page.
+                for chunk in candidate_appends[name].get(page_index, ()):
+                    candidate_staged[name] = _join_append_chunk(candidate_staged[name], chunk)
 
     for name, after_text in candidate_full.items():
         if len(_STYLE_INJECTION_RE.findall(after_text)) > len(_STYLE_INJECTION_RE.findall(candidate_originals[name])):
             raise MergeConflictError(name, "merged edits introduced runtime style injection")
 
     try:
-        validate_implementation({name: {"after": text} for name, text in candidate_full.items()})
+        validate_implementation(
+            {name: {"after": text} for name, text in candidate_full.items()},
+            parse_cache=parse_cache,
+        )
     except HTTPException as exc:
         if exc.status_code == 422:
             raise MergeConflictError(touched_order[0], str(exc.detail)) from exc
@@ -264,6 +719,12 @@ def merge_page_edits_transactionally(
     # Commit transaction only after every check passes.
     for name, original in loaded_originals.items():
         full_originals[name] = original
+    if full_bases is not None:
+        full_bases.update(candidate_base)
+    if staged_appends is not None:
+        for name, page_map in candidate_appends.items():
+            if page_map:
+                staged_appends[name] = page_map
     full_sources.update(candidate_full)
     for name, text in candidate_staged.items():
         staged[name] = text
@@ -473,17 +934,20 @@ def _is_shared_across_pages(
     return len(known_pages) > 1
 
 
-def page_implementation_context(
+def page_implementation_context_with_spans(
     source: dict[str, str],
     page: dict[str, Any],
     owners: dict[str, set[str]] | None = None,
     *,
     selected_page_count: int | None = None,
-) -> dict[str, str]:
+    parse_cache: ExcerptParseCache | None = None,
+) -> tuple[dict[str, str], dict[str, list[tuple[int, int]]]]:
+    """Return (prompt_source, excerpt_spans) with exact verbatim source offsets per file."""
     from .app import implementation_log
 
     paths = page_implementation_paths(source, page, owners)
     context: dict[str, str] = {}
+    excerpt_spans: dict[str, list[tuple[int, int]]] = {}
     html_texts: list[str] = []
     full_html_texts: list[str] = []
     js_texts: list[str] = []
@@ -492,14 +956,16 @@ def page_implementation_context(
     for name in paths:
         text = source[name]
         if len(text) > HTML_CONTEXT_THRESHOLD and is_html_entry(name, page):
-            excerpt, mode = html_page_excerpt(text, page)
+            excerpt, mode, spans = html_page_excerpt_with_spans(text, page)
             implementation_log('html_context', page_id=page['id'], file=name, mode=mode,
                                original_chars=len(text), context_chars=len(excerpt))
             context[name] = excerpt
+            excerpt_spans[name] = spans
             html_texts.append(excerpt)
             full_html_texts.append(text)
         elif Path(name).suffix.lower() in {'.html', '.vue', '.svelte'}:
             context[name] = text
+            excerpt_spans[name] = [(0, len(text))]
             html_texts.append(text)
 
     # Pass 2: JS/TS files (excerpt only large shared files in multi-page runs; keep page-private JS intact).
@@ -512,13 +978,15 @@ def page_implementation_context(
             and len(text) > JS_CONTEXT_THRESHOLD
             and _is_shared_across_pages(name, owners, selected_page_count)
         ):
-            excerpt, mode = js_page_excerpt(text, page, html_texts, name)
+            excerpt, mode, spans = js_page_excerpt_with_spans(text, page, html_texts, name, parse_cache=parse_cache)
             implementation_log('js_context', page_id=page['id'], file=name, mode=mode,
                                original_chars=len(text), context_chars=len(excerpt))
             context[name] = excerpt
+            excerpt_spans[name] = spans
             js_texts.append(excerpt)
         else:
             context[name] = text
+            excerpt_spans[name] = [(0, len(text))]
             if is_js_file(name):
                 js_texts.append(text)
 
@@ -528,14 +996,214 @@ def page_implementation_context(
             continue
         text = source[name]
         if is_css_file(name) and len(text) > CSS_CONTEXT_THRESHOLD:
-            excerpt, mode = css_page_excerpt(text, page, html_texts, js_texts, full_html_texts)
+            excerpt, mode, spans = css_page_excerpt_with_spans(
+                text,
+                page,
+                html_texts,
+                js_texts,
+                full_html_texts,
+                allow_line_comments=(Path(name).suffix.lower() == ".scss"),
+                parse_cache=parse_cache,
+            )
             implementation_log('css_context', page_id=page['id'], file=name, mode=mode,
                                original_chars=len(text), context_chars=len(excerpt))
             context[name] = excerpt
+            excerpt_spans[name] = spans
         else:
             context[name] = text
+            excerpt_spans[name] = [(0, len(text))]
 
-    return {name: context[name] for name in paths}
+    return {name: context[name] for name in paths}, {name: excerpt_spans[name] for name in paths}
+
+
+def page_implementation_context(
+    source: dict[str, str],
+    page: dict[str, Any],
+    owners: dict[str, set[str]] | None = None,
+    *,
+    selected_page_count: int | None = None,
+    parse_cache: ExcerptParseCache | None = None,
+) -> dict[str, str]:
+    context, _ = page_implementation_context_with_spans(
+        source, page, owners, selected_page_count=selected_page_count, parse_cache=parse_cache
+    )
+    return context
+
+
+def _spans_overlap(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> bool:
+    for s1, e1 in a:
+        for s2, e2 in b:
+            if s1 < e2 and s2 < e1:
+                return True
+    return False
+
+
+def _is_reachable(adj: dict[int, set[int]], start: int, target: int) -> bool:
+    if start == target:
+        return True
+    visited: set[int] = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        for nxt in adj.get(node, ()):
+            if nxt == target:
+                return True
+            if nxt not in visited:
+                stack.append(nxt)
+    return False
+
+
+def build_page_conflict_dag(
+    source: dict[str, str],
+    pages: list[dict[str, Any]],
+    paths_by_page: dict[str, tuple[str, ...]],
+    owners: dict[str, set[str]] | None = None,
+    *,
+    parse_cache: ExcerptParseCache | None = None,
+) -> tuple[dict[int, list[int]], dict[int, set[int]], dict[int, int]]:
+    """Build a generic region-aware conflict DAG over selected pages.
+
+    - HTML: uses PageRanges target vs main/body fallback spans. Overlapping targets add i -> j;
+      broad fallback pages depend on all overlapping targeted pages instead of blocking them.
+    - Non-CSS scripts (.js/.ts/.jsx/.tsx/.vue/.svelte): co-referenced files check JS statement
+      target overlap; oversize/unparseable/unisolated files conservatively serialize.
+    - Pure CSS/SCSS stylesheets are excluded from edge creation and handled via deterministic
+      append + transactional merge fallback.
+    """
+    n = len(pages)
+    adj: dict[int, set[int]] = {i: set() for i in range(n)}
+    deps: dict[int, set[int]] = {i: set() for i in range(n)}
+    if n <= 1:
+        return {i: [] for i in range(n)}, deps, {i: 0 for i in range(n)}
+
+    owners = owners or {}
+    evidence_sets = [page_evidence_paths(page) for page in pages]
+    path_sets = [set(paths_by_page[page["id"]]) for page in pages]
+
+    # Precompute HTML regions and per-page HTML snippets for JS targeting.
+    html_regions: dict[tuple[int, str], tuple[str, list[tuple[int, int]]]] = {}
+    html_texts_by_page: list[list[str]] = [[] for _ in range(n)]
+    html_target_pages: dict[str, set[int]] = {}
+    for i, page in enumerate(pages):
+        for name in paths_by_page[page["id"]]:
+            if name.lower().endswith(".html") and name in source:
+                text = source[name]
+                level, spans = html_page_region(text, page)
+                html_regions[(i, name)] = (level, spans)
+                if level == "target":
+                    html_target_pages.setdefault(name, set()).add(i)
+                if len(text) > HTML_CONTEXT_THRESHOLD and is_html_entry(name, page):
+                    excerpt, _, _ = html_page_excerpt_with_spans(text, page)
+                    html_texts_by_page[i].append(excerpt)
+                else:
+                    html_texts_by_page[i].append(text)
+            elif Path(name).suffix.lower() in {".vue", ".svelte"} and name in source:
+                html_texts_by_page[i].append(source[name])
+
+    # Identify pages that fall back to broad main/body on an HTML document where other pages have specific targets.
+    is_broad_fallback = [
+        any(
+            html_regions.get((i, name), ("target", []))[0] == "fallback"
+            and bool(html_target_pages.get(name))
+            for name in path_sets[i]
+            if name.lower().endswith(".html")
+        )
+        for i in range(n)
+    ]
+
+    def add_edge(u: int, v: int) -> None:
+        if u == v or v in adj[u]:
+            return
+        if _is_reachable(adj, v, u):
+            u, v = (u, v) if u < v else (v, u)
+            if v in adj[u] or _is_reachable(adj, v, u):
+                return
+        adj[u].add(v)
+        deps[v].add(u)
+
+    # 1. HTML region conflict edges.
+    for i in range(n):
+        for j in range(i + 1, n):
+            shared_html = [name for name in path_sets[i] & path_sets[j] if name.lower().endswith(".html")]
+            for name in shared_html:
+                reg_i = html_regions.get((i, name))
+                reg_j = html_regions.get((j, name))
+                if not reg_i or not reg_j:
+                    continue
+                lvl_i, spans_i = reg_i
+                lvl_j, spans_j = reg_j
+                if not _spans_overlap(spans_i, spans_j):
+                    continue
+                if lvl_i == "target" and lvl_j == "fallback":
+                    add_edge(i, j)
+                elif lvl_i == "fallback" and lvl_j == "target":
+                    add_edge(j, i)
+                else:
+                    add_edge(i, j)
+
+    # 2. Non-CSS script conflict edges for files co-referenced by multiple pages.
+    js_region_cache: dict[tuple[int, str], tuple[str, list[tuple[int, int]]]] = {}
+    for i in range(n):
+        pid_i = pages[i]["id"]
+        for j in range(i + 1, n):
+            pid_j = pages[j]["id"]
+            shared_scripts = [
+                name for name in path_sets[i] & path_sets[j]
+                if Path(name).suffix.lower() in _NON_CSS_SCRIPT_SUFFIXES
+                and not is_css_file(name)
+                and (
+                    (name in evidence_sets[i] and name in evidence_sets[j])
+                    or (name in owners and pid_i in owners[name] and pid_j in owners[name])
+                )
+            ]
+            for name in shared_scripts:
+                text = source.get(name, "")
+                suffix = Path(name).suffix.lower()
+                if suffix in {".vue", ".svelte"} or not is_js_file(name):
+                    conflict = True
+                else:
+                    key_i = (i, name)
+                    if key_i not in js_region_cache:
+                        js_region_cache[key_i] = js_page_target_spans(
+                            text, pages[i], html_texts_by_page[i], name, parse_cache=parse_cache
+                        )
+                    key_j = (j, name)
+                    if key_j not in js_region_cache:
+                        js_region_cache[key_j] = js_page_target_spans(
+                            text, pages[j], html_texts_by_page[j], name, parse_cache=parse_cache
+                        )
+                    kind_i, spans_i = js_region_cache[key_i]
+                    kind_j, spans_j = js_region_cache[key_j]
+                    conflict = (
+                        kind_i == "whole"
+                        or kind_j == "whole"
+                        or _spans_overlap(spans_i, spans_j)
+                    )
+                if conflict:
+                    if is_broad_fallback[i] and not is_broad_fallback[j]:
+                        add_edge(j, i)
+                    elif is_broad_fallback[j] and not is_broad_fallback[i]:
+                        add_edge(i, j)
+                    else:
+                        add_edge(i, j)
+
+    edges = {i: sorted(adj[i]) for i in range(n)}
+    downstream_depth: dict[int, int] = {}
+
+    def depth(node: int) -> int:
+        if node in downstream_depth:
+            return downstream_depth[node]
+        d = 0 if not edges[node] else 1 + max(depth(child) for child in edges[node])
+        downstream_depth[node] = d
+        return d
+
+    for i in range(n):
+        depth(i)
+
+    return edges, deps, downstream_depth
 
 
 # An HTTP read timeout only limits inactivity. Bound the total model wait per page.
