@@ -298,6 +298,11 @@ class GenerateInput(BaseModel):
     reference_artifact_id: str | None = None
 
 
+class ImplementationPlanInput(BaseModel):
+    page_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    shared_file_policy: Literal["include_shared", "page_only"] = "include_shared"
+
+
 class ApprovalInput(BaseModel):
     brief_revision: str | None = None
 
@@ -675,6 +680,36 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
         raise HTTPException(409, '已更改范围，请重新查找。')
     cleared_plan_gap = clear_legacy_image_plan_warning(project, analysis)
     prior = project['pages']
+    refreshed = discovered_pages(candidates, prior)
+    canonical_ids = {
+        item.get('path') or item.get('route'): item['id']
+        for item in refreshed if item.get('id') and (item.get('path') or item.get('route'))
+    }
+    excluded = {item.get('path'): item for item in skipped
+                if item.get('path') and (item.get('kind') == 'route_alias' or not item.get('kind'))}
+    for path, item in list(excluded.items()):
+        canonical_id = canonical_ids.get(item.get('canonical_path'))
+        if canonical_id and any(
+            page.get('id') == canonical_id and (page.get('path') or page.get('route')) == path
+            for page in project['pages']
+        ):
+            excluded.pop(path, None)
+    if excluded:
+        def preserve_excluded_history(page):
+            path = page.get('path') or page.get('route')
+            item = excluded.get(path)
+            if not item:
+                return page
+            canonical_id = canonical_ids.get(item.get('canonical_path'))
+            updated = page | {
+                'selected': False,
+                'discovery': 'legacy_excluded',
+                'discovery_exclusion_reason': item.get('reason', '该条目已归并或不是独立页面'),
+            }
+            if item.get('kind') == 'route_alias' and canonical_id:
+                updated['merged_into'] = canonical_id
+            return updated
+        prior = [preserve_excluded_history(page) for page in prior]
     known = {p.get('stable_key'): p for p in prior if p.get('stable_key')}
     known.update({page_identity(p): p for p in prior})
     pages = list(prior) if deep else []
@@ -2814,18 +2849,29 @@ def require_source(project: dict[str, Any]) -> None:
         raise HTTPException(422, "source_required")
 
 
-def implementation_project(project_id: str, *, require_write: bool = True) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
+def implementation_project(
+    project_id: str, *, require_write: bool = True, page_ids: list[str] | None = None,
+) -> tuple[dict[str, Any], Path, list[dict[str, Any]]]:
     project = project_record(project_id)
     require_source(project)
     root = permitted_path(project["path"])
     if require_write and (not project.get("writable") or not writable_root(root)):
         raise HTTPException(403, "Reconnect the project with write permission from a writable mount.")
-    pages = [page for page in project["pages"] if page.get("selected")]
+    selected = [page for page in project["pages"] if page.get("selected")]
+    if page_ids is not None:
+        if len(page_ids) != len(set(page_ids)):
+            raise HTTPException(422, "页面目标不能重复。")
+        selected_by_id = {page["id"]: page for page in selected}
+        if not page_ids or any(page_id not in selected_by_id for page_id in page_ids):
+            raise HTTPException(422, "实现目标必须来自当前已选页面。")
+        target_ids = set(page_ids)
+        pages = [page for page in selected if page["id"] in target_ids]
+    else:
+        pages = selected
     approved = {item["page_id"]: item for item in project["artifacts"] if review_is_current(project, item)}
     if not pages or any(page["id"] not in approved for page in pages):
-        raise HTTPException(409, "Approve a current design for every selected page first.")
+        raise HTTPException(409, "Approve a current design for every target page and save its brief first.")
     return project, root, [approved[page["id"]] for page in pages]
-
 
 def implementation_plan_file(project_id: str) -> Path:
     session = browser_session.get()
@@ -2833,6 +2879,48 @@ def implementation_plan_file(project_id: str) -> Path:
     if session != "shared":
         base = base / "implementation-sessions" / session
     return base / "projects" / project_id / "implementation.json"
+
+
+@app.get("/api/implementation/{project_id}/eligibility")
+def implementation_eligibility(project_id: str) -> dict[str, Any]:
+    """Read-only per-page eligibility used by single/subset generation pickers."""
+    project = project_record(project_id)
+    analysis = project.get("analysis") or {}
+    source_readable = False
+    writable = False
+    try:
+        require_source(project)
+        root = permitted_path(project["path"])
+        source_readable = root.is_dir() and os.access(root, os.R_OK | os.X_OK)
+        writable = bool(source_readable and project.get("writable") and writable_root(root))
+    except (HTTPException, OSError):
+        pass
+    latest = {}
+    for artifact in project.get("artifacts", []):
+        latest[artifact.get("page_id")] = artifact
+    pages = []
+    for page in project.get("pages", []):
+        artifact = latest.get(page.get("id"))
+        reasons = []
+        if not page.get("selected"):
+            reasons.append("not_selected")
+        if not str(page.get("document") or "").strip() or page.get("document_stale"):
+            reasons.append("brief_missing_or_stale")
+        if not artifact or not artifact.get("approved"):
+            reasons.append("design_not_approved")
+        elif not review_is_current(project, artifact):
+            reasons.append("brief_expired")
+        if not source_readable:
+            reasons.append("source_unreadable")
+        if source_readable and not writable:
+            reasons.append("read_only")
+        pages.append({
+            "page_id": page.get("id"), "title": page.get("title", ""),
+            "path": page.get("path", ""), "eligible": not reasons,
+            "reasons": list(dict.fromkeys(reasons)),
+        })
+    return {"pages": pages, "shared_file_policies": ["include_shared", "page_only"],
+            "default_shared_file_policy": "include_shared"}
 
 
 def proposal_basis(project, designs):
@@ -2892,9 +2980,13 @@ def verify_proposal_status(project_id: str, plan_data: dict[str, Any]) -> tuple[
         if (analysis.get("scope"), analysis.get("target_page")) != (stored_summary.get("scope"), stored_summary.get("target_page")):
             return {"valid": False, "reason": "scope"}, stored_summary
 
-    selected_pages = [page for page in project.get("pages", []) if page.get("selected")]
+    selected_ids = sorted(page["id"] for page in project["pages"] if page.get("selected"))
+    stored_ids = plan_data.get("page_ids")
+    if not isinstance(stored_ids, list) or not stored_ids:
+        stored_ids = selected_ids
+    selected_pages = [page for page in project["pages"] if page["id"] in stored_ids]
     selected_ids = sorted(page["id"] for page in selected_pages)
-    plan_page_ids: list[str] | None = None
+    plan_page_ids: list[str] | None = sorted(str(item) for item in stored_ids)
     if stored_summary is not None and isinstance(stored_summary.get("page_ids"), list):
         plan_page_ids = sorted(str(item) for item in stored_summary["page_ids"])
     elif isinstance(plan_data.get("coverage"), list) and plan_data["coverage"]:
@@ -2907,7 +2999,7 @@ def verify_proposal_status(project_id: str, plan_data: dict[str, Any]) -> tuple[
         if mapped and all(mapped):
             plan_page_ids = sorted(set(mapped))
 
-    if not selected_pages or (plan_page_ids is not None and selected_ids != plan_page_ids):
+    if not selected_pages or any(not page.get("selected") for page in selected_pages) or selected_ids != plan_page_ids:
         return {"valid": False, "reason": "scope"}, stored_summary
 
     approved = {item["page_id"]: item for item in project.get("artifacts", []) if review_is_current(project, item)}
@@ -2988,27 +3080,44 @@ async def gather_plan_pages(awaitables):
 
 
 @app.post("/api/implementation/{project_id}/plan")
-async def plan_implementation(project_id: str, request: Request) -> dict[str, Any]:
-    return await generate_implementation_plan(project_id, channel(request, "text"))
+async def plan_implementation(
+    project_id: str, request: Request, payload: ImplementationPlanInput | None = None,
+) -> dict[str, Any]:
+    options = payload or ImplementationPlanInput()
+    return await generate_implementation_plan(
+        project_id, channel(request, "text"), page_ids=options.page_ids,
+        shared_file_policy=options.shared_file_policy,
+    )
 
 
 implementation_generation_locks: dict[tuple[Path, str], asyncio.Lock] = {}
 
 
-async def generate_implementation_plan(project_id: str, text_channel: ChannelConfig) -> dict[str, Any]:
+async def generate_implementation_plan(
+    project_id: str, text_channel: ChannelConfig, *, page_ids: list[str] | None = None,
+    shared_file_policy: str = "include_shared",
+) -> dict[str, Any]:
     # Direct /plan and background jobs share one per-project proposal writer.
     lock_key = (workspace_data(), project_id)
     lock = implementation_generation_locks.setdefault(lock_key, asyncio.Lock())
     async with lock:
         with run_span('代码生成', project_id, 'plan', model=text_channel[2]) as row:
-            return await logged_implementation_plan(project_id, text_channel, row)
+            return await logged_implementation_plan(
+                project_id, text_channel, row, page_ids=page_ids,
+                shared_file_policy=shared_file_policy,
+            )
 
 
-async def logged_implementation_plan(project_id, text_channel, row):
-    project, root, designs = implementation_project(project_id, require_write=False)
+async def logged_implementation_plan(
+    project_id, text_channel, row, *, page_ids: list[str] | None = None,
+    shared_file_policy: str = "include_shared",
+):
+    project, root, designs = implementation_project(project_id, require_write=False, page_ids=page_ids)
     source_version = await asyncio.to_thread(verify_generation, project_id, project, root)
     names, _ = inventory(root)
-    pages = [page for page in project["pages"] if page.get("selected")]
+    design_page_ids = {item["page_id"] for item in designs}
+    pages = [page for page in project["pages"] if page["id"] in design_page_ids]
+    target_page_ids = {page["id"] for page in pages}
     source = implementation_sources(root, names, pages)
     if not source:
         raise HTTPException(422, "No eligible frontend source files found in the project inventory.")
@@ -3018,9 +3127,18 @@ async def logged_implementation_plan(project_id, text_channel, row):
         if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]
     }
     owners = implementation_source_owners(source, project["pages"])
-    # Preflight every selected page before calling the relay, but keep paths
+    # Preflight every target page before calling the relay, but keep paths
     # rather than snapshots so later pages see the staged version of shared files.
     paths_by_page = {page["id"]: page_implementation_paths(source, page, owners) for page in pages}
+    if shared_file_policy == "page_only":
+        paths_by_page = {
+            page_id: tuple(name for name in paths
+                           if owners.get(name) and not (owners[name] - target_page_ids))
+            for page_id, paths in paths_by_page.items()
+        }
+        for page in pages:
+            if not paths_by_page[page["id"]]:
+                raise HTTPException(422, f"页面「{page['title']}」没有符合“仅页面专属改动”策略的源码文件。")
 
     page_images: dict[str, str] = {}
     for page, design in zip(pages, designs):
@@ -3037,7 +3155,14 @@ async def logged_implementation_plan(project_id, text_channel, row):
         "pages": [{
             "title": page["title"], "path": page.get("path", ""),
             "design_notes": next((project_storage.notes(item, page)[:500] for item in designs if item["page_id"] == page["id"]), ""),
-        } for page in pages],
+            "in_generation_target": page["id"] in target_page_ids,
+        } for page in project["pages"]],
+        "shared_file_policy": shared_file_policy,
+        "shared_file_policy_instruction": (
+            "仅修改目标页面专属文件；不要修改任何可能影响目标以外页面的共享文件。"
+            if shared_file_policy == "page_only" else
+            "可修改共享文件，但必须兼容目标以外页面；逐页检查共享改动不会破坏其结构、功能或样式。"
+        ),
     }
     staged = dict(source)
     full_sources: dict[str, str] = {}
@@ -3090,6 +3215,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 "Make concrete, page-specific changes to that component/section. A generic global palette, global card styling, or injecting a new <style> element from JavaScript does NOT count as implementing the page. "
                 "Use the page's cited source evidence to target its actual UI. Every page change must either touch at least one file cited by that page's evidence or touch a file that clearly contains the page's named anchors. Shared files may be changed only where the exact target page component/anchor is in scope. "
                 "Change markup/layout when the reference requires it; use existing CSS files for styles. A style-only change is acceptable only when the target structure already matches, and the coverage summary must say why. "
+                "Do not introduce broad descendant selectors, :has(), display: contents, zero-width/empty grid columns, or spacer/placeholder elements to position content. Build with explicit semantic containers and real content; use responsive grid/flex rules that collapse cleanly at narrow widths. Keep every column tied to visible content and avoid fixed empty tracks. "
+                "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
                 "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
                 "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
                 "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
@@ -3127,7 +3254,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
             page_coverage = None
             page_edits = None
             model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
-            for attempt in range(4):
+            for attempt in range(2):
                 implementation_attempt.set(attempt + 1)
                 with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
                               page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
@@ -3156,7 +3283,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                         page_coverage["self_check_status"] = "passed" if check_passed else "needs_review"
                         implementation_log("page_self_check", result=page_coverage["self_check_status"], conflict_count=len(page_coverage.get("conflicts", [])), checks={k: self_check.get(k, {}).get("status", "missing") for k in ("shared_contract", "page_layout", "file_scope", "component_reuse")})
                         validate_implementation(
-                            {name: {"after": text} for name, text in page_changes.items() if name not in reduced_paths},
+                            {name: {"before": page_source[name], "after": text} for name, text in page_changes.items() if name not in reduced_paths},
                             parse_cache=parse_cache,
                         )
                         if unit is not None:
@@ -3181,8 +3308,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     if unit is not None:
                         unit['error'] = last_error
                 implementation_log("page_attempt", attempt=attempt + 1, parse_result="accepted" if page_changes is not None else "rejected", elapsed_ms=round((time.monotonic() - page_started) * 1000))
-                if attempt == 3:
-                    raise HTTPException(502, f"页面「{page['title']}」经过 4 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
+                if attempt == 1:
+                    raise HTTPException(502, f"页面「{page['title']}」经过 2 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
                 # Keep retry context compact: never re-inject 30 KB of rejected JSON into history.
                 messages = [
                     *base_messages,
@@ -3246,6 +3373,12 @@ async def logged_implementation_plan(project_id, text_channel, row):
     dag_edges, dag_deps, downstream_depth = await asyncio.to_thread(
         build_page_conflict_dag, source, pages, paths_by_page, owners, parse_cache=parse_cache,
     )
+    edge_observations = [
+        {"from": pages[i]["id"], "to": pages[j]["id"],
+         "reason": "shared_file_conflict",
+         "shared_files": sorted(set(paths_by_page[pages[i]["id"]]) & set(paths_by_page[pages[j]["id"]]))}
+        for i, children in dag_edges.items() for j in children
+    ]
     in_degree = {i: len(dag_deps[i]) for i in range(len(pages))}
     ready_queue = sorted(
         (i for i in range(len(pages)) if in_degree[i] == 0),
@@ -3256,9 +3389,14 @@ async def logged_implementation_plan(project_id, text_channel, row):
         node_count=len(pages),
         edge_count=sum(len(children) for children in dag_edges.values()),
         initial_ready=len(ready_queue),
+        initial_ready_pages=[pages[i]["id"] for i in ready_queue],
+        ready_queue=[pages[i]["id"] for i in ready_queue],
+        edges=edge_observations,
+        concurrency_limit=PLAN_GENERATION_CONCURRENCY,
     )
 
     in_flight: dict[asyncio.Task, tuple[int, dict[str, int]]] = {}
+    max_active = 0
     all_spawned: set[asyncio.Task] = set()
     first_error: BaseException | None = None
     error_event = asyncio.Event()
@@ -3277,6 +3415,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     sibling.cancel()
 
     def _launch_ready() -> None:
+        nonlocal max_active
         while ready_queue and first_error is None and len(in_flight) < PLAN_GENERATION_CONCURRENCY:
             idx = ready_queue.pop(0)
             page = pages[idx]
@@ -3289,6 +3428,11 @@ async def logged_implementation_plan(project_id, text_channel, row):
             task.add_done_callback(_on_node_done)
             in_flight[task] = (idx, span_offsets)
             all_spawned.add(task)
+            max_active = max(max_active, len(in_flight))
+            implementation_log("plan_dag_node_started", page_id=page["id"], active_count=len(in_flight), max_active=max_active,
+                               running_pages=[pages[item[0]]["id"] for item in in_flight.values()],
+                               ready_count=len(ready_queue), ready_queue=[pages[item]["id"] for item in ready_queue],
+                               stage="generating")
 
     try:
         _launch_ready()
@@ -3377,6 +3521,15 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     "component": page_coverage["component"], "summary": page_coverage["summary"],
                     "consistency": page_coverage["consistency"],
                     "files": ", ".join(page_coverage["files"]),
+                    "file_impact": {
+                        name: ("page_specific" if owners.get(name, set()) <= {page["id"]} else
+                               "selected_pages_shared" if owners.get(name, set()) <= target_page_ids else
+                               "includes_unselected_pages")
+                        for name in page_changes
+                    },
+                    "unselected_page_impacts": sorted({
+                        owner for name in page_changes for owner in owners.get(name, set()) - target_page_ids
+                    }),
                     "self_check": page_coverage.get("self_check", {}),
                     "self_check_status": page_coverage.get("self_check_status", "needs_review"),
                     "conflicts": page_coverage.get("conflicts", []),
@@ -3408,6 +3561,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     parse_result="accepted",
                     changed_file_count=len(page_changes),
                     stage="complete",
+                    active_count=len(in_flight), max_active=max_active,
+                    node_elapsed_ms=round(elapsed_page * 1000),
                 )
 
                 for succ in dag_edges[idx]:
@@ -3435,8 +3590,11 @@ async def logged_implementation_plan(project_id, text_channel, row):
         ),
         key=lambda name: (file_first_touch.get(name, (len(pages), 0)), name),
     )
+    validation = validate_implementation(
+        {name: {"before": full_originals[name], "after": full_sources[name]} for name in ordered_changed_names},
+        parse_cache=parse_cache,
+    )
     files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
-    validation = validate_implementation(files, parse_cache=parse_cache)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     basis_summary = proposal_basis_summary(project, designs, source_version or "", root)
@@ -3449,6 +3607,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
                 'diff': diff, 'validation': validation,
                 "basis": basis_summary["basis"],
                 "basis_summary": basis_summary,
+                "shared_file_policy": shared_file_policy,
+                "page_ids": [page["id"] for page in pages],
                 "source_version": source_version,
                 "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
                 "coverage": coverage_report,
@@ -3513,15 +3673,18 @@ implementation_jobs: dict[tuple[Path, str, str], asyncio.Task] = {}
 
 
 @app.post("/api/implementation/{project_id}/jobs", status_code=202)
-async def start_implementation_job(project_id: str, request: Request) -> dict[str, str]:
+async def start_implementation_job(
+    project_id: str, request: Request, payload: ImplementationPlanInput | None = None,
+) -> dict[str, str]:
     if has_active_page_brief_jobs(project_id):
         raise HTTPException(409, "页面简报正在生成中，请等待完成后再生成实现方案。")
-    project, _, _ = implementation_project(project_id, require_write=False)
+    options = payload or ImplementationPlanInput()
+    project, _, designs = implementation_project(project_id, require_write=False, page_ids=options.page_ids)
     key = implementation_job_key(project_id)
     plan_key = implementation_plan_file(project_id)
     if not jobs.active(implementation_jobs, key):
         text_channel = channel(request, "text")
-        pages = [page for page in project["pages"] if page.get("selected")]
+        pages = [page for page in project["pages"] if page["id"] in {item["page_id"] for item in designs}]
         implementation_progress[plan_key] = {
             "status": "running", "completed": 0, "total": len(pages),
             "page": pages[0]["title"] if pages else "", "stage": "starting", "durations": [], "started_at": time.time(), "eta_seconds": None,
@@ -3529,7 +3692,9 @@ async def start_implementation_job(project_id: str, request: Request) -> dict[st
         task_id = uuid4().hex
         history = job_history.code_file(plan_key)
         job_history.save(history, task_id, 'running')
-        task = jobs.start(implementation_jobs, key, run_implementation_job(project_id, text_channel, task_id))
+        task = jobs.start(implementation_jobs, key, run_implementation_job(
+            project_id, text_channel, task_id, options.page_ids, options.shared_file_policy,
+        ))
 
         def finish(done):
             if job_history.read(history) == {'id': task_id, 'status': 'running'}:
@@ -3539,14 +3704,19 @@ async def start_implementation_job(project_id: str, request: Request) -> dict[st
     return {"status": "running"}
 
 
-async def run_implementation_job(project_id: str, text_channel: ChannelConfig, task_id=None) -> dict[str, Any]:
+async def run_implementation_job(
+    project_id: str, text_channel: ChannelConfig, task_id=None,
+    page_ids: list[str] | None = None, shared_file_policy: str = "include_shared",
+) -> dict[str, Any]:
     task_id = task_id or uuid4().hex
     token = implementation_task_context.set(task_id)
     key = implementation_plan_file(project_id)
     implementation_progress.setdefault(key, {}).update({"task_id": task_id, "updated_at": datetime.now(timezone.utc).isoformat()})
     implementation_log("generation_job_started", stage="generating")
     try:
-        return {"status": "ready", "proposal": await generate_implementation_plan(project_id, text_channel)}
+        return {"status": "ready", "proposal": await generate_implementation_plan(
+            project_id, text_channel, page_ids=page_ids, shared_file_policy=shared_file_policy,
+        )}
     except HTTPException as exc:
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
         detail = str(exc.detail)
@@ -3677,10 +3847,15 @@ def apply_implementation(project_id: str, payload: ApplyImplementationInput) -> 
 def logged_apply(project_id, payload, row):
     if has_active_page_brief_jobs(project_id):
         raise HTTPException(409, "页面简报正在生成中，请等待完成后再写回实现方案。")
-    initial, source_root, _ = implementation_project(project_id)
+    plan_path = implementation_plan_file(project_id)
+    stored_plan = json.loads(plan_path.read_text(encoding="utf-8")) if plan_path.is_file() else {}
+    requested_ids = stored_plan.get("page_ids") if isinstance(stored_plan.get("page_ids"), list) else None
+    def load_implementation_scope():
+        return implementation_project(project_id, **({"page_ids": requested_ids} if requested_ids is not None else {}))
+    initial, source_root, _ = load_implementation_scope()
     checked = checked_source(project_id, source_root)
     with implementation_lock, project_storage.write_lock():
-        project, root, designs = implementation_project(project_id)
+        project, root, designs = load_implementation_scope()
         if project != initial or source_metadata(root, strong=True)[0] != checked[0]:
             raise HTTPException(409, '核查期间项目或源码已变化，请重新生成。')
         plan_path = implementation_plan_file(project_id)
@@ -3698,7 +3873,11 @@ def logged_apply(project_id, payload, row):
         implementation_progress[plan_path] = {"status": "writing", "stage": "reviewing", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
         implementation_log("write_started", stage="reviewing", http_status=None, file_count=len(plan["files"]))
         try:
-            validate_implementation(plan["files"])
+            validation_files = {}
+            for name, change in plan["files"].items():
+                current_text = implementation_file(root, name).read_text(encoding="utf-8")
+                validation_files[name] = {"before": current_text, "after": change["after"]}
+            validate_implementation(validation_files)
         except HTTPException as exc:
             implementation_progress[plan_path] = {"status": "write_failed", "stage": "review_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
             implementation_log("write_validation_failed", stage="reviewing", http_status=exc.status_code, parse_result="rejected", error_type="HTTPException")

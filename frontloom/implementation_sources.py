@@ -101,8 +101,31 @@ def validate_implementation(
     skipped = []
     node = shutil.which("node")
     for name, change in files.items():
+        before = change.get("before")
+        after = change["after"]
+        if before is not None:
+            forbidden = ((re.compile(r"display\s*:\s*contents\b", re.I), "display: contents"),
+                         (re.compile(r":has\s*\(", re.I), ":has()"))
+            for pattern, label in forbidden:
+                if len(pattern.findall(after)) > len(pattern.findall(before)):
+                    raise HTTPException(422, f"{name}: 不要新增 {label} 等脆弱布局规则；请用明确的容器/子元素结构实现设计。")
+            zero_track = re.compile(r"(?:^|[\s,])0(?:px|rem|em|%|fr)?(?:[\s,)]|$)", re.I)
+            def has_zero_column(value: str) -> bool:
+                def keep_nonzero_minmax(match):
+                    maximum = match.group(1).strip()
+                    return match.group(0) if zero_track.fullmatch(maximum) else "minmax(0,1fr)"
+                value = re.sub(r"minmax\(\s*0\s*,\s*([^)]*)\)", keep_nonzero_minmax, value, flags=re.I)
+                return bool(zero_track.search(value))
+            grid_columns = re.compile(r"grid-template-columns\s*:\s*([^;{}]+)", re.I)
+            if sum(has_zero_column(value) for value in grid_columns.findall(after)) > sum(
+                has_zero_column(value) for value in grid_columns.findall(before)
+            ):
+                raise HTTPException(422, f"{name}: 不要新增零宽网格列或空栏占位。")
+            empty_placeholders = re.compile(r"\.(?:spacer|empty|placeholder|blank)[\w-]*\s*[{,]", re.I)
+            if len(empty_placeholders.findall(after)) > len(empty_placeholders.findall(before)):
+                raise HTTPException(422, f"{name}: 不要新增空白占位布局。")
         suffix = Path(name).suffix.lower()
-        text = change["after"]
+        text = after
         if suffix == ".py":
             try:
                 compile(text, name, "exec")
@@ -710,7 +733,7 @@ def merge_page_edits_transactionally(
 
     try:
         validate_implementation(
-            {name: {"after": text} for name, text in candidate_full.items()},
+            {name: {"before": candidate_originals[name], "after": text} for name, text in candidate_full.items()},
             parse_cache=parse_cache,
         )
     except HTTPException as exc:

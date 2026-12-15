@@ -7,6 +7,50 @@ from PIL import Image
 from frontloom import app as module
 
 
+def test_plan_endpoint_passes_page_subset_and_shared_file_policy(monkeypatch):
+    captured = {}
+
+    async def generate(project_id, text_channel, **options):
+        captured.update(project_id=project_id, channel=text_channel, options=options)
+        return {"status": "ready"}
+
+    request = object()
+    monkeypatch.setattr(module, "channel", lambda _request, capability: (capability,))
+    monkeypatch.setattr(module, "generate_implementation_plan", generate)
+    result = asyncio.run(module.plan_implementation(
+        "project", request,
+        module.ImplementationPlanInput(page_ids=["two"], shared_file_policy="page_only"),
+    ))
+    assert result == {"status": "ready"}
+    assert captured == {
+        "project_id": "project", "channel": ("text",),
+        "options": {"page_ids": ["two"], "shared_file_policy": "page_only"},
+    }
+
+
+def test_implementation_project_accepts_an_approved_page_subset(tmp_path, monkeypatch):
+    project = {
+        "path": str(tmp_path), "pages": [
+            {"id": "one", "title": "One", "selected": True},
+            {"id": "two", "title": "Two", "selected": True},
+        ],
+        "artifacts": [
+            {"id": "design-one", "page_id": "one"},
+            {"id": "design-two", "page_id": "two"},
+        ],
+    }
+    monkeypatch.setattr(module, "project_record", lambda _: project)
+    monkeypatch.setattr(module, "require_source", lambda _: None)
+    monkeypatch.setattr(module, "permitted_path", lambda _: tmp_path)
+    monkeypatch.setattr(module, "review_is_current", lambda _project, artifact: True)
+    selected, _root, designs = module.implementation_project("p", require_write=False, page_ids=["two"])
+    assert selected is project
+    assert [item["page_id"] for item in designs] == ["two"]
+    with pytest.raises(module.HTTPException) as exc:
+        module.implementation_project("p", require_write=False, page_ids=["missing"])
+    assert exc.value.status_code == 422
+
+
 def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(tmp_path, monkeypatch):
     async def exercise():
         source_root = tmp_path / 'site'
@@ -395,7 +439,7 @@ def test_shared_file_invalid_rebase_exhausts_retries_returns_502_without_writing
                 project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
         # Rebase runs against updated staged app.js and catches the duplicate const SyntaxError
         assert exc.value.status_code == 502
-        assert prior_on_p1 == [[], *[['p0']] * 4]
+        assert prior_on_p1 == [[], *[['p0']] * 2]
         assert 'mergedToken' in str(exc.value.detail)
         assert not module.implementation_plan_file(project_id).exists()
         assert (source_root / 'app.js').read_text(encoding='utf-8') == texts['app.js']

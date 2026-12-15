@@ -18,6 +18,38 @@ def test_inventory_budget_reserves_time_for_persistence_and_status_polling():
     assert service.INVENTORY_SUMMARY_RESERVE_SECONDS == 600
 
 
+def test_rediscovery_deselects_legacy_aliases_and_local_panels_without_losing_briefs(tmp_path, monkeypatch):
+    pid = "legacy-pages"
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "index.html").write_text("<main>source</main>")
+    monkeypatch.setattr(service.settings, "allowed_project_roots", str(root))
+    monkeypatch.setattr(service.settings, "data_dir", tmp_path / "data")
+    prior = [
+        {"id": "home-old", "path": "/", "title": "Whole site title", "selected": True, "document": "home brief"},
+        {"id": "briefs-old", "path": "/#briefs", "title": "briefs", "selected": True, "document": "alias brief"},
+        {"id": "panel-old", "route": "/#projectHistory", "title": "Saved projects", "selected": True, "document": "panel brief"},
+    ]
+    service.save_projects({pid: {"path": str(root), "pages": prior, "analysis": {}}})
+    candidates = [
+        {"id": "setup", "stable_key": "setup", "route": "/#setup", "path": "/#setup", "title": "Project setup", "aliases": ["/"], "panelId": ""},
+        {"id": "inventory", "stable_key": "inventory", "route": "/#inventory", "path": "/#inventory", "title": "Inventory", "panelId": ""},
+    ]
+    skipped = [
+        {"kind": "route_alias", "path": "/", "canonical_path": "/#setup", "reason": "root aliases setup"},
+        {"kind": "route_alias", "path": "/#briefs", "canonical_path": "/#inventory", "reason": "briefs aliases inventory"},
+        {"path": "/#projectHistory", "reason": "local panel"},
+    ]
+    service.publish_candidates(pid, candidates, skipped, None, deep=True)
+    saved = {page["id"]: page for page in service.project_record(pid)["pages"]}
+    assert saved["home-old"]["path"] == "/#setup"
+    assert saved["briefs-old"]["selected"] is False
+    assert saved["briefs-old"]["document"] == "alias brief"
+    assert saved["briefs-old"]["discovery"] == "legacy_excluded"
+    assert saved["panel-old"]["selected"] is False
+    assert saved["panel-old"]["document"] == "panel brief"
+
+
 def test_select_discovered_candidates_during_analysis(tmp_path, monkeypatch):
     pid = 'test-project'
     root = tmp_path / 'source'

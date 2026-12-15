@@ -115,6 +115,26 @@ def test_append_chunks_merge_by_page_order_not_completion_order(tmp_path):
     assert staged[name] == final
 
 
+def test_layout_validator_rejects_new_fragile_selectors_and_empty_columns():
+    cases = [
+        (".panel { color: red; }", ".panel:has(.child) { color: red; }"),
+        (".panel { display: block; }", ".panel { display: contents; }"),
+        (".layout { display: grid; }", ".layout { display: grid; grid-template-columns: 1fr 0; }"),
+        (".layout { display: grid; }", ".layout { display: grid; } .empty-column { display: block; }"),
+    ]
+    for before, after in cases:
+        with pytest.raises(Exception, match="不要新增"):
+            sources.validate_implementation({"style.css": {"before": before, "after": after}})
+
+
+def test_layout_validator_allows_existing_legacy_constructs():
+    before = ".panel:has(.child) { display: contents; } .layout { grid-template-columns: minmax(0, 1fr) 1fr; }"
+    result = sources.validate_implementation(
+        {"style.css": {"before": before, "after": before + "\\n.panel { color: red; }"}}
+    )
+    assert result["checked"] == ["style.css"]
+
+
 def test_context_only_scripts_do_not_serialize_independent_panels():
     source = {'app.js': 'boot();', 'core.js': 'init();'}
     pages = [{'id': name, 'path': '/' + name} for name in ('orders', 'billing', 'home')]
