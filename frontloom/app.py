@@ -49,9 +49,11 @@ from .design_helpers import (
     design_prompt, review_is_current, normalize_design_directions,
 )
 from .implementation_sources import (
+    MergeConflictError,
     implementation_file, validate_implementation, apply_model_edits, apply_page_model_edits,
     page_evidence_paths, implementation_file_hash, implementation_source_hash,
-    apply_implementation_source_edit, reduced_implementation_source, is_html_entry,
+    apply_implementation_source_edit, merge_page_edits_transactionally,
+    reduced_implementation_source, is_html_entry,
     implementation_sources, implementation_source_owners, page_implementation_paths,
     page_implementation_context,
 )
@@ -2423,7 +2425,7 @@ implementation_progress: dict[Path, dict[str, Any]] = {}
 
 
 IMPLEMENTATION_PAGE_TIMEOUT_SECONDS = 480
-PLAN_GENERATION_CONCURRENCY = 2
+PLAN_GENERATION_CONCURRENCY = 3
 
 
 def plan_parallel_indices(paths_by_page):
@@ -2495,9 +2497,11 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "design_notes": next((project_storage.notes(item, page)[:500] for item in designs if item["page_id"] == page["id"]), ""),
         } for page in pages],
     }
+    base_source = dict(source)
     staged = dict(source)
     full_sources: dict[str, str] = {}
     full_originals: dict[str, str] = {}
+    modified_spans: dict[str, list[tuple[int, int]]] = {}
     coverage_report: list[dict[str, str]] = []
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
@@ -2510,7 +2514,9 @@ async def logged_implementation_plan(project_id, text_channel, row):
         page_started = time.monotonic()
         implementation_page_context.set(page["id"])
         implementation_request_number.set(0)
-        prompt_source = page_implementation_context(page_source, page, owners)
+        prompt_source = await asyncio.to_thread(
+            page_implementation_context, page_source, page, owners, selected_page_count=len(pages),
+        )
         implementation_log("page_started", page_index=index + 1, page_count=len(pages), stage="generating", source_file_count=len(page_source), input_bytes=sum(len(content.encode("utf-8")) for content in prompt_source.values()))
         system = (
             "Shared visual contract (authoritative for every page):\n" + analysis.get("design_brief", "") + "\n\n" + DESIGN_CONTRACT_GUIDE + "\n\n" +
@@ -2529,7 +2535,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
             "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
             "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,old,new}]}. " +
             "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
-            "HTML excerpts may contain <!-- omitted --> separators. Never edit or span these separators. "
+            "HTML excerpts may contain <!-- omitted --> separators and CSS/JS excerpts may contain /* omitted */ separators. Never edit or span these separators. "
             "Every path must exactly match a supplied source key. Each old string must occur exactly once in the current supplied version of that file."
         )
         messages = [
@@ -2604,80 +2610,166 @@ async def logged_implementation_plan(project_id, text_channel, row):
         assert page_changes is not None and page_coverage is not None and page_edits is not None
         return page_changes, page_coverage, page_edits, attempt, time.monotonic() - page_started
     progress_lock = asyncio.Lock()
-    active_pages = set()
-    generated = {}
+    active_pages: set[str] = set()
+    generated_count = 0
     progress_base = implementation_progress.get(key, {})
     implementation_progress[key] = {
-        "status": "running", "completed": 0, "total": len(pages), "active": 0,
+        "status": "running", "completed": 0, "generated": 0, "total": len(pages), "active": 0,
         "active_pages": [], "stage": "generating", "task_id": task_id,
         "updated_at": datetime.now(timezone.utc).isoformat(), "durations": progress_base.get("durations", []),
         "started_at": progress_base.get("started_at", time.time()), "eta_seconds": None,
     }
 
-    async def run_page(index, page, design, page_source, prior_coverage):
-        async with progress_lock:
-            active_pages.add(page["id"])
-            implementation_progress[key].update(active=len(active_pages), active_pages=[p["title"] for p in pages if p["id"] in active_pages])
-        try:
-            async with generation_semaphore:
-                result = await generate_page_output(index, page, design, page_source, prior_coverage)
-            return result
-        finally:
-            async with progress_lock:
-                active_pages.discard(page["id"])
-                implementation_progress[key].update(active=len(active_pages), active_pages=[p["title"] for p in pages if p["id"] in active_pages])
-
-    # Pages whose source contexts are unique can be drafted together. Any page
-    # touching a file used by another selected page remains in the ordered lane.
-    parallel_indices = plan_parallel_indices([paths_by_page[page["id"]] for page in pages])
     generation_semaphore = asyncio.Semaphore(PLAN_GENERATION_CONCURRENCY)
-    parallel_results = await gather_plan_pages([
-        run_page(i, pages[i], designs[i],
-                 {name: source[name] for name in paths_by_page[pages[i]["id"]]}, [])
-        for i in parallel_indices
-    ])
-    generated.update(zip(parallel_indices, parallel_results))
 
-    for index, (page, design) in enumerate(zip(pages, designs)):
-        if index in generated:
-            page_changes, page_coverage, page_edits, attempt, elapsed_page = generated[index]
-        else:
-            page_source = {name: staged[name] for name in paths_by_page[page["id"]]}
-            page_changes, page_coverage, page_edits, attempt, elapsed_page = await run_page(
-                index, page, design, page_source, list(coverage_report))
-        for edit in page_edits:
-            name, old, new = edit["path"], edit["old"], edit["new"]
-            if name not in full_sources:
-                original = implementation_file(root, name).read_bytes().decode("utf-8")
-                if sha256(original.encode("utf-8")).hexdigest() != source_hashes[name]:
-                    raise HTTPException(409, f"Source changed while generating the proposal: {name}")
-                full_sources[name] = original
-                full_originals[name] = original
+    async def run_page(index, page, design, page_source, prior_coverage, *, count_generated=True):
+        nonlocal generated_count
+        async with generation_semaphore:
+            async with progress_lock:
+                active_pages.add(page["id"])
+                implementation_progress[key].update(
+                    active=len(active_pages),
+                    active_pages=[p["title"] for p in pages if p["id"] in active_pages],
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
             try:
-                full_sources[name] = apply_implementation_source_edit(full_sources[name], old, new)
-            except ValueError as exc:
-                raise HTTPException(409, f"Could not safely apply the proposal to the complete source: {name}") from exc
-        staged.update(page_changes)
-        coverage_report.append({
-            "page_id": page["id"], "title": page["title"],
-            "component": page_coverage["component"], "summary": page_coverage["summary"],
-            "consistency": page_coverage["consistency"],
-            "files": ", ".join(page_coverage["files"]),
-            "self_check": page_coverage.get("self_check", {}),
-            "self_check_status": page_coverage.get("self_check_status", "needs_review"),
-            "conflicts": page_coverage.get("conflicts", []),
-        })
+                result = await generate_page_output(index, page, design, page_source, prior_coverage)
+                if count_generated:
+                    async with progress_lock:
+                        generated_count += 1
+                        implementation_progress[key].update(
+                            generated=generated_count,
+                            updated_at=datetime.now(timezone.utc).isoformat(),
+                        )
+                return result
+            finally:
+                async with progress_lock:
+                    active_pages.discard(page["id"])
+                    implementation_progress[key].update(
+                        active=len(active_pages),
+                        active_pages=[p["title"] for p in pages if p["id"] in active_pages],
+                        updated_at=datetime.now(timezone.utc).isoformat(),
+                    )
 
-        implementation_page_context.set(None)
-        prior_durations = implementation_progress[key].get("durations", [])
-        prior_durations.append(elapsed_page)
-        completed = index + 1
-        eta = (sum(prior_durations[-10:]) / min(10, len(prior_durations)) * (len(pages) - completed)) if len(prior_durations) >= 3 else None
-        implementation_progress[key].update(status="running", completed=completed, total=len(pages),
-            stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
-            updated_at=datetime.now(timezone.utc).isoformat())
-        implementation_log("page_completed", elapsed_ms=round(elapsed_page * 1000), retry_count=attempt,
-                           parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
+    # Decouple read-only concurrent page drafting from deterministic ordered merge/validation.
+    # Every page drafts against the immutable baseline snapshot under PLAN_GENERATION_CONCURRENCY;
+    # edits are then validated and merged transactionally in page order with conflict rebase fallback.
+    draft_tasks = [
+        asyncio.create_task(run_page(
+            i, pages[i], designs[i],
+            {name: base_source[name] for name in paths_by_page[pages[i]["id"]]}, [],
+        ))
+        for i in range(len(pages))
+    ]
+    first_error: BaseException | None = None
+    error_event = asyncio.Event()
+
+    def _on_draft_done(done_task: asyncio.Task) -> None:
+        nonlocal first_error
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None and first_error is None:
+            first_error = exc
+            error_event.set()
+            for sibling in draft_tasks:
+                if sibling is not done_task and not sibling.done():
+                    sibling.cancel()
+
+    for task in draft_tasks:
+        task.add_done_callback(_on_draft_done)
+
+    try:
+        for index, (page, design) in enumerate(zip(pages, designs)):
+            task = draft_tasks[index]
+            if not task.done():
+                waiter = asyncio.create_task(error_event.wait())
+                try:
+                    await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if not waiter.done():
+                        waiter.cancel()
+                        await asyncio.gather(waiter, return_exceptions=True)
+            if first_error is not None:
+                raise first_error
+            page_changes, page_coverage, page_edits, attempt, elapsed_page = await task
+            try:
+                merge_page_edits_transactionally(
+                    page_edits,
+                    root=root,
+                    source_hashes=source_hashes,
+                    full_sources=full_sources,
+                    full_originals=full_originals,
+                    staged=staged,
+                    modified_spans=modified_spans,
+                    check_original_overlap=True,
+                )
+            except MergeConflictError as conflict:
+                implementation_log(
+                    "page_merge_conflict",
+                    page_id=page["id"],
+                    file=conflict.path,
+                    reason=conflict.reason,
+                    action="rebase",
+                )
+                rebase_source = {name: staged[name] for name in paths_by_page[page["id"]]}
+                page_changes, page_coverage, page_edits, rebase_attempt, rebase_elapsed = await run_page(
+                    index, page, design, rebase_source, list(coverage_report), count_generated=False,
+                )
+                attempt += rebase_attempt + 1
+                elapsed_page += rebase_elapsed
+                try:
+                    merge_page_edits_transactionally(
+                        page_edits,
+                        root=root,
+                        source_hashes=source_hashes,
+                        full_sources=full_sources,
+                        full_originals=full_originals,
+                        staged=staged,
+                        modified_spans=modified_spans,
+                        check_original_overlap=False,
+                    )
+                except MergeConflictError as exc:
+                    raise HTTPException(
+                        409, f"Could not safely apply the proposal to the complete source: {exc.path}",
+                    ) from exc
+
+            coverage_report.append({
+                "page_id": page["id"], "title": page["title"],
+                "component": page_coverage["component"], "summary": page_coverage["summary"],
+                "consistency": page_coverage["consistency"],
+                "files": ", ".join(page_coverage["files"]),
+                "self_check": page_coverage.get("self_check", {}),
+                "self_check_status": page_coverage.get("self_check_status", "needs_review"),
+                "conflicts": page_coverage.get("conflicts", []),
+            })
+
+            implementation_page_context.set(None)
+            prior_durations = implementation_progress[key].get("durations", [])
+            prior_durations.append(elapsed_page)
+            completed = index + 1
+            remaining = len(pages) - completed
+            if remaining == 0:
+                eta = 0.0
+            elif completed >= 2:
+                wall_elapsed = max(0.0, time.monotonic() - plan_started)
+                eta = (wall_elapsed / completed) * remaining
+            else:
+                eta = None
+            async with progress_lock:
+                implementation_progress[key].update(
+                    status="running", completed=completed, total=len(pages),
+                    stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
+            implementation_log("page_completed", elapsed_ms=round(elapsed_page * 1000), retry_count=attempt,
+                               parse_result="accepted", changed_file_count=len(page_changes), stage="complete")
+    finally:
+        pending_tasks = [task for task in draft_tasks if not task.done()]
+        for task in pending_tasks:
+            task.cancel()
+        if draft_tasks:
+            await asyncio.gather(*draft_tasks, return_exceptions=True)
 
     changes = {name: text for name, text in full_sources.items()
                if sha256(text.encode("utf-8")).hexdigest() != source_hashes[name]}
@@ -2889,7 +2981,13 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))
     if task.cancelled():
         return progress or {"status": "cancelled"}
-    return task.result() if task.done() else progress or {"status": "running"}
+    if task.done():
+        return task.result()
+    state = dict(progress or {"status": "running"})
+    state.setdefault("status", "running")
+    state["alive"] = True
+    state["heartbeat_at"] = datetime.now(timezone.utc).isoformat()
+    return state
 
 
 @app.post("/api/implementation/{project_id}/apply")

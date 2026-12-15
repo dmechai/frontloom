@@ -1261,8 +1261,10 @@ class WorkspaceTests(unittest.TestCase):
                 (root / "components" / f"{name}.vue").write_text(f"<template>{name}</template>")
             page_ids = {}
             calls = []
+            one_attempts = 0
 
             async def respond(messages, text_channel, *, images=()):
+                nonlocal one_attempts
                 payload = json.loads(messages[1]["content"])
                 target = payload["target_page"]
                 page_id = target["id"]
@@ -1276,16 +1278,18 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual('id="one"' in current, page_id == page_ids['one'])
                     self.assertEqual('id="two"' in current, page_id == page_ids['two'])
                 calls.append((page_id, current, len(images)))
-                if len(calls) == 1:
-                    # This is a real file in the inventory, but not in the first page's request.
-                    edit = {"path": "components/TwoPanel.vue", "old": "TwoPanel", "new": "unrelated"}
-                    component, summary = "TwoPanel", "Wrong page."
-                elif page_id == page_ids["one"]:
-                    edit = {"path": "index.html", "old": '<section id="one">One</section>', "new": '<section id="one" class="hero">One</section>'}
-                    component, summary = "section#one", "Applied the approved hero hierarchy to the first page section."
+                if page_id == page_ids["one"]:
+                    one_attempts += 1
+                    if one_attempts == 1:
+                        # This is a real file in the inventory, but not in the first page's request.
+                        edit = {"path": "components/TwoPanel.vue", "old": "TwoPanel", "new": "unrelated"}
+                        component, summary = "TwoPanel", "Wrong page."
+                    else:
+                        edit = {"path": "index.html", "old": '<section id="one">One</section>', "new": '<section id="one" class="hero">One</section>'}
+                        component, summary = "section#one", "Applied the approved hero hierarchy to the first page section."
                 else:
-                    if not large:
-                        self.assertIn('id="one" class="hero"', current)
+                    # Concurrent read-only drafting starts from the immutable baseline snapshot.
+                    self.assertNotIn('id="one" class="hero"', current)
                     edit = {"path": "index.html", "old": '<section id="two">Two</section>', "new": '<section id="two" class="feature-grid">Two</section>'}
                     component, summary = "section#two", "Applied the distinct feature layout to the second page section."
                 return json.dumps({
@@ -1324,7 +1328,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual([item["page_id"] for item in proposal["coverage"]], [page_ids["one"], page_ids["two"]])
-                self.assertEqual([call[0] for call in calls], [page_ids["one"], page_ids["one"], page_ids["two"]])
+                self.assertEqual(sorted(call[0] for call in calls), sorted([page_ids["one"], page_ids["one"], page_ids["two"]]))
                 self.assertEqual([call[2] for call in calls], [1, 1, 1])
                 self.assertNotIn("unrelated", proposal["diff"])
                 self.assertIn("Shared controls retained.", proposal["coverage"][0]["consistency"])

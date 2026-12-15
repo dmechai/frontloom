@@ -9,8 +9,29 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from fastapi import HTTPException
+from .implementation_excerpt import (
+    CSS_CONTEXT_THRESHOLD,
+    JS_CONTEXT_THRESHOLD,
+    OMITTED_COMMENT,
+    css_page_excerpt,
+    is_css_file,
+    is_js_file,
+    js_page_excerpt,
+)
 from .implementation_html import HTML_CONTEXT_THRESHOLD, html_page_excerpt
 from .source_index import IGNORE_DIRS
+
+_OMITTED_MARKERS = ("<!-- omitted -->", OMITTED_COMMENT)
+_STYLE_INJECTION_RE = re.compile(r"(?:document\s*\.\s*)?createElement\s*\(\s*['\"]style['\"]", re.I)
+
+
+class MergeConflictError(ValueError):
+    """Raised when a concurrently drafted page conflicts with staged shared-file edits."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(f"{path}: {reason}")
 
 # 在调用时读取应用绑定，保留运行时替换的配置、上下文与回调。
 
@@ -73,6 +94,9 @@ def apply_model_edits(result: str, source: dict[str, str]) -> dict[str, str]:
             raise ValueError(f"path is not in supplied source: {name}")
         if not isinstance(old, str) or not old or not isinstance(new, str):
             raise ValueError(f"invalid old/new text for {name}")
+        for marker in _OMITTED_MARKERS:
+            if (marker in old or marker in new) and marker not in source[name]:
+                raise ValueError(f"edit must not include or span excerpt separator {marker} in {name}")
         text = changes.get(name, source[name])
         if text.count(old) != 1:
             raise ValueError(f"old text must occur exactly once in current {name}")
@@ -94,10 +118,9 @@ def apply_page_model_edits(result: str, source: dict[str, str], page_id: str, re
         raise ValueError("coverage must explain the page-specific changes")
     if not isinstance(coverage.get("consistency"), str) or not coverage["consistency"].strip():
         raise ValueError("coverage must explain how shared design rules and page-specific differences were checked")
-    style_injection = re.compile(r"(?:document\s*\.\s*)?createElement\s*\(\s*['\"]style['\"]", re.I)
     changes = apply_model_edits(json.dumps({"edits": response.get("edits")}), source)
     for name, text in changes.items():
-        if len(style_injection.findall(text)) > len(style_injection.findall(source[name])):
+        if len(_STYLE_INJECTION_RE.findall(text)) > len(_STYLE_INJECTION_RE.findall(source[name])):
             raise ValueError("do not inject runtime global styles; edit the relevant page markup or existing stylesheet")
     if not changes:
         raise ValueError("model proposed no source changes for this page")
@@ -158,6 +181,96 @@ def apply_implementation_source_edit(full_source: str, old: str, new: str) -> st
     if not old or full_source.count(old) != 1:
         raise ValueError("proposal text could not be matched uniquely in the full source")
     return full_source.replace(old, new, 1)
+
+
+def merge_page_edits_transactionally(
+    page_edits: list[dict[str, Any]],
+    *,
+    root: Path,
+    source_hashes: dict[str, str],
+    full_sources: dict[str, str],
+    full_originals: dict[str, str],
+    staged: dict[str, str],
+    modified_spans: dict[str, list[tuple[int, int]]],
+    check_original_overlap: bool = True,
+) -> dict[str, str]:
+    """Validate and apply one page's edits atomically onto accumulated full_sources and staged."""
+    touched_order: list[str] = []
+    for edit in page_edits:
+        name = edit["path"]
+        if name not in touched_order:
+            touched_order.append(name)
+
+    loaded_originals: dict[str, str] = {}
+    for name in touched_order:
+        if name not in full_sources:
+            original = implementation_file(root, name).read_bytes().decode("utf-8")
+            if sha256(original.encode("utf-8")).hexdigest() != source_hashes[name]:
+                raise HTTPException(409, f"Source changed while generating the proposal: {name}")
+            loaded_originals[name] = original
+
+    candidate_full = {
+        name: full_sources[name] if name in full_sources else loaded_originals[name]
+        for name in touched_order
+    }
+    candidate_originals = {
+        name: full_originals[name] if name in full_originals else loaded_originals[name]
+        for name in touched_order
+    }
+    candidate_staged = {name: staged[name] for name in touched_order if name in staged}
+    staged_is_full = {
+        name: name in candidate_staged and candidate_staged[name] == candidate_full[name]
+        for name in touched_order
+    }
+    new_spans: dict[str, list[tuple[int, int]]] = {name: [] for name in touched_order}
+
+    for edit in page_edits:
+        name, old, new = edit["path"], edit["old"], edit["new"]
+        original_text = candidate_originals[name]
+        if check_original_overlap and original_text.count(old) == 1:
+            start = original_text.index(old)
+            end = start + len(old)
+            prior_spans = modified_spans.get(name, [])
+            if any(start < p_end and p_start < end for p_start, p_end in prior_spans):
+                raise MergeConflictError(name, "edit overlaps a region already modified by an earlier page")
+            new_spans[name].append((start, end))
+
+        try:
+            updated_full = apply_implementation_source_edit(candidate_full[name], old, new)
+        except ValueError as exc:
+            raise MergeConflictError(name, str(exc)) from exc
+        candidate_full[name] = updated_full
+
+        if name in candidate_staged:
+            if staged_is_full[name]:
+                candidate_staged[name] = updated_full
+            else:
+                try:
+                    candidate_staged[name] = apply_implementation_source_edit(candidate_staged[name], old, new)
+                except ValueError as exc:
+                    raise MergeConflictError(name, f"staged source conflict: {exc}") from exc
+
+    for name, after_text in candidate_full.items():
+        if len(_STYLE_INJECTION_RE.findall(after_text)) > len(_STYLE_INJECTION_RE.findall(candidate_originals[name])):
+            raise MergeConflictError(name, "merged edits introduced runtime style injection")
+
+    try:
+        validate_implementation({name: {"after": text} for name, text in candidate_full.items()})
+    except HTTPException as exc:
+        if exc.status_code == 422:
+            raise MergeConflictError(touched_order[0], str(exc.detail)) from exc
+        raise
+
+    # Commit transaction only after every check passes.
+    for name, original in loaded_originals.items():
+        full_originals[name] = original
+    full_sources.update(candidate_full)
+    for name, text in candidate_staged.items():
+        staged[name] = text
+    for name, spans in new_spans.items():
+        if spans:
+            modified_spans.setdefault(name, []).extend(spans)
+    return candidate_full
 
 
 def reduced_implementation_source(path: Path, route_pattern: re.Pattern[str], css_var_pattern: re.Pattern[str]) -> str:
@@ -342,20 +455,87 @@ def page_implementation_paths(
     return context
 
 
+def _is_shared_across_pages(
+    name: str,
+    owners: dict[str, set[str]] | None,
+    selected_page_count: int | None,
+) -> bool:
+    if selected_page_count is not None and selected_page_count <= 1:
+        return False
+    if owners is None:
+        return bool(selected_page_count and selected_page_count > 1)
+    owner_pages = owners.get(name)
+    if owner_pages is not None:
+        return len(owner_pages) > 1
+    if selected_page_count is not None:
+        return selected_page_count > 1
+    known_pages = set().union(*owners.values()) if owners else set()
+    return len(known_pages) > 1
+
+
 def page_implementation_context(
-    source: dict[str, str], page: dict[str, Any], owners: dict[str, set[str]] | None = None,
+    source: dict[str, str],
+    page: dict[str, Any],
+    owners: dict[str, set[str]] | None = None,
+    *,
+    selected_page_count: int | None = None,
 ) -> dict[str, str]:
     from .app import implementation_log
 
-    context = {}
-    for name in page_implementation_paths(source, page, owners):
+    paths = page_implementation_paths(source, page, owners)
+    context: dict[str, str] = {}
+    html_texts: list[str] = []
+    full_html_texts: list[str] = []
+    js_texts: list[str] = []
+
+    # Pass 1: HTML and markup files (extract page-scoped HTML ranges first).
+    for name in paths:
         text = source[name]
         if len(text) > HTML_CONTEXT_THRESHOLD and is_html_entry(name, page):
-            text, mode = html_page_excerpt(text, page)
+            excerpt, mode = html_page_excerpt(text, page)
             implementation_log('html_context', page_id=page['id'], file=name, mode=mode,
-                               original_chars=len(source[name]), context_chars=len(text))
-        context[name] = text
-    return context
+                               original_chars=len(text), context_chars=len(excerpt))
+            context[name] = excerpt
+            html_texts.append(excerpt)
+            full_html_texts.append(text)
+        elif Path(name).suffix.lower() in {'.html', '.vue', '.svelte'}:
+            context[name] = text
+            html_texts.append(text)
+
+    # Pass 2: JS/TS files (excerpt only large shared files in multi-page runs; keep page-private JS intact).
+    for name in paths:
+        if name in context or is_css_file(name):
+            continue
+        text = source[name]
+        if (
+            is_js_file(name)
+            and len(text) > JS_CONTEXT_THRESHOLD
+            and _is_shared_across_pages(name, owners, selected_page_count)
+        ):
+            excerpt, mode = js_page_excerpt(text, page, html_texts, name)
+            implementation_log('js_context', page_id=page['id'], file=name, mode=mode,
+                               original_chars=len(text), context_chars=len(excerpt))
+            context[name] = excerpt
+            js_texts.append(excerpt)
+        else:
+            context[name] = text
+            if is_js_file(name):
+                js_texts.append(text)
+
+    # Pass 3: CSS/SCSS files (excerpt large stylesheets using signals from this page's HTML and JS).
+    for name in paths:
+        if name in context:
+            continue
+        text = source[name]
+        if is_css_file(name) and len(text) > CSS_CONTEXT_THRESHOLD:
+            excerpt, mode = css_page_excerpt(text, page, html_texts, js_texts, full_html_texts)
+            implementation_log('css_context', page_id=page['id'], file=name, mode=mode,
+                               original_chars=len(text), context_chars=len(excerpt))
+            context[name] = excerpt
+        else:
+            context[name] = text
+
+    return {name: context[name] for name in paths}
 
 
 # An HTTP read timeout only limits inactivity. Bound the total model wait per page.

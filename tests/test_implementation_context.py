@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -91,3 +92,118 @@ def test_stream_timing_retries_and_missing_milestones(caplog, monkeypatch):
     assert rows[1]['http_status'] == 524 and rows[1]['headers_ms'] >= 0 and rows[1]['first_event_ms'] is None
     assert 0 <= rows[2]['headers_ms'] <= rows[2]['first_event_ms'] <= rows[2]['elapsed_ms']
     assert sum(r['stage'] == 'model_first_event' for r in events) == 1
+
+
+def test_css_page_excerpt_keeps_tokens_base_rules_matched_selectors_and_keyframes():
+    from frontloom.implementation_excerpt import css_page_excerpt
+
+    padding_rules = "\n".join(f".unrelated-widget-{i} {{ padding: {i}px; color: #333; }}" for i in range(600))
+    css = (
+        '@import url("https://example.invalid/fonts.css");\n'
+        ":root { --brand: #159b68; --surface: #fbfbf8; }\n"
+        "@font-face { font-family: 'Brand'; src: local('Brand'); }\n"
+        "body { margin: 0; color: var(--brand); }\n"
+        ".orders-card { animation: fadeSlide 200ms ease; }\n"
+        ".orders-card .dynamic-pill { background: var(--surface); }\n"
+        "@keyframes fadeSlide { from { opacity: 0; } to { opacity: 1; } }\n"
+        "@keyframes unusedSpin { from { transform: rotate(0); } to { transform: rotate(360deg); } }\n"
+        "@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }\n"
+        "@media (max-width: 720px) {\n"
+        "  .orders-card { padding: 12px; }\n"
+        + "\n".join(f"  .other-mobile-{i} {{ margin: {i}px; }}" for i in range(120))
+        + "\n}\n"
+        + padding_rules
+    )
+    page = {"id": "orders", "path": "/#orders", "document": "保留 #ordersHeader 样式"}
+    html_text = '<section id="orders"><header id="ordersHeader"></header><div class="orders-card">Orders</div></section>'
+    js_text = "row.className = active ? 'dynamic-pill' : 'idle';"
+    excerpt, mode = css_page_excerpt(css, page, [html_text], [js_text])
+    assert mode == "target"
+    assert len(excerpt) < len(css) * 0.25
+    assert "@import" in excerpt
+    assert "--brand: #159b68" in excerpt
+    assert "@font-face" in excerpt
+    assert "body { margin: 0; color: var(--brand); }" in excerpt
+    assert ".orders-card { animation: fadeSlide 200ms ease; }" in excerpt
+    assert ".orders-card .dynamic-pill" in excerpt
+    assert "@keyframes fadeSlide" in excerpt
+    assert "unusedSpin" not in excerpt
+    assert "prefers-reduced-motion" in excerpt
+    assert ".orders-card { padding: 12px; }" in excerpt
+    assert ".unrelated-widget-100" not in excerpt
+    assert ".other-mobile-50" not in excerpt
+    # Verbatim match check against full source
+    updated = app.apply_implementation_source_edit(css, ".orders-card { padding: 12px; }", ".orders-card { padding: 16px; }")
+    assert ".orders-card { padding: 16px; }" in updated
+
+    # Unbalanced / malformed CSS falls back safely to full text
+    broken_excerpt, broken_mode = css_page_excerpt("C" * 30_000, page, [html_text], [js_text])
+    assert broken_mode == "full_fallback" and broken_excerpt == "C" * 30_000
+
+
+def test_shared_js_excerpt_only_scopes_multi_page_shared_files():
+    filler = "\n".join(
+        f"function unrelatedPageHandler{i}() {{ const el = document.getElementById('other-{i}'); return el ? '{'x'*80}' : ''; }}"
+        for i in range(240)
+    )
+    shared_js = (
+        "import {api} from './core.js';\n"
+        "const sharedState = {ready: true};\n"
+        "function helperFormat(v) { return String(v).trim(); }\n"
+        "function renderOrders() { const el = document.getElementById('ordersRoot'); el.textContent = helperFormat(sharedState.ready); }\n"
+        + filler
+        + "\nexport {renderOrders};\n"
+    )
+    pages = [
+        {"id": "orders", "path": "/#orders", "evidence": ["index.html", "shared.js"]},
+        {"id": "billing", "path": "/#billing", "evidence": ["index.html", "shared.js"]},
+    ]
+    source = {
+        "index.html": '<section id="orders"><div id="ordersRoot"></div></section><section id="billing"><div id="billingRoot"></div></section>',
+        "shared.js": shared_js,
+    }
+    owners = app.implementation_source_owners(source, pages)
+    ctx_multi = app.page_implementation_context(source, pages[0], owners, selected_page_count=2)
+    assert len(ctx_multi["shared.js"]) < len(shared_js) * 0.25
+    assert "import {api}" in ctx_multi["shared.js"]
+    assert "function renderOrders()" in ctx_multi["shared.js"]
+    assert "function helperFormat(v)" in ctx_multi["shared.js"]
+    assert "export {renderOrders};" in ctx_multi["shared.js"]
+    assert "unrelatedPageHandler120" not in ctx_multi["shared.js"]
+
+    # Single-page / private JS must stay intact without excerpting
+    ctx_single = app.page_implementation_context(source, pages[0], {"shared.js": {"orders"}}, selected_page_count=1)
+    assert ctx_single["shared.js"] == shared_js
+
+
+def test_apply_model_edits_rejects_omitted_markers():
+    source = {"style.css": ".a { color: red; }\n.b { color: blue; }\n"}
+    with pytest.raises(ValueError, match="excerpt separator"):
+        app.apply_model_edits(
+            json.dumps({"edits": [{"path": "style.css", "old": ".a { color: red; }\n/* omitted */\n.b { color: blue; }", "new": ".a {}"}]}),
+            source,
+        )
+    with pytest.raises(ValueError, match="excerpt separator"):
+        app.apply_model_edits(
+            json.dumps({"edits": [{"path": "style.css", "old": ".a { color: red; }", "new": ".a {}\n<!-- omitted -->"}]}),
+            source,
+        )
+
+
+def test_workspace_css_excerpt_reduces_context_while_keeping_tokens_and_page_rules():
+    root = Path(app.__file__).parents[1]
+    static = root / "frontloom/static"
+    source = {
+        "frontloom/static/index.html": (static / "index.html").read_text(encoding="utf-8"),
+        "frontloom/static/style.css": (static / "style.css").read_text(encoding="utf-8"),
+        "frontloom/static/delivery.js": (static / "delivery.js").read_text(encoding="utf-8"),
+    }
+    page = {"id": "impl", "path": "/#implementation", "evidence": list(source)}
+    ctx = app.page_implementation_context(source, page)
+    assert len(ctx["frontloom/static/style.css"]) < len(source["frontloom/static/style.css"]) * 0.45
+    assert ":root{" in ctx["frontloom/static/style.css"]
+    assert ".handoff-card" in ctx["frontloom/static/style.css"]
+
+
+def test_implementation_polling_interactions():
+    subprocess.run(["node", str(Path(__file__).with_name("implementation-polling.cjs"))], check=True, timeout=15)

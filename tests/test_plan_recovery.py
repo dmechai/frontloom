@@ -195,3 +195,234 @@ def test_resume_second_of_seven(tmp_path, monkeypatch, failure):
         assert module.project_record(pid)['plan_run'] == legacy
 
     asyncio.run(scenario())
+
+
+def _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=4):
+    source_root = tmp_path / 'site'
+    source_root.mkdir()
+    html_sections = ''.join(f'<section id="page{i}">Page {i}</section>\n' for i in range(page_count))
+    css_rules = ':root { --brand: #111; }\n' + ''.join(f'#page{i} {{ color: #{i}{i}{i}; }}\n' for i in range(page_count))
+    texts = {
+        'index.html': f'<main>\n{html_sections}</main>\n',
+        'style.css': css_rules,
+        'app.js': 'const shared = true;\n' + ''.join(f'function renderPage{i}() {{ return {i}; }}\n' for i in range(page_count)),
+    }
+    for name, text in texts.items():
+        (source_root / name).write_text(text, encoding='utf-8')
+    monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
+    project_id = 'shared-parallel-test'
+    data = tmp_path / 'data' / 'projects' / project_id
+    data.mkdir(parents=True)
+    pages = [
+        {
+            'id': f'p{i}',
+            'title': f'页面 {i}',
+            'path': f'/#page{i}',
+            'selected': True,
+            'document': f'# 页面 {i}',
+            'evidence': ['index.html', 'style.css', 'app.js'],
+        }
+        for i in range(page_count)
+    ]
+    designs = []
+    for page in pages:
+        filename = page['id'] + '.png'
+        Image.new('RGB', (1, 1)).save(data / filename)
+        designs.append({'id': 'design-' + page['id'], 'page_id': page['id'], 'filename': filename})
+    project = {'pages': pages, 'analysis': {'design_brief': '共享规则'}}
+    monkeypatch.setattr(module, 'implementation_project', lambda *args, **kwargs: (project, source_root, designs))
+    monkeypatch.setattr(module, 'inventory', lambda root: (list(texts), []))
+    monkeypatch.setattr(module, 'implementation_sources', lambda *args: texts.copy())
+    progress = {}
+    monkeypatch.setattr(module, 'implementation_progress', progress)
+    return project_id, source_root, texts, pages, progress
+
+
+def test_shared_file_pages_draft_concurrently_and_merge_without_overwriting(tmp_path, monkeypatch):
+    async def exercise():
+        project_id, source_root, texts, pages, progress = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=6)
+        active = peak = 0
+
+        async def respond(messages, channel, *, images=()):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.02)
+                payload = json.loads(messages[1]['content'])
+                page_id = payload['target_page']['id']
+                idx = int(page_id[1:])
+                return json.dumps({
+                    'coverage': {
+                        'page_id': page_id, 'component': f'#page{idx}',
+                        'files': ['index.html', 'style.css', 'app.js'],
+                        'summary': f'Updated page {idx}', 'consistency': 'Shared tokens kept.',
+                    },
+                    'edits': [
+                        {'path': 'index.html', 'old': f'<section id="page{idx}">Page {idx}</section>',
+                         'new': f'<section id="page{idx}" class="v2">Page {idx}</section>'},
+                        {'path': 'style.css', 'old': f'#page{idx} {{ color: #{idx}{idx}{idx}; }}',
+                         'new': f'#page{idx} {{ color: var(--brand); padding: {idx + 8}px; }}'},
+                        {'path': 'app.js', 'old': f'function renderPage{idx}() {{ return {idx}; }}',
+                         'new': f'function renderPage{idx}() {{ return {idx + 100}; }}'},
+                    ],
+                })
+            finally:
+                active -= 1
+
+        monkeypatch.setattr(module, 'chat_with_channel', respond)
+        result = await module.logged_implementation_plan(
+            project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+        assert peak == module.PLAN_GENERATION_CONCURRENCY
+        assert [item['page_id'] for item in result['coverage']] == [f'p{i}' for i in range(6)]
+        plan_data = json.loads(module.implementation_plan_file(project_id).read_text(encoding='utf-8'))
+        for idx in range(6):
+            assert f'<section id="page{idx}" class="v2">Page {idx}</section>' in plan_data['files']['index.html']['after']
+            assert f'#page{idx} {{ color: var(--brand); padding: {idx + 8}px; }}' in plan_data['files']['style.css']['after']
+            assert f'function renderPage{idx}() {{ return {idx + 100}; }}' in plan_data['files']['app.js']['after']
+        # Disk files remain untouched before apply
+        assert (source_root / 'style.css').read_text(encoding='utf-8') == texts['style.css']
+
+    asyncio.run(exercise())
+
+
+def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_path, monkeypatch):
+    async def exercise():
+        project_id, _, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
+        calls_by_page = {'p0': 0, 'p1': 0}
+
+        async def respond(messages, channel, *, images=()):
+            payload = json.loads(messages[1]['content'])
+            page_id = payload['target_page']['id']
+            calls_by_page[page_id] += 1
+            current_css = payload['current_source_after_previous_page_stages']['style.css']
+            if page_id == 'p0':
+                return json.dumps({
+                    'coverage': {'page_id': 'p0', 'component': 'root', 'files': ['style.css'],
+                                 'summary': 'Update brand token', 'consistency': 'OK'},
+                    'edits': [{'path': 'style.css', 'old': ':root { --brand: #111; }', 'new': ':root { --brand: #222; }'}],
+                })
+            if calls_by_page['p1'] == 1:
+                # First concurrent draft deliberately conflicts with p0's shared :root edit
+                return json.dumps({
+                    'coverage': {'page_id': 'p1', 'component': 'root', 'files': ['style.css'],
+                                 'summary': 'Conflicting brand token edit', 'consistency': 'OK'},
+                    'edits': [{'path': 'style.css', 'old': ':root { --brand: #111; }', 'new': ':root { --brand: #333; }'}],
+                })
+            # Rebase attempt must receive p0's staged change and prior_pages_applied
+            assert ':root { --brand: #222; }' in current_css
+            assert [p['page_id'] for p in payload['prior_pages_applied']] == ['p0']
+            return json.dumps({
+                'coverage': {'page_id': 'p1', 'component': '#page1', 'files': ['style.css'],
+                             'summary': 'Rebased page 1 style', 'consistency': 'OK'},
+                'edits': [{'path': 'style.css', 'old': '#page1 { color: #111; }', 'new': '#page1 { color: var(--brand); }'}],
+            })
+
+        monkeypatch.setattr(module, 'chat_with_channel', respond)
+        result = await module.logged_implementation_plan(
+            project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+        assert calls_by_page == {'p0': 1, 'p1': 2}
+        assert [item['page_id'] for item in result['coverage']] == ['p0', 'p1']
+        plan_data = json.loads(module.implementation_plan_file(project_id).read_text(encoding='utf-8'))
+        merged_css = plan_data['files']['style.css']['after']
+        assert ':root { --brand: #222; }' in merged_css
+        assert '#page1 { color: var(--brand); }' in merged_css
+
+    asyncio.run(exercise())
+
+
+def test_shared_file_unresolvable_conflict_returns_409_without_writing(tmp_path, monkeypatch):
+    async def exercise():
+        project_id, source_root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
+
+        async def respond(messages, channel, *, images=()):
+            payload = json.loads(messages[1]['content'])
+            page_id = payload['target_page']['id']
+            if page_id == 'p0':
+                return json.dumps({
+                    'coverage': {'page_id': 'p0', 'component': 'app', 'files': ['app.js'],
+                                 'summary': 'Add helper', 'consistency': 'OK'},
+                    'edits': [{'path': 'app.js', 'old': 'const shared = true;', 'new': 'const shared = true;\nconst mergedToken = 1;'}],
+                })
+            # Both initial concurrent draft and rebase introduce a duplicate const syntax collision after merge
+            return json.dumps({
+                'coverage': {'page_id': 'p1', 'component': 'app', 'files': ['app.js'],
+                             'summary': 'Also declare mergedToken', 'consistency': 'OK'},
+                'edits': [{'path': 'app.js', 'old': 'function renderPage1() { return 1; }',
+                           'new': 'const mergedToken = 2;\nfunction renderPage1() { return mergedToken; }'}],
+            })
+
+        monkeypatch.setattr(module, 'chat_with_channel', respond)
+        with pytest.raises(module.HTTPException) as exc:
+            await module.logged_implementation_plan(
+                project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+        # Rebase runs against updated staged app.js and catches the duplicate const SyntaxError
+        assert exc.value.status_code == 502
+        assert 'mergedToken' in str(exc.value.detail)
+        assert not module.implementation_plan_file(project_id).exists()
+        assert (source_root / 'app.js').read_text(encoding='utf-8') == texts['app.js']
+
+    asyncio.run(exercise())
+
+
+def test_shared_file_external_modification_during_generation_returns_409(tmp_path, monkeypatch):
+    async def exercise():
+        project_id, source_root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
+
+        async def respond(messages, channel, *, images=()):
+            payload = json.loads(messages[1]['content'])
+            page_id = payload['target_page']['id']
+            idx = int(page_id[1:])
+            if page_id == 'p0':
+                # Simulate external edit on disk while generation is in flight
+                (source_root / 'style.css').write_text(texts['style.css'] + '\n/* external */\n', encoding='utf-8')
+            return json.dumps({
+                'coverage': {'page_id': page_id, 'component': f'#page{idx}', 'files': ['style.css'],
+                             'summary': 'Style edit', 'consistency': 'OK'},
+                'edits': [{'path': 'style.css', 'old': f'#page{idx} {{ color: #{idx}{idx}{idx}; }}',
+                           'new': f'#page{idx} {{ color: #999; }}'}],
+            })
+
+        monkeypatch.setattr(module, 'chat_with_channel', respond)
+        with pytest.raises(module.HTTPException) as exc:
+            await module.logged_implementation_plan(
+                project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+        assert exc.value.status_code == 409
+        assert 'Source changed while generating' in str(exc.value.detail)
+        assert not module.implementation_plan_file(project_id).exists()
+
+    asyncio.run(exercise())
+
+
+def test_implementation_job_status_reports_heartbeat_without_writing_disk(tmp_path, monkeypatch):
+    async def exercise():
+        monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
+        project_id = 'heartbeat-ro-test'
+        project_dir = tmp_path / 'data' / 'projects' / project_id
+        project_dir.mkdir(parents=True)
+        marker = project_dir / 'implementation-job.json'
+        marker.write_text('{"id":"t1","status":"running"}', encoding='utf-8')
+        before = (marker.stat().st_mtime_ns, marker.read_bytes())
+
+        monkeypatch.setattr(module, 'project_record', lambda pid: {'id': pid})
+        plan_file = module.implementation_plan_file(project_id)
+        progress = {plan_file: {'status': 'running', 'completed': 3, 'total': 8, 'active': 3}}
+        monkeypatch.setattr(module, 'implementation_progress', progress)
+        blocker = asyncio.Event()
+        task = asyncio.create_task(blocker.wait())
+        jobs_map = {module.implementation_job_key(project_id): task}
+        monkeypatch.setattr(module, 'implementation_jobs', jobs_map)
+        try:
+            status = await module.implementation_job_status(project_id)
+            assert status['status'] == 'running'
+            assert status['alive'] is True
+            assert isinstance(status['heartbeat_at'], str) and status['heartbeat_at']
+            assert status['completed'] == 3 and status['active'] == 3
+            # Read-only endpoint must not mutate files or the backing progress dict
+            assert 'alive' not in progress[plan_file]
+            assert (marker.stat().st_mtime_ns, marker.read_bytes()) == before
+        finally:
+            blocker.set()
+            await task
+
+    asyncio.run(exercise())

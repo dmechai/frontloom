@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, confirmedImplementationScopes, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=103';
-import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=103';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=104';
+import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=104';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, imageURL, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=103';
-import {reviewBriefVersion} from './review.js?v=103';
+  renderArtifacts} from './design.js?v=104';
+import {reviewBriefVersion} from './review.js?v=104';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -140,7 +140,7 @@ function renderImplementationPlan(proposal, facts) {
   $('planModelSettings').hidden = textReady && issue?.kind !== 'model';
   implementationText('planCommandHelp', next || tr('将按上方已核对的范围生成待人工审阅的方案。', 'Generate a proposal for human review from the scope and inputs above.'));
   implementationText('planGenerate', generatingPlan ? tr('正在生成实现方案…', 'Generating proposal…') : issue ? tr('重试生成实现方案', 'Retry proposal generation') : proposal ? tr('重新生成实现方案', 'Regenerate proposal') : tr('生成实现方案', 'Generate implementation proposal'));
-  implementationText('planError', issue ? implementationPlanError(issue.kind) : '');
+  implementationText('planError', issue ? implementationPlanError(issue.kind, issue.detail) : '');
   updateImplementationPlanTask(proposal);
   $('planResult').hidden = !proposal;
   if (!proposal) return;
@@ -168,20 +168,25 @@ function updateImplementationPlanTask(proposal) {
       : proposal && !ws.implementationGenerationIssue ? tr('方案已生成，可查看代码差异。', 'Proposal generated. The code diff is available.') : '');
 }
 
-function implementationPlanError(kind) {
-  return {
+function implementationPlanError(kind, detail = '') {
+  const base = {
     interrupted: tr('代码生成已中断，请核对后重新生成。','Code generation interrupted. Review and retry.'),
     legacy_plan: tr('保留有旧版方案，但缺少差异或校验记录，请重新生成。','Legacy proposal lacks review data. Regenerate it.'),
     complete: tr('上次写回已完成，请验证项目。','Last write completed. Verify the project.'),
     write_interrupted: tr('写回结果不明，请逐文件核对后再操作。','Write result uncertain. Check files first.'),
     cancelled: tr('已停止，可重新生成。','Stopped. You can regenerate.'),
-    unknown: tr('暂时无法确认后台任务状态。请先查询任务；已选范围仍保留。', 'The background task could not be verified. Check its status first. Your selected scope is kept.'),
+    unknown: tr('连续多次未能连接到后台服务，任务可能仍在后台运行。请先点击「查询后台任务」确认或恢复；已选范围仍保留。', 'Could not reach the background service after several retries; the task may still be running. Check background task status first. Your selected scope is kept.'),
     material: tr('生成依据已变更或无法访问。请从接入或材料来源重新核对，再重试。', 'An input changed or could not be accessed. Recheck Setup and the input views, then retry.'),
     model: tr('文本模型未能处理生成请求。请核对渠道和图片输入能力后重试。', 'The text model could not process the request. Check its channel and image-input support, then retry.'),
     format: tr('服务返回的方案无法读取。请稍后重新生成；已有方案仍可查看。', 'The returned proposal could not be read. Try generating again later. Any previous proposal is still available.'),
     access: tr('部署服务拒绝了生成或查询请求。请让管理员核对该接口的访问规则。', 'The deployment rejected proposal generation or lookup. Ask the administrator to check access to the endpoint.'),
     service: tr('方案生成未完成。请检查服务连接后重试。', 'Proposal generation did not complete. Check the service connection and retry.'),
   }[kind] || tr('方案生成失败。请检查材料和文本模型后重试。', 'Generation failed. Check the inputs and text model, then retry.');
+  const trimmed = typeof detail === 'string' ? detail.trim().split(/\n+/)[0] : '';
+  if (trimmed && !['unknown', 'cancelled', 'interrupted', 'legacy_plan', 'complete', 'write_interrupted', 'format'].includes(kind)) {
+    return `${base} ${trimmed}`;
+  }
+  return base;
 }
 
 $('planScopeChoice').onchange = () => {
@@ -497,7 +502,7 @@ function renderImplementationReview(proposal) {
   $('implementationReviewControls').classList.toggle('hidden', !hasReviewContent);
   implementationText('implementationReviewEmpty', noChanges ? tr('此方案没有文件变更。', 'This proposal has no file changes.')
     : loading ? tr('正在加载文件列表…', 'Loading the file list…')
-      : issue ? implementationPlanError(issue.kind)
+      : issue ? implementationPlanError(issue.kind, issue.detail)
         : tr('暂无可审阅的代码方案。请返回实现方案与代码计划生成方案。', 'No code proposal to review. Return to Implementation proposal and code plan to generate one.'));
   const opened = proposal ? implementationOpened.get(proposal) || new Set() : new Set();
   if (proposal) implementationOpened.set(proposal, opened);
@@ -739,12 +744,29 @@ async function withImplementationProgress(message, action, operation = 'generate
       }
       return;
     }
+    if (state?.status === 'reconnecting') {
+      implementationText('implementationProgressText', tr(
+        `网络暂时波动，正在重试确认后台任务状态（${state.retries}/${state.maxRetries}）…`,
+        `Connection interrupted; rechecking background task (${state.retries}/${state.maxRetries})…`,
+      ));
+      updateImplementationPlanTask();
+      return;
+    }
+    if (state?.status === 'stopping') {
+      implementationText('implementationProgressText', tr('正在停止生成方案…', 'Stopping proposal generation…'));
+      updateImplementationPlanTask();
+      return;
+    }
     if (state && Number.isFinite(state.total) && state.total > 0 && Number.isFinite(state.completed) && state.completed >= 0 && state.completed <= state.total) {
       meter.max = state.total;
       meter.value = state.completed;
       const active = Number.isFinite(state.active) ? state.active : 0;
       const activeText = tr(` · 进行中 ${active} 页`, ` · ${active} in progress`);
-      const eta = state.eta_seconds != null ? tr(` · 预计还需约 ${Math.ceil(state.eta_seconds / 60)} 分钟`, ` · about ${Math.ceil(state.eta_seconds / 60)} min remaining`) : tr(' · 正在估算剩余时间', ' · estimating remaining time');
+      const eta = state.completed >= state.total
+        ? tr(' · 正在汇总校验最终方案', ' · finalizing proposal')
+        : state.eta_seconds != null
+          ? tr(` · 预计还需约 ${Math.max(1, Math.ceil(state.eta_seconds / 60))} 分钟`, ` · about ${Math.max(1, Math.ceil(state.eta_seconds / 60))} min remaining`)
+          : tr(' · 正在估算剩余时间', ' · estimating remaining time');
       implementationText('implementationProgressText', tr(`${message} 已完成 ${state.completed}/${state.total} 页${activeText}${eta}`, `${message} ${state.completed}/${state.total} pages complete${activeText}${eta}`));
       updateImplementationPlanTask();
     }
@@ -790,7 +812,8 @@ async function withImplementationProgress(message, action, operation = 'generate
   try {
     return await action(update);
   } catch (error) {
-    if (!stopConfirmed) outcome = error.writeOutcome === 'partial_failure' ? 'partial_failure' : 'failed';
+    if (error?.kind === 'cancelled') outcome = 'cancelled';
+    else if (!stopConfirmed) outcome = error.writeOutcome === 'partial_failure' ? 'partial_failure' : 'failed';
     throw error;
   } finally {
     finished = true;
@@ -863,22 +886,42 @@ function verifyImplementationResult(proposal) {
   return proposal;
 }
 
+const IMPLEMENTATION_POLL_INTERVAL_MS = 2000;
+const IMPLEMENTATION_POLL_MAX_UNAVAILABLE = 6;
+
 async function waitForImplementation(owner, onProgress) {
   let unavailable = 0;
-  for (let attempt = 0; ws.project === owner && attempt < 300; attempt++) {
-    const state = await implementationJobStatus(owner.id).catch(() => undefined);
+  // Poll as long as the backend reports an active task/heartbeat; never hard-cap total attempts.
+  while (ws.project === owner) {
+    let state;
+    try {
+      state = await implementationJobStatus(owner.id);
+    } catch (error) {
+      if (ws.project !== owner) return;
+      if ([401, 403, 404].includes(error?.status)) throw error;
+      state = undefined;
+    }
     if (ws.project !== owner) return;
     if (state?.status === 'ready') return verifyImplementationResult(state.proposal);
-    if (state?.status === 'failed') throw new Error(typeof state.detail === 'string' ? state.detail : '');
-    if (state?.status === 'cancelled') throw new DOMException('Generation stopped by user.', 'AbortError');
+    if (state?.status === 'failed') {
+      const detail = typeof state.detail === 'string' ? state.detail : '';
+      throw Object.assign(new Error(detail), {detail, backendFailed: true});
+    }
+    if (state?.status === 'cancelled') throw implementationJobError('cancelled');
+    if (state?.status === 'interrupted') throw implementationJobError('interrupted');
     if (state?.status === 'idle') throw implementationJobError('service');
-    if (state?.status === 'running') {
+    if (state?.status === 'running' || state?.status === 'stopping') {
       unavailable = 0;
       onProgress?.(state);
-    } else if (++unavailable >= 3) throw implementationJobError('unknown');
-    await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise(resolve => setTimeout(resolve, IMPLEMENTATION_POLL_INTERVAL_MS));
+      continue;
+    }
+    unavailable += 1;
+    if (unavailable >= IMPLEMENTATION_POLL_MAX_UNAVAILABLE) throw implementationJobError('unknown');
+    onProgress?.({status: 'reconnecting', retries: unavailable, maxRetries: IMPLEMENTATION_POLL_MAX_UNAVAILABLE});
+    const retryDelay = Math.min(5000, IMPLEMENTATION_POLL_INTERVAL_MS + unavailable * 500);
+    await new Promise(resolve => setTimeout(resolve, retryDelay));
   }
-  throw implementationJobError('unknown');
 }
 
 async function restoreImplementation(id, manual = false) {
@@ -893,14 +936,21 @@ async function restoreImplementation(id, manual = false) {
     if (ws.project !== owner || ws.implementation !== previous) return;
     if (['interrupted','legacy_plan','complete','cancelled','write_interrupted'].includes(result?.status)) throw implementationJobError(result.status);
     if (['partial_failure','write_failed'].includes(result?.status)) throw implementationJobError('write_interrupted');
-    if (result?.status === 'failed') throw new Error(typeof result.detail === 'string' ? result.detail : '');
+    if (result?.status === 'failed') {
+      const detail = typeof result.detail === 'string' ? result.detail : '';
+      throw Object.assign(new Error(detail), {detail, backendFailed: true});
+    }
     if (result?.status === 'idle') {
       ws.implementationGenerationIssue = manual ? {id, kind: 'service'} : undefined;
       return;
     }
-    if (!['ready', 'running'].includes(result?.status)) throw implementationJobError('unknown');
+    if (!['ready', 'running', 'stopping'].includes(result?.status)) throw implementationJobError('unknown');
     const proposal = result.status === 'ready' ? verifyImplementationResult(result.proposal) : await withImplementationProgress(
-      tr('正在查询后台生成任务…', 'Checking the background generation job…'), update => waitForImplementation(owner, update),
+      tr('正在查询后台生成任务…', 'Checking the background generation job…'),
+      update => {
+        update(result);
+        return waitForImplementation(owner, update);
+      },
     );
     if (ws.project !== owner || !proposal || ws.implementation !== previous) return;
     if (!previous || !proposal.token || previous.token !== proposal.token) {
@@ -913,7 +963,8 @@ async function restoreImplementation(id, manual = false) {
     if (ws.project !== owner) return;
     if (!manual && [403, 404].includes(error.status)) return;
     const kind = implementationFailureKind(error);
-    ws.implementationGenerationIssue = {id, kind: kind === 'access' && manual || !error.kind && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name) ? 'unknown' : kind};
+    const resolvedKind = kind === 'access' && manual || !error.kind && !error.backendFailed && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name) ? 'unknown' : kind;
+    ws.implementationGenerationIssue = {id, kind: resolvedKind, detail: error.detail || error.message || ''};
   } finally {
     if (ws.implementationLookup === lookup) ws.implementationLookup = undefined;
     renderHandoff();
@@ -968,8 +1019,9 @@ $('planGenerate').onclick = async () => {
       return;
     }
     const kind = ws.project === owner ? implementationFailureKind(error) : 'unknown';
-    ws.implementationGenerationIssue = {id, kind};
-    notice($('implementationFeedback'), implementationPlanError(kind));
+    const detail = error.detail || error.message || '';
+    ws.implementationGenerationIssue = {id, kind, detail};
+    notice($('implementationFeedback'), implementationPlanError(kind, detail));
     updateImplementationControls();
   }
 };
