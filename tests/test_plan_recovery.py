@@ -318,6 +318,7 @@ def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_p
     async def exercise():
         project_id, _, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
         calls_by_page = {'p0': 0, 'p1': 0}
+        first_response = asyncio.Event()
 
         async def respond(messages, channel, *, images=()):
             payload = json.loads(messages[1]['content'])
@@ -325,12 +326,14 @@ def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_p
             calls_by_page[page_id] += 1
             current_css = payload['current_source_after_previous_page_stages']['style.css']
             if page_id == 'p0':
+                first_response.set()
                 return json.dumps({
                     'coverage': {'page_id': 'p0', 'component': 'root', 'files': ['style.css'],
                                  'summary': 'Update brand token', 'consistency': 'OK'},
                     'edits': [{'path': 'style.css', 'old': ':root { --brand: #111; }', 'new': ':root { --brand: #222; }'}],
                 })
             if calls_by_page['p1'] == 1:
+                await first_response.wait()
                 # First concurrent draft deliberately conflicts with p0's shared :root edit
                 return json.dumps({
                     'coverage': {'page_id': 'p1', 'component': 'root', 'files': ['style.css'],
@@ -359,20 +362,26 @@ def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_p
     asyncio.run(exercise())
 
 
-def test_shared_file_unresolvable_conflict_returns_409_without_writing(tmp_path, monkeypatch):
+def test_shared_file_invalid_rebase_exhausts_retries_returns_502_without_writing(tmp_path, monkeypatch):
     async def exercise():
-        project_id, source_root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
+        project_id, source_root, texts, pages, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
+        for page in pages:
+            page['evidence'] = []  # app.js is context only; conflicts must still be caught.
+        first_response = asyncio.Event()
+        prior_on_p1 = []
 
         async def respond(messages, channel, *, images=()):
             payload = json.loads(messages[1]['content'])
             page_id = payload['target_page']['id']
             if page_id == 'p0':
+                first_response.set()
                 return json.dumps({
                     'coverage': {'page_id': 'p0', 'component': 'app', 'files': ['app.js'],
                                  'summary': 'Add helper', 'consistency': 'OK'},
                     'edits': [{'path': 'app.js', 'old': 'const shared = true;', 'new': 'const shared = true;\nconst mergedToken = 1;'}],
                 })
-            # Both initial concurrent draft and rebase introduce a duplicate const syntax collision after merge
+            await first_response.wait()
+            prior_on_p1.append([p['page_id'] for p in payload['prior_pages_applied']])
             return json.dumps({
                 'coverage': {'page_id': 'p1', 'component': 'app', 'files': ['app.js'],
                              'summary': 'Also declare mergedToken', 'consistency': 'OK'},
@@ -386,11 +395,170 @@ def test_shared_file_unresolvable_conflict_returns_409_without_writing(tmp_path,
                 project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
         # Rebase runs against updated staged app.js and catches the duplicate const SyntaxError
         assert exc.value.status_code == 502
+        assert prior_on_p1 == [[], *[['p0']] * 4]
         assert 'mergedToken' in str(exc.value.detail)
         assert not module.implementation_plan_file(project_id).exists()
         assert (source_root / 'app.js').read_text(encoding='utf-8') == texts['app.js']
 
     asyncio.run(exercise())
+
+
+def _proposal(pid, *edits):
+    return json.dumps({
+        'coverage': {'page_id': pid, 'component': pid, 'summary': 'Update ' + pid,
+                     'files': list(dict.fromkeys(edit['path'] for edit in edits)), 'consistency': 'OK'},
+        'edits': edits,
+    })
+
+
+async def _run_dag(monkeypatch, project_id, respond):
+    monkeypatch.setattr(module, 'chat_with_channel', respond)
+    async with asyncio.timeout(10):
+        return await module.logged_implementation_plan(
+            project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+
+
+def test_mixed_dag_serial_panel_parallel_appends_and_root_last(tmp_path, monkeypatch):
+    project_id, _, texts, pages, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 8)
+    pages[0]['path'] = '/'
+    pages[2].update(path='/#details', panelId='page1')
+    for page in pages:
+        page['evidence'] = ['index.html', 'style.css']
+    owners = module.implementation_source_owners(texts, pages)
+    paths = {p['id']: module.page_implementation_paths(texts, p, owners) for p in pages}
+    edges, deps, depth = module.build_page_conflict_dag(texts, pages, paths, owners)
+    assert deps[0] == set(range(1, 8)) and deps[2] == {1}
+    assert edges[1] == [0, 2] and depth[1] == 2
+    assert all(not deps[i] for i in range(3, 8))
+    calls = []
+    parallel = asyncio.Event()
+    anchor = '<section id="page1">'
+
+    async def respond(messages, channel, *, images=()):
+        payload = json.loads(messages[1]['content'])
+        pid = payload['target_page']['id']
+        calls.append(pid)
+        prior = [p['page_id'] for p in payload['prior_pages_applied']]
+        edits = [{'path': 'style.css', 'op': 'append', 'new': f'.{pid} {{ display: grid; }}'}]
+        if pid == 'p1':
+            await parallel.wait()
+            edits.append({'path': 'index.html', 'old': anchor + 'Page 1', 'new': anchor + 'Updated'})
+        elif pid == 'p3':
+            parallel.set()
+        elif pid == 'p2':
+            assert 'p1' in prior and anchor + 'Updated' in payload['current_source_after_previous_page_stages']['index.html']
+            edits.append({'path': 'index.html', 'old': anchor, 'new': '<section id="page1" hidden>'})
+        elif pid == 'p0':
+            assert prior == [f'p{i}' for i in range(1, 8)]
+        return _proposal(pid, *edits)
+
+    asyncio.run(_run_dag(monkeypatch, project_id, respond))
+    assert sorted(calls) == [f'p{i}' for i in range(8)]
+    files = json.loads(module.implementation_plan_file(project_id).read_text())['files']
+    assert '<section id="page1" hidden>Updated' in files['index.html']['after']
+    assert files['style.css']['after'].splitlines()[-8:] == [f'.p{i} {{ display: grid; }}' for i in range(8)]
+
+
+def test_waiting_page_snapshots_only_when_slot_opens(tmp_path, monkeypatch):
+    project_id, _, _, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(module, 'PLAN_GENERATION_CONCURRENCY', 3)
+    release = asyncio.Event()
+
+    async def respond(messages, channel, *, images=()):
+        payload = json.loads(messages[1]['content'])
+        pid = payload['target_page']['id']
+        if pid in ('p1', 'p2'):
+            await release.wait()
+        if pid == 'p3':
+            release.set()
+            assert [p['page_id'] for p in payload['prior_pages_applied']] == ['p0']
+            assert '.p0 {' in payload['current_source_after_previous_page_stages']['style.css']
+        return _proposal(pid, {'path': 'style.css', 'op': 'append', 'new': f'.{pid} {{ color: red; }}'})
+
+    asyncio.run(_run_dag(monkeypatch, project_id, respond))
+
+
+@pytest.mark.parametrize('cancel', [False, True])
+def test_dag_drains_running_pages_and_skips_queue(tmp_path, monkeypatch, cancel):
+    project_id, _, _, _, progress = _setup_shared_plan_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(module, 'PLAN_GENERATION_CONCURRENCY', 2)
+    started, exited = set(), set()
+    ready = asyncio.Event()
+
+    async def respond(messages, channel, *, images=()):
+        pid = json.loads(messages[1]['content'])['target_page']['id']
+        started.add(pid)
+        if len(started) == 2:
+            ready.set()
+        try:
+            await ready.wait()
+            if not cancel and pid == 'p0':
+                raise RuntimeError('generation failed')
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            exited.add(pid)
+
+    async def exercise():
+        task = asyncio.create_task(_run_dag(monkeypatch, project_id, respond))
+        await asyncio.wait_for(ready.wait(), 5)
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+            await task
+        assert started == exited == {'p0', 'p1'}
+        path = module.implementation_plan_file(project_id)
+        assert progress[path]['active'] == 0 and not path.exists()
+
+    asyncio.run(exercise())
+
+
+def test_rebase_crossing_append_boundary_returns_409(tmp_path, monkeypatch):
+    project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 2)
+    calls = []
+    first_response = asyncio.Event()
+    rule = '#page1 { color: #111; }'
+    added = '.added { color: red; }'
+
+    async def respond(messages, channel, *, images=()):
+        payload = json.loads(messages[1]['content'])
+        pid = payload['target_page']['id']
+        calls.append(pid)
+        if pid == 'p0':
+            first_response.set()
+            return _proposal(pid, {'path': 'style.css', 'old': '--brand: #111;', 'new': '--brand: #222;'},
+                             {'path': 'style.css', 'op': 'append', 'new': added})
+        await first_response.wait()
+        old = '--brand: #111;'
+        if payload['prior_pages_applied']:
+            # Unique in the staged draft, but cannot safely replace across ordered chunks.
+            old = rule + '\n' + added
+            assert old in payload['current_source_after_previous_page_stages']['style.css']
+        return _proposal(pid, {'path': 'style.css', 'old': old, 'new': old.replace('#111', '#333')})
+
+    with pytest.raises(module.HTTPException) as exc:
+        asyncio.run(_run_dag(monkeypatch, project_id, respond))
+    assert exc.value.status_code == 409 and 'style.css' in exc.value.detail
+    assert calls.count('p1') == 2 and calls.count('p0') == 1
+    assert not module.implementation_plan_file(project_id).exists()
+    assert (root / 'style.css').read_text() == texts['style.css']
+
+
+def test_retry_sends_diagnostic_not_large_rejected_json(tmp_path, monkeypatch):
+    project_id, _, _, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
+    calls = []
+
+    async def respond(messages, channel, *, images=()):
+        calls.append(messages)
+        if len(calls) == 1:
+            return _proposal('p0', {'path': 'index.html', 'old': 'missing', 'new': 'REJECTED' * 5000})
+        assert messages[:2] == calls[0]
+        assert 'REJECTED' not in str(messages) and len(str(messages[2:])) < 1500
+        assert 'index.html' in json.loads(messages[2]['content'])['rejected']
+        return _proposal('p0', {'path': 'index.html', 'old': 'Page 0', 'new': 'Updated'})
+
+    asyncio.run(_run_dag(monkeypatch, project_id, respond))
+    assert len(calls) == 2
 
 
 def test_shared_file_external_modification_during_generation_returns_409(tmp_path, monkeypatch):

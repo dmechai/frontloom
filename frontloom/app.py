@@ -3258,7 +3258,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
         initial_ready=len(ready_queue),
     )
 
-    in_flight: dict[asyncio.Task, int] = {}
+    in_flight: dict[asyncio.Task, tuple[int, dict[str, int]]] = {}
     all_spawned: set[asyncio.Task] = set()
     first_error: BaseException | None = None
     error_event = asyncio.Event()
@@ -3273,29 +3273,31 @@ async def logged_implementation_plan(project_id, text_channel, row):
             first_error = exc
             error_event.set()
             for sibling in list(all_spawned):
-                if sibling is not done_task and not sibling.done():
+                if sibling is not done_task and not sibling.done() and not sibling.cancelling():
                     sibling.cancel()
 
     def _launch_ready() -> None:
-        while ready_queue and first_error is None:
+        while ready_queue and first_error is None and len(in_flight) < PLAN_GENERATION_CONCURRENCY:
             idx = ready_queue.pop(0)
             page = pages[idx]
             design = designs[idx]
             page_source_snapshot = {name: staged[name] for name in paths_by_page[page["id"]]}
+            # The draft already sees these edits. Only later commits can race it.
+            span_offsets = {name: len(modified_spans[name]) for name in page_source_snapshot if name in modified_spans}
             prior_snapshot = [coverage_by_index[k] for k in sorted(coverage_by_index)]
             task = asyncio.create_task(run_page(idx, page, design, page_source_snapshot, prior_snapshot))
             task.add_done_callback(_on_node_done)
-            in_flight[task] = idx
+            in_flight[task] = (idx, span_offsets)
             all_spawned.add(task)
 
     try:
         _launch_ready()
         while in_flight:
             done, _ = await asyncio.wait(in_flight.keys(), return_when=asyncio.FIRST_COMPLETED)
-            completed_pairs = sorted(((in_flight.pop(t), t) for t in done), key=lambda pair: pair[0])
             if first_error is not None:
                 raise first_error
-            for idx, task in completed_pairs:
+            for task in sorted(done, key=lambda t: in_flight[t][0]):
+                idx, span_offsets = in_flight.pop(task)
                 if first_error is not None:
                     raise first_error
                 page = pages[idx]
@@ -3310,7 +3312,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                         full_originals=full_originals,
                         staged=staged,
                         modified_spans=modified_spans,
-                        check_original_overlap=True,
+                        span_offsets=span_offsets,
                         page_index=idx,
                         full_bases=full_bases,
                         staged_appends=staged_appends,
@@ -3338,7 +3340,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
                             waiter.cancel()
                             await asyncio.gather(waiter, return_exceptions=True)
                     if first_error is not None:
-                        if not rebase_task.done():
+                        if not rebase_task.done() and not rebase_task.cancelling():
                             rebase_task.cancel()
                         await asyncio.gather(rebase_task, return_exceptions=True)
                         raise first_error
@@ -3412,13 +3414,16 @@ async def logged_implementation_plan(project_id, text_channel, row):
                     in_degree[succ] -= 1
                     if in_degree[succ] == 0:
                         ready_queue.append(succ)
-                if ready_queue:
-                    ready_queue.sort(key=lambda node: (-downstream_depth[node], node))
-                    _launch_ready()
+            # Merge the entire completed batch before taking any new snapshots.
+            if ready_queue:
+                ready_queue.sort(key=lambda node: (-downstream_depth[node], node))
+                _launch_ready()
     finally:
         pending_tasks = [task for task in all_spawned if not task.done()]
         for task in pending_tasks:
-            task.cancel()
+            # A second cancellation can interrupt a sibling's async cleanup.
+            if not task.cancelling():
+                task.cancel()
         if all_spawned:
             await asyncio.gather(*all_spawned, return_exceptions=True)
 

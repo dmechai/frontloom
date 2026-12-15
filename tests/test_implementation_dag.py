@@ -1,5 +1,8 @@
 import hashlib
 import json
+from copy import deepcopy
+
+import pytest
 
 from frontloom import implementation_excerpt as excerpt
 from frontloom import implementation_html as html
@@ -110,6 +113,104 @@ def test_append_chunks_merge_by_page_order_not_completion_order(tmp_path):
     final = full_sources[name]
     assert final.index('function page0') < final.index('function page1') < final.index('function page2')
     assert staged[name] == final
+
+
+def test_context_only_scripts_do_not_serialize_independent_panels():
+    source = {'app.js': 'boot();', 'core.js': 'init();'}
+    pages = [{'id': name, 'path': '/' + name} for name in ('orders', 'billing', 'home')]
+    owners = sources.implementation_source_owners(source, pages)
+    assert not owners
+    paths = {p['id']: sources.page_implementation_paths(source, p, owners) for p in pages}
+    assert all(set(names) == set(source) for names in paths.values())
+    edges, _, _ = sources.build_page_conflict_dag(source, pages, paths, owners)
+    assert edges == {0: [], 1: [], 2: []}
+    # A single statement cannot be isolated. Only the two citing pages must wait.
+    for page in pages[:2]:
+        page['evidence'] = ['app.js']
+    edges, deps, depth = sources.build_page_conflict_dag(source, pages, paths, owners)
+    assert edges == {0: [1], 1: [], 2: []}
+    assert deps[1] == {0} and depth == {0: 1, 1: 0, 2: 0}
+
+
+def test_large_media_rule_keeps_exact_header_body_and_closing_spans():
+    unrelated = ''.join(f'.other-{i} {{ padding: {i}px; }}\n' for i in range(500))
+    target = '.orders-card { display: grid; }'
+    text = '@media (max-width: 720px) {\n' + unrelated + target + '\n' + unrelated + '}'
+    rendered, mode, spans = excerpt.css_page_excerpt_with_spans(
+        text, {'id': 'orders'}, ['<div class="orders-card"></div>'], [],
+    )
+    assert mode == 'target' and len(spans) == 3
+    assert target in rendered and '.other-' not in rendered
+    assert rendered.startswith('@media') and rendered.endswith('}')
+    assert excerpt.split_excerpt_segments(rendered) == [text[start:end] for start, end in spans]
+
+
+def test_hint_line_selects_one_occurrence_or_reports_ambiguity():
+    text = 'first();\nrun();\n' + '\n' * 38 + 'second();\nrun();\n'
+    edit = {'path': 'app.js', 'old': 'run();', 'new': 'stop();', 'hint_line': 42}
+    changes, canonical = sources.resolve_model_edits(json.dumps({'edits': [edit]}), {'app.js': text})
+    assert changes['app.js'] == text.replace('second();\nrun();', 'second();\nstop();')
+    assert text.count(canonical[0]['old']) == 1
+    edit['hint_line'] = 22  # Both hits are inside the inclusive 20-line window.
+    with pytest.raises(sources.EditMatchError) as exc:
+        sources.resolve_model_edits(json.dumps({'edits': [edit]}), {'app.js': text})
+    assert exc.value.kind == 'multiple_matches' and exc.value.candidate_lines == [2, 42]
+
+
+def _transaction(tmp_path, name, text):
+    (tmp_path / name).write_text(text)
+    return dict(root=tmp_path, source_hashes={name: hashlib.sha256(text.encode()).hexdigest()},
+                full_sources={}, full_originals={}, full_bases={}, staged={name: text},
+                staged_appends={}, modified_spans={})
+
+
+def test_overlap_guard_tracks_rebased_writes_after_snapshot(tmp_path):
+    state = _transaction(tmp_path, 'index.html', '<main>one</main>')
+
+    def replace(old, new, **kwargs):
+        sources.merge_page_edits_transactionally(
+            [{'path': 'index.html', 'old': old, 'new': new}], **state, **kwargs,
+        )
+
+    replace('<main>one', '<main>two')
+    offsets = {'index.html': 1}
+    replace('<main>', '<main>nested', check_original_overlap=False)
+    # The original anchor still matches. The concurrent rebase must nevertheless be detected.
+    with pytest.raises(sources.MergeConflictError, match='overlaps'):
+        replace('<main>', '<main hidden>', span_offsets=offsets)
+    assert state['staged']['index.html'] == '<main>nestedtwo</main>'
+    replace('<main>', '<main hidden>', span_offsets={'index.html': 2})
+    assert state['staged']['index.html'] == '<main hidden>nestedtwo</main>'
+
+
+def test_unbalanced_css_rolls_back_replacement_and_append(tmp_path):
+    state = _transaction(tmp_path, 'style.css', '.base { color: red; }')
+    sources.merge_page_edits_transactionally(
+        [{'path': 'style.css', 'op': 'append', 'new': '.first { color: green; }'}], **state,
+    )
+    before = deepcopy(state)
+    with pytest.raises(sources.MergeConflictError, match='Invalid CSS'):
+        sources.merge_page_edits_transactionally([
+            {'path': 'style.css', 'old': 'red', 'new': 'blue'},
+            {'path': 'style.css', 'op': 'append', 'new': '.broken {'},
+        ], page_index=1, **state)
+    assert state == before
+    assert (tmp_path / 'style.css').read_text() == '.base { color: red; }'
+
+
+def test_tail_replace_promoted_and_ordered_with_explicit_append(tmp_path):
+    rule = '.base { color: red; }'
+    state = _transaction(tmp_path, 'style.css', rule)
+    delta = '\n.last { display: grid; }'
+    edit = {'path': 'style.css', 'old': rule, 'new': rule + delta}
+    _, canonical = sources.resolve_model_edits(json.dumps({'edits': [edit]}), state['staged'])
+    assert canonical == [{'path': 'style.css', 'op': 'append', 'new': delta}]
+    sources.merge_page_edits_transactionally([edit], page_index=1, **state)
+    sources.merge_page_edits_transactionally(
+        [{'path': 'style.css', 'op': 'append', 'new': '.first { display: flex; }'}], page_index=0, **state,
+    )
+    assert state['full_bases']['style.css'] == rule
+    assert state['staged']['style.css'].splitlines() == [rule, '.first { display: flex; }', delta.strip()]
 
 
 def test_parse_caches_are_plan_local_and_do_not_share_mutable_state():

@@ -593,6 +593,7 @@ def merge_page_edits_transactionally(
     staged: dict[str, str],
     modified_spans: dict[str, list[tuple[int, int]]],
     check_original_overlap: bool = True,
+    span_offsets: dict[str, int] | None = None,
     page_index: int = 0,
     full_bases: dict[str, str] | None = None,
     staged_appends: dict[str, dict[int, list[str]]] | None = None,
@@ -669,11 +670,12 @@ def merge_page_edits_transactionally(
                 continue
 
         original_text = candidate_originals[name]
-        if check_original_overlap and original_text.count(old) == 1:
+        if original_text.count(old) == 1:
             start = original_text.index(old)
             end = start + len(old)
             prior_spans = modified_spans.get(name, [])
-            if any(start < p_end and p_start < end for p_start, p_end in prior_spans):
+            offset = (span_offsets or {}).get(name, 0)
+            if check_original_overlap and any(start < p_end and p_start < end for p_start, p_end in prior_spans[offset:]):
                 raise MergeConflictError(name, "edit overlaps a region already modified by an earlier page")
             new_spans[name].append((start, end))
 
@@ -1150,6 +1152,8 @@ def build_page_conflict_dag(
         pid_i = pages[i]["id"]
         for j in range(i + 1, n):
             pid_j = pages[j]["id"]
+            # Context-only scripts reach every page. A 'whole' fallback there would
+            # serialize unrelated panels; keep those edits under transaction checks.
             shared_scripts = [
                 name for name in path_sets[i] & path_sets[j]
                 if Path(name).suffix.lower() in _NON_CSS_SCRIPT_SUFFIXES
