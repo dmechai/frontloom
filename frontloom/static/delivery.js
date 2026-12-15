@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, confirmedImplementationScopes, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=105';
-import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=105';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=106';
+import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=106';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, imageURL, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=105';
-import {reviewBriefVersion} from './review.js?v=105';
+  renderArtifacts} from './design.js?v=106';
+import {reviewBriefVersion} from './review.js?v=106';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -15,14 +15,45 @@ const handoffApproval = page => {
 function implementationInputs() {
   const pages = handoffPages();
   return {
-    scope: JSON.stringify([ws.project?.path, ws.project?.analysis?.scope, ws.project?.analysis?.target_page, pages.map(page => page.id).sort()]),
-    designs: JSON.stringify(pages.map(page => [page.id, page.brief_revision, handoffApproval(page)?.id]).sort((a, b) => a[0].localeCompare(b[0]))),
+    scope: JSON.stringify([ws.project?.path || '', ws.project?.analysis?.scope ?? null, ws.project?.analysis?.target_page ?? null, pages.map(page => page.id).sort()]),
+    designs: JSON.stringify([ws.project?.analysis?.shared_revision || '', pages.map(page => [page.id, page.brief_revision, handoffApproval(page)?.id]).sort((a, b) => a[0].localeCompare(b[0]))]),
     pages: pages.map(page => ({title: page.title, path: page.path, revision: page.brief_revision})),
     approved: pages.flatMap(page => {
       const artifact = handoffApproval(page);
       return artifact ? [[page.title, pageDesigns(page.id).indexOf(artifact) + 1]] : [];
     }),
   };
+}
+function proposalInputsFromBasis(basis) {
+  if (!basis || typeof basis !== 'object' || !Array.isArray(basis.pages)) return undefined;
+  const pages = basis.pages.filter(page => page && typeof page === 'object');
+  const pageIds = Array.isArray(basis.page_ids) ? [...basis.page_ids].sort() : pages.map(page => page.id).filter(Boolean).sort();
+  return {
+    scope: JSON.stringify([basis.project_path || '', basis.scope ?? null, basis.target_page ?? null, pageIds]),
+    designs: JSON.stringify([basis.shared_revision || '', pages.map(page => [page.id, page.brief_revision, page.artifact_id]).sort((a, b) => a[0].localeCompare(b[0]))]),
+    pages: pages.map(page => ({title: page.title, path: page.path, revision: page.brief_revision})),
+    approved: pages.flatMap(page => {
+      const index = pageDesigns(page.id).findIndex(artifact => artifact.id === page.artifact_id);
+      return index >= 0 ? [[page.title, index + 1]] : [];
+    }),
+  };
+}
+function resolveRecoveredProposal(proposal, id) {
+  const inputs = proposalInputsFromBasis(proposal.basis);
+  const verification = proposal.verification;
+  let invalid;
+  if (!verification || typeof verification.valid !== 'boolean') {
+    invalid = 'unverified';
+  } else if (!verification.valid) {
+    invalid = verification.reason || 'unverified';
+  } else if (!inputs) {
+    invalid = 'unverified';
+  } else {
+    const current = implementationInputs();
+    if (inputs.scope !== current.scope) invalid = 'scope';
+    else if (inputs.designs !== current.designs) invalid = 'designs';
+  }
+  return {...proposal, projectId: id, inputs, invalid};
 }
 function implementationStageLabel() {
   if (ws.implementationWriteIssue && ws.implementationWriteIssue.id === ws.project?.id) return tr('待核对', 'Needs recheck');
@@ -285,9 +316,10 @@ function updateImplementationControls() {
   implementationCondition('implementationModel', textOk ? 'ready' : 'warning', textOk ? tr('✓ 已配置文本模型。生成需要模型支持图片输入。', '✓ Text model configured. Generation requires image input support.') : tr('未就绪 · 请在模型设置中检查文本模型。', 'Not ready · check the text model in Model settings.'));
   const fresh = proposal?.invalid === 'unverified' ? tr('已恢复后台方案，但无法核实它所依据的确认稿。差异可供参考；写入前须重新生成。', 'The background proposal was recovered, but its design basis could not be verified. You can review it for reference; regenerate before writing.')
     : proposal?.invalid === 'scope' ? tr('改动范围已变更，请重新生成。', 'The scope changed. Generate a new proposal.')
-    : proposal?.invalid === 'designs' || (proposal && remaining.length) ? tr('功能文档或确认稿已变更，请核对后重新生成。', 'Briefs or approved designs changed. Review them and regenerate.')
-      : ['conflict', 'write-result'].includes(proposal?.invalid) ? tr('此次写回未获完整确认。请先核对目标项目中的源码，再重新生成方案。', 'This write was not fully confirmed. Inspect the target source before generating a new proposal.')
-        : tr('写入前由服务器复查源文件及方案是否仍有效。', 'The server rechecks the source and proposal before writing.');
+      : proposal?.invalid === 'source' ? tr('项目源码在方案生成后已变化，请重新生成方案。', 'Project source changed after this proposal was generated. Generate a new proposal.')
+        : proposal?.invalid === 'designs' || (proposal && remaining.length) ? tr('功能文档或确认稿已变更，请核对后重新生成。', 'Briefs or approved designs changed. Review them and regenerate.')
+          : ['conflict', 'write-result'].includes(proposal?.invalid) ? tr('此次写回未获完整确认。请先核对目标项目中的源码，再重新生成方案。', 'This write was not fully confirmed. Inspect the target source before generating a new proposal.')
+            : tr('写入前由服务器复查源文件及方案是否仍有效。', 'The server rechecks the source and proposal before writing.');
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', fresh);
   const generatingProposal = ws.implementationBusy && ws.implementationOperation === 'generate';
   $('planImplementation').disabled = Boolean(planFacts.next);
@@ -295,7 +327,7 @@ function updateImplementationControls() {
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
   implementationText('implementationJobHelp', planFacts.next);
   $('applyImplementation').disabled = !onImplementationReview() || ws.projectConnecting || ws.implementationBusy || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
-  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在应用…', 'Applying…') : tr('确认应用…', 'Confirm application…'));
+  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : tr('写入项目源码…', 'Write to project source…'));
   $('implementationContinueReview').hidden = !proposal;
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
   implementationText('implementationWriteError', writeIssue ? tr(`未能确认本次写回结果：${writeIssue.message}。若部分文件已写入，请先核对目标源码和服务器记录，再决定是否重新生成。`, `Could not confirm this write: ${writeIssue.message}. Some files may have been written. Check the target source and server records before generating again.`) : '');
@@ -306,11 +338,11 @@ function updateImplementationControls() {
       : ws.implementationBusy || ws.projectConnecting ? tr('请等待当前任务结束。', 'Wait for the current task to finish.')
         : !selected.length ? tr('没有选中的内容单元；请在内容单元盘点中勾选目标内容单元。', 'No content units are selected. Select target content units in inventory.')
           : remaining.length ? tr(`还有内容单元未确认最新版设计：${remaining.map(page => page.title).join('、')}。`, `Approve the latest designs for these content units: ${remaining.map(page => page.title).join(', ')}.`)
-            : stale ? tr('方案已过期；请检查状态说明并重新生成。', 'The proposal is stale. Check the status and regenerate it.')
+            : stale ? tr('方案已过期；请查看上方原因说明并重新生成。', 'The proposal is stale. Check the reason above and regenerate it.')
               : !proposal ? tr('尚无待写入方案；先生成并审阅代码差异。', 'There is no proposal to apply. Generate and review a code diff first.')
                 : !proposal.token || !writePaths.length ? tr('无法核实写回标识或文件范围，暂不能写回。', 'The write identifier or file scope could not be verified. Writing is unavailable.')
-                  : unresolvedConflictCount ? tr(`还有 ${unresolvedConflictCount} 项设计冲突，可在「检查结果」中查看，也可直接确认写回。`, `${unresolvedConflictCount} design conflict(s) remain. You can review them under Check results or confirm the write as is.`)
-                    : tr('当前项目已有写入权限。打开确认对话框不会写入。', 'This project has write access. Opening the confirmation dialog does not write files.');
+                  : unresolvedConflictCount ? tr(`还有 ${unresolvedConflictCount} 项设计冲突，可在「检查结果」中查看，也可直接点击「写入项目源码…」确认写回。`, `${unresolvedConflictCount} design conflict(s) remain. You can review them under Check results or click “Write to project source…” to confirm write-back.`)
+                    : tr('当前项目已有写入权限。点击「写入项目源码…」会先打开确认弹窗，确认后才会写入文件。', 'This project has write access. Clicking “Write to project source…” opens a confirmation dialog before writing files.');
   implementationText('implementationWriteHelp', writeHelp);
   $('implementationWriteHelp').dataset.state = $('applyImplementation').disabled ? 'blocked' : 'ready';
   $('applyImplementation').title = writeHelp;
@@ -664,7 +696,23 @@ function renderHandoff() {
   if (proposal) implementationText('implementationApproval', !basis ? tr('方案所用确认稿未能核实', 'Proposal design basis not verified') : proposal.invalid ? tr('以上为旧方案的依据', 'Previous proposal basis') : '');
   else if (selected.length && approved === selected.length) implementationText('implementationApproval', '');
   renderImplementationReview(proposal);
-  $('deployImplementation').classList.toggle('hidden', !ws.implementationReceipt?.deployment_token);
+  const deployInfo = ws.project?.deployment;
+  const deployEnabled = deployInfo
+    ? Boolean(deployInfo.enabled)
+    : ws.config?.deployment_enabled !== false && Boolean(ws.implementationReceipt?.deployment_token);
+  const canDeploy = Boolean(deployEnabled && ws.implementationReceipt?.deployment_token);
+  const deployReason = deployInfo?.reason || (ws.config?.deployment_enabled === false ? 'disabled' : deployEnabled ? 'ready' : 'unknown');
+  const deployState = !ws.project ? 'neutral' : canDeploy ? 'ready' : deployEnabled ? 'pending' : 'disabled';
+  const deployText = !ws.project ? ''
+    : canDeploy ? tr('部署状态：已支持在线部署，可点击下方「重新部署当前项目」触发发布。', 'Deployment: ready. Click “Redeploy current project” below to trigger a deployment.')
+      : deployEnabled ? (ws.implementationReceipt
+        ? tr('部署状态：本次写回记录未包含部署凭据，请重新写回源码后再触发部署。', 'Deployment: this write receipt has no deployment token. Write to source again to enable redeployment.')
+        : tr('部署状态：写回源码完成后，此处将显示「重新部署当前项目」按钮。', 'Deployment: the “Redeploy current project” button will appear here after writing changes to source.'))
+        : deployReason === 'worker_unavailable' ? tr('部署状态：当前环境部署服务未就绪（缺少部署队列目录），暂不可在线部署。', 'Deployment: the deployment worker is unavailable in this environment.')
+          : deployReason === 'project_not_configured' ? tr('部署状态：当前项目未配置在线部署入口，写回源码后请在目标项目中手动验证或发布。', 'Deployment: not configured for this project. Verify or deploy in the target project after writing.')
+            : tr('部署状态：当前环境未启用在线部署，写回源码后请按环境流程手动验证或发布。', 'Deployment: disabled in this environment. Verify or publish manually after writing to source.');
+  implementationCondition('implementationDeployStatus', deployState, deployText);
+  $('deployImplementation').classList.toggle('hidden', !canDeploy);
   $('deployImplementation').disabled = Boolean(ws.deploymentJob);
   $('implementationReceiptDetails').classList.toggle('hidden', !ws.implementationReceipt);
   const {at, files: receiptFiles, pages: receiptPages} = ws.implementationReceipt ?? {};
@@ -955,10 +1003,13 @@ async function restoreImplementation(id, manual = false) {
       },
     );
     if (ws.project !== owner || !proposal || ws.implementation !== previous) return;
+    const recovered = resolveRecoveredProposal(proposal, id);
     if (!previous || !proposal.token || previous.token !== proposal.token) {
-      ws.implementation = {...proposal, projectId: id, inputs: undefined, invalid: 'unverified'};
+      ws.implementation = recovered;
       ws.implementationView = 'diff';
       ws.implementationFile = 0;
+    } else if (recovered.invalid && !previous.invalid) {
+      previous.invalid = recovered.invalid;
     }
     ws.implementationGenerationIssue = undefined;
   } catch (error) {
@@ -1006,7 +1057,9 @@ $('planGenerate').onclick = async () => {
       },
     );
     if (ws.project !== owner || !result) return;
-    ws.implementation = {...result, projectId: id, inputs};
+    const verifiedInputs = proposalInputsFromBasis(result.basis) || inputs;
+    const invalid = result.verification && result.verification.valid === false ? (result.verification.reason || 'unverified') : undefined;
+    ws.implementation = {...result, projectId: id, inputs: verifiedInputs, invalid};
     ws.implementationRecoveryEnabled = false;
     ws.implementationView = 'diff';
     ws.implementationFile = 0;

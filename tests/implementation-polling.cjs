@@ -108,7 +108,7 @@ const env = vm.createContext({
   $, ws, views,
   conflictErrors: new WeakMap(),
   confirmedImplementationScopes: new Map([[project.id, JSON.stringify([project.path, 'selected', undefined, ['p1']])]]),
-  onImplementationReview: () => false,
+  onImplementationReview: () => true,
   implementationOpened: new WeakMap(),
   relayReady: () => false,
   notice: (el, msg) => { el.textContent = msg; el.classList.remove('hidden'); },
@@ -143,7 +143,9 @@ const env = vm.createContext({
     querySelectorAll: () => [],
   },
   location: {hash: '#implementation'},
-  Date: {now: () => clock, parse: Date.parse},
+  Date: class MockDate extends Date {
+    static now() { return clock; }
+  },
   AbortSignal: {timeout: ms => ({ms})},
   DOMException,
   setInterval: () => 1,
@@ -248,6 +250,94 @@ const validProposal = {
     err => err.kind === 'cancelled',
   );
   assert.equal(stopStep, 3);
+
+  // 6. 后台恢复带完整 basis 且服务端验证通过 -> 解锁「写入项目源码…」主按钮且展示依据
+  const verifiedBasis = {
+    basis: 'hash-1',
+    project_path: project.path,
+    scope: 'selected',
+    target_page: null,
+    shared_revision: '',
+    source_version: 'src-v1',
+    page_ids: ['p1'],
+    designs: ['a1'],
+    pages: [{id: 'p1', title: '首页', path: '/', brief_revision: 'r1', artifact_id: 'a1'}],
+  };
+  ws.implementation = undefined;
+  ws.implementationGenerationIssue = undefined;
+  env.api = async () => ({
+    status: 'ready',
+    proposal: {...validProposal, token: 'tok-verified', basis: verifiedBasis, verification: {valid: true, reason: null}},
+  });
+  await vm.runInContext('restoreImplementation("proj-1", false)', env);
+  assert.equal(ws.implementation?.token, 'tok-verified');
+  assert.equal(ws.implementation?.invalid, undefined);
+  assert.equal($('applyImplementation').disabled, false);
+  assert.equal($('applyImplementation').textContent, '写入项目源码…');
+  assert.equal($('planResultState').textContent, '待审阅');
+  assert.match($('implementationReviewTarget').textContent, /首页/);
+
+  // 7. 恢复放行后，若前端再改动简报版本 -> 立即拦截并禁用写回按钮
+  project.pages[0].brief_revision = 'r2';
+  vm.runInContext('renderHandoff()', env);
+  assert.equal(ws.implementation?.invalid, 'designs');
+  assert.equal($('applyImplementation').disabled, true);
+  assert.match($('implementationFreshness').textContent, /功能文档或确认稿已变更/);
+  project.pages[0].brief_revision = 'r1';
+
+  // 8. 后台恢复真正过期的方案（scope / designs / source / unverified）-> 准确拦截并禁用写回按钮
+  for (const [reason, pattern] of [
+    ['scope', /改动范围已变更/],
+    ['designs', /功能文档或确认稿已变更/],
+    ['source', /项目源码在方案生成后已变化/],
+    ['unverified', /无法核实它所依据的确认稿/],
+  ]) {
+    ws.implementation = undefined;
+    env.api = async () => ({
+      status: 'ready',
+      proposal: {...validProposal, token: `tok-${reason}`, basis: reason === 'unverified' ? undefined : verifiedBasis, verification: {valid: false, reason}},
+    });
+    await vm.runInContext('restoreImplementation("proj-1", false)', env);
+    assert.equal(ws.implementation?.invalid, reason);
+    assert.equal($('applyImplementation').disabled, true);
+    assert.match($('implementationFreshness').textContent, pattern);
+  }
+
+  // 9. 部署引导状态：环境未启用（8795）vs 部署服务未就绪 vs 已启用写回前 vs 已启用写回后
+  ws.implementationReceipt = undefined;
+  project.deployment = {enabled: false, configured: false, worker_ready: false, reason: 'disabled'};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.equal($('implementationDeployStatus').dataset.state, 'disabled');
+  assert.match($('implementationDeployStatus').textContent, /当前环境未启用在线部署/);
+
+  // 即使历史回执残留旧 token，未启用部署环境下也不得露出部署按钮
+  ws.implementationReceipt = {at: '2026-12-15T12:00:00Z', files: ['index.html'], pages: [{title: '首页'}], deployment_token: 'stale-tok'};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.match($('implementationDeployStatus').textContent, /当前环境未启用在线部署/);
+
+  // 半开状态（队列目录未就绪）
+  project.deployment = {enabled: false, configured: true, worker_ready: false, reason: 'worker_unavailable'};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.match($('implementationDeployStatus').textContent, /部署服务未就绪/);
+
+  // 已启用部署（如 8794）：写回前明确告知写回完成后出现部署按钮
+  ws.implementationReceipt = undefined;
+  project.deployment = {enabled: true, configured: true, worker_ready: true, reason: 'ready'};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.equal($('implementationDeployStatus').dataset.state, 'pending');
+  assert.match($('implementationDeployStatus').textContent, /写回源码完成后，此处将显示「重新部署当前项目」按钮/);
+
+  // 已启用部署：写回成功后展示部署按钮与就绪提示
+  ws.implementationReceipt = {at: '2026-12-15T12:00:00Z', files: ['index.html'], pages: [{title: '首页'}], deployment_token: 'live-tok'};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), false);
+  assert.equal($('deployImplementation').disabled, false);
+  assert.equal($('implementationDeployStatus').dataset.state, 'ready');
+  assert.match($('implementationDeployStatus').textContent, /已支持在线部署/);
 
   console.log('IMPLEMENTATION_POLLING_OK');
 })().catch(error => {

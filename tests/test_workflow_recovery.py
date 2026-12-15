@@ -116,6 +116,123 @@ def test_recover_code_read_only(project, tmp_path, state):
     assert status()['status'] == 'legacy_plan'
 
 
+def test_recover_code_verifies_basis_and_detects_staleness_without_writing_disk(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    source = tmp_path / 'site'
+    source.mkdir()
+    index_html = source / 'index.html'
+    index_html.write_text('<main>Initial</main>\n', encoding='utf-8')
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path / 'data')
+    monkeypatch.setattr(app.settings, 'allowed_project_roots', str(tmp_path))
+    monkeypatch.setattr(app.settings, 'writable_project_roots', str(tmp_path))
+    monkeypatch.setattr(app, 'implementation_jobs', {})
+    monkeypatch.setattr(app, 'implementation_progress', {})
+    monkeypatch.setattr(app, 'source_checks', {})
+
+    pid = app.add_project(app.ProjectInput(path=str(source), writable=True))['id']
+    page_id = 'p1'
+    page = {
+        'id': page_id, 'title': '首页', 'path': '/', 'selected': True,
+        'document': '# 首页简报', 'document_version': 'dv1',
+    }
+    analysis = {'scope': 'selected', 'design_brief': '统一浅色卡片', 'shared_revision': 'sr1'}
+    artifact = {
+        'id': 'art1', 'page_id': page_id, 'filename': 'art1.png', 'approved': True,
+        'reviewed_revision': app.brief_revision(page, analysis['design_brief']),
+        'approval_version': 'av1',
+    }
+    app.store(pid, {'pages': [page], 'artifacts': [artifact], 'analysis': analysis})
+
+    project = app.project_record(pid)
+    source_version = app.checked_source(pid, source)[1]
+    before_hash = sha256(index_html.read_bytes()).hexdigest()
+    basis_summary = app.proposal_basis_summary(project, [artifact], source_version, source)
+    plan_path = app.implementation_plan_file(pid)
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path = job_history.code_file(plan_path)
+
+    base_plan = {
+        'task_id': 'task-1',
+        'token': 'tok-1',
+        'diff': '--- a/index.html\n+++ b/index.html\n@@ -1 +1 @@\n-<main>Initial</main>\n+<main>Updated</main>',
+        'validation': {'checked': ['index.html'], 'skipped': []},
+        'coverage': [{'page_id': page_id, 'title': '首页', 'files': 'index.html'}],
+        'basis': basis_summary['basis'],
+        'basis_summary': basis_summary,
+        'source_version': source_version,
+        'designs': ['art1'],
+        'files': {'index.html': {'before': before_hash, 'after': '<main>Updated</main>\n'}},
+    }
+    project_storage.atomic_text(plan_path, json.dumps(base_plan))
+    job_history.save(record_path, 'task-1', 'ready')
+
+    # 1. 有效 v106 方案恢复：校验放行且只读不写盘
+    before_fs = snapshot(tmp_path)
+    recovered = asyncio.run(app.implementation_job_status(pid))
+    assert recovered['status'] == 'ready'
+    assert recovered['proposal']['verification'] == {'valid': True, 'reason': None}
+    assert recovered['proposal']['basis']['page_ids'] == [page_id]
+    assert recovered['proposal']['basis']['designs'] == ['art1']
+    assert recovered['proposal']['basis']['source_version'] == source_version
+    assert snapshot(tmp_path) == before_fs
+
+    # 2. 兼容 v105 旧落盘（无 basis_summary，仅有 basis/designs/source_version/files）：仍可核验放行且不写盘
+    v105_plan = {k: v for k, v in base_plan.items() if k != 'basis_summary'}
+    project_storage.atomic_text(plan_path, json.dumps(v105_plan))
+    before_fs = snapshot(tmp_path)
+    recovered_v105 = asyncio.run(app.implementation_job_status(pid))
+    assert recovered_v105['proposal']['verification'] == {'valid': True, 'reason': None}
+    assert recovered_v105['proposal']['basis']['pages'][0]['artifact_id'] == 'art1'
+    assert snapshot(tmp_path) == before_fs
+
+    # 恢复完整 plan 以便测试各类过期场景
+    project_storage.atomic_text(plan_path, json.dumps(base_plan))
+
+    # 3. 源码变化 -> 拦截 (reason=source) 且不写盘
+    index_html.write_text('<main>Edited externally</main>\n', encoding='utf-8')
+    before_fs = snapshot(tmp_path)
+    stale_source = asyncio.run(app.implementation_job_status(pid))
+    assert stale_source['proposal']['verification'] == {'valid': False, 'reason': 'source'}
+    assert snapshot(tmp_path) == before_fs
+    index_html.write_text('<main>Initial</main>\n', encoding='utf-8')
+    app.source_checks.clear()
+
+    # 4. 页面范围变化 -> 拦截 (reason=scope) 且不写盘
+    page_b = {'id': 'p2', 'title': '详情', 'path': '/detail', 'selected': True, 'document': '# 详情'}
+    app.store(pid, {'pages': [page, page_b]})
+    before_fs = snapshot(tmp_path)
+    stale_scope = asyncio.run(app.implementation_job_status(pid))
+    assert stale_scope['proposal']['verification'] == {'valid': False, 'reason': 'scope'}
+    assert snapshot(tmp_path) == before_fs
+    app.store(pid, {'pages': [page]})
+
+    # 5. 页面简报或共享方向变化 -> 拦截 (reason=designs) 且不写盘
+    app.store(pid, {'analysis': analysis | {'design_brief': '改为深色主题', 'shared_revision': 'sr2'}})
+    before_fs = snapshot(tmp_path)
+    stale_shared = asyncio.run(app.implementation_job_status(pid))
+    assert stale_shared['proposal']['verification'] == {'valid': False, 'reason': 'designs'}
+    assert snapshot(tmp_path) == before_fs
+    app.store(pid, {'analysis': analysis})
+
+    # 6. 批准稿更换 -> 拦截 (reason=designs) 且不写盘
+    new_artifact = dict(artifact, id='art2', approval_version='av2')
+    app.store(pid, {'artifacts': [artifact | {'approved': False}, new_artifact]})
+    before_fs = snapshot(tmp_path)
+    stale_design = asyncio.run(app.implementation_job_status(pid))
+    assert stale_design['proposal']['verification'] == {'valid': False, 'reason': 'designs'}
+    assert snapshot(tmp_path) == before_fs
+    app.store(pid, {'artifacts': [artifact]})
+
+    # 7. 缺少 basis 的历史方案 -> 拦截 (reason=unverified) 且不写盘
+    legacy_unverified = {k: v for k, v in base_plan.items() if k not in ('basis', 'basis_summary')}
+    project_storage.atomic_text(plan_path, json.dumps(legacy_unverified))
+    before_fs = snapshot(tmp_path)
+    unverified = asyncio.run(app.implementation_job_status(pid))
+    assert unverified['proposal']['verification'] == {'valid': False, 'reason': 'unverified'}
+    assert snapshot(tmp_path) == before_fs
+
+
 def test_refresh_reuse_and_same_timestamp(project, tmp_path, monkeypatch):
     source = tmp_path / 'site'
     source.mkdir()

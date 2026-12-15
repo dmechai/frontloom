@@ -42,8 +42,22 @@ def deployment_recipe(root: Path) -> str | None:
     return None
 
 
+def deployment_status_info(root: Path | None) -> dict[str, object]:
+    from .app import settings
+
+    if not settings.deployment_projects.strip():
+        return {"enabled": False, "configured": False, "worker_ready": False, "reason": "disabled"}
+    if root is None or not deployment_recipe(root):
+        return {"enabled": False, "configured": False, "worker_ready": False, "reason": "project_not_configured"}
+    queue = settings.deployment_queue
+    worker_ready = bool(queue.is_dir() and os.access(queue, os.W_OK | os.X_OK))
+    if not worker_ready:
+        return {"enabled": False, "configured": True, "worker_ready": False, "reason": "worker_unavailable"}
+    return {"enabled": True, "configured": True, "worker_ready": True, "reason": "ready"}
+
+
 def issue_token(root: Path, receipt: dict) -> None:
-    if deployment_recipe(root):
+    if deployment_status_info(root)["enabled"]:
         receipt["deployment_token"] = uuid4().hex
 
 

@@ -331,6 +331,7 @@ def config() -> dict[str, Any]:
         "ai_configured": bool(settings.model_api_key),
         "image_configured": bool(settings.image_model_api_key),
         "channel_configurable": settings.allow_browser_channel,
+        "deployment_enabled": bool(settings.deployment_projects.strip()),
         "default_base_url": settings.model_base_url,
         "default_image_model": settings.image_model,
         "default_text_model": settings.model_name,
@@ -430,7 +431,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     save_projects(projects)
     project = project_record(project_id)
     project['artifacts'] = [artifact_view(a) for a in project.get('artifacts', [])]
-    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "write_access": write_access_status(project, path, source), "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
+    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "write_access": write_access_status(project, path, source), "deployment": deployment.deployment_status_info(path if source["readable"] else None), "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
 
 
 @app.post("/api/projects/{project_id}/access")
@@ -446,7 +447,7 @@ def update_project_access(project_id: str, payload: ProjectAccessInput) -> dict[
     projects[project_id] = project | {"writable": payload.writable}
     save_projects(projects)
     updated = project_record(project_id)
-    return {"id": project_id, **updated, "source_mode": "server", "inventory_job": inventory_status(project_id, updated), "source": source, "write_access": write_access_status(updated, path, source), "pages": [page_view(page, updated.get("analysis", {}).get("design_brief", ""), page_preservation_rules(updated, page)) for page in updated["pages"]]}
+    return {"id": project_id, **updated, "source_mode": "server", "inventory_job": inventory_status(project_id, updated), "source": source, "write_access": write_access_status(updated, path, source), "deployment": deployment.deployment_status_info(path if source["readable"] else None), "pages": [page_view(page, updated.get("analysis", {}).get("design_brief", ""), page_preservation_rules(updated, page)) for page in updated["pages"]]}
 
 
 @app.get("/api/projects/{project_id}")
@@ -469,6 +470,7 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
     if project.get("source_mode") == "scratch":
         return {"id": project_id, **project, "writable": False, "inventory_job": {"status": "not_applicable"},
                 "source_read_status": {"state": "not_applicable"},
+                "deployment": deployment.deployment_status_info(None),
                 "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
                 "source": {"readable": False, "indexed_files": 0},
                 "analysis": project.get("analysis", {}) | {"design_brief_stale": False}}
@@ -495,6 +497,7 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
         "id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project),
         "writable": bool(source["readable"] and project.get("writable") and writable_root(path)),
         "write_access": write_access_status(project, path, source),
+        "deployment": deployment.deployment_status_info(path if source["readable"] else None),
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
         "source": source,
         "analysis": analysis | {"design_brief_stale": bool(not source["readable"] or analysis.get('design_brief') and stale)},
@@ -2828,6 +2831,117 @@ def proposal_basis(project, designs):
         for item in designs]])
 
 
+def proposal_basis_summary(project: dict[str, Any], designs: list[dict[str, Any]], source_version: str = "", root: Path | None = None) -> dict[str, Any]:
+    analysis = project.get("analysis") or {}
+    shared = analysis.get("design_brief") or ""
+    pages_by_id = {page["id"]: page for page in project.get("pages", [])}
+    page_entries = []
+    for item in designs:
+        page = pages_by_id.get(item["page_id"])
+        if not page:
+            continue
+        page_entries.append({
+            "id": page["id"],
+            "title": page.get("title", ""),
+            "path": page.get("path", ""),
+            "brief_revision": brief_revision(page, shared),
+            "artifact_id": item["id"],
+        })
+    return {
+        "basis": proposal_basis(project, designs),
+        "project_path": project.get("path") or (str(root) if root is not None else ""),
+        "scope": analysis.get("scope"),
+        "target_page": analysis.get("target_page"),
+        "shared_revision": analysis.get("shared_revision") or "",
+        "shared_brief_hash": digest(shared),
+        "source_version": source_version or "",
+        "page_ids": sorted(entry["id"] for entry in page_entries),
+        "designs": [item["id"] for item in designs],
+        "pages": page_entries,
+    }
+
+
+def verify_proposal_status(project_id: str, plan_data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """只读核验已落盘方案是否仍与当前范围、简报、批准稿及源码一致。绝不写盘。"""
+    stored_summary = plan_data.get("basis_summary") if isinstance(plan_data.get("basis_summary"), dict) else None
+    if not plan_data.get("basis") or not isinstance(plan_data.get("designs"), list):
+        return {"valid": False, "reason": "unverified"}, stored_summary
+
+    project = project_record(project_id)
+    if project.get("source_mode") == "scratch" or not (project.get("path") or "").strip():
+        return {"valid": False, "reason": "scope"}, stored_summary
+
+    analysis = project.get("analysis") or {}
+    if stored_summary is not None:
+        if stored_summary.get("project_path") and stored_summary.get("project_path") != project.get("path", ""):
+            return {"valid": False, "reason": "scope"}, stored_summary
+        if (analysis.get("scope"), analysis.get("target_page")) != (stored_summary.get("scope"), stored_summary.get("target_page")):
+            return {"valid": False, "reason": "scope"}, stored_summary
+
+    selected_pages = [page for page in project.get("pages", []) if page.get("selected")]
+    selected_ids = sorted(page["id"] for page in selected_pages)
+    plan_page_ids: list[str] | None = None
+    if stored_summary is not None and isinstance(stored_summary.get("page_ids"), list):
+        plan_page_ids = sorted(str(item) for item in stored_summary["page_ids"])
+    elif isinstance(plan_data.get("coverage"), list) and plan_data["coverage"]:
+        ids = [row.get("page_id") for row in plan_data["coverage"] if isinstance(row, dict) and row.get("page_id")]
+        if ids:
+            plan_page_ids = sorted(set(ids))
+    if plan_page_ids is None:
+        artifact_pages = {item.get("id"): item.get("page_id") for item in project.get("artifacts", []) if item.get("id")}
+        mapped = [artifact_pages.get(design_id) for design_id in plan_data["designs"]]
+        if mapped and all(mapped):
+            plan_page_ids = sorted(set(mapped))
+
+    if not selected_pages or (plan_page_ids is not None and selected_ids != plan_page_ids):
+        return {"valid": False, "reason": "scope"}, stored_summary
+
+    approved = {item["page_id"]: item for item in project.get("artifacts", []) if review_is_current(project, item)}
+    if any(page["id"] not in approved for page in selected_pages):
+        return {"valid": False, "reason": "designs"}, stored_summary
+    current_designs = [approved[page["id"]] for page in selected_pages]
+    if plan_data["designs"] != [item["id"] for item in current_designs]:
+        return {"valid": False, "reason": "designs"}, stored_summary
+    if plan_data["basis"] != proposal_basis(project, current_designs):
+        return {"valid": False, "reason": "designs"}, stored_summary
+
+    try:
+        root = permitted_path(project["path"])
+        if plan_data.get("source_version"):
+            actual_source_version = checked_source(project_id, root)[1]
+            if actual_source_version != plan_data["source_version"]:
+                return {"valid": False, "reason": "source"}, stored_summary
+        files = plan_data.get("files") if isinstance(plan_data.get("files"), dict) else {}
+        for name, change in files.items():
+            if not isinstance(change, dict) or not change.get("before"):
+                continue
+            target = implementation_file(root, name)
+            if sha256(target.read_bytes()).hexdigest() != change["before"]:
+                return {"valid": False, "reason": "source"}, stored_summary
+    except (HTTPException, OSError):
+        return {"valid": False, "reason": "source"}, stored_summary
+
+    summary = stored_summary or proposal_basis_summary(project, current_designs, plan_data.get("source_version") or "", root)
+    return {"valid": True, "reason": None}, summary
+
+
+def verify_recovered_proposal(project_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    proposal = result.get("proposal")
+    if not isinstance(proposal, dict):
+        return result
+    plan_path = implementation_plan_file(project_id)
+    plan_data = job_history.read(plan_path) if plan_path.is_file() else {}
+    if plan_data and plan_data.get("token") == proposal.get("token"):
+        verification, basis_summary = verify_proposal_status(project_id, plan_data)
+    else:
+        verification, basis_summary = {"valid": False, "reason": "unverified"}, proposal.get("basis")
+    updated = dict(proposal)
+    updated["verification"] = verification
+    if basis_summary is not None:
+        updated["basis"] = basis_summary
+    return {**result, "proposal": updated}
+
+
 implementation_lock = Lock()
 
 
@@ -3188,6 +3302,7 @@ async def logged_implementation_plan(project_id, text_channel, row):
     validation = validate_implementation(files)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
+    basis_summary = proposal_basis_summary(project, designs, source_version or "", root)
     token = uuid4().hex
     with implementation_lock:
         plan_path = implementation_plan_file(project_id)
@@ -3195,7 +3310,8 @@ async def logged_implementation_plan(project_id, text_channel, row):
         with run_logs.measure('write_ms'):
             project_storage.atomic_text(plan_path, json.dumps({
                 'diff': diff, 'validation': validation,
-                "basis": proposal_basis(project, designs),
+                "basis": basis_summary["basis"],
+                "basis_summary": basis_summary,
                 "source_version": source_version,
                 "token": token, "task_id": task_id, "designs": [item["id"] for item in designs], "files": files,
                 "coverage": coverage_report,
@@ -3207,7 +3323,14 @@ async def logged_implementation_plan(project_id, text_channel, row):
             page_ids = [entry["page_id"] for entry in coverage_report if name in [item.strip() for item in entry["files"].split(",") if item.strip()]]
             implementation_log("proposal_file", file=name, page_ids=page_ids, stage="review_ready", input_bytes=len(source[name].encode("utf-8")), output_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(change["after"].encode("utf-8")).hexdigest())
         implementation_log("plan_completed", elapsed_ms=round((time.monotonic() - plan_started) * 1000), changed_file_count=len(files), coverage_page_count=len(coverage_report), stage="review_ready")
-    return {"token": token, "diff": diff, "validation": validation, "coverage": coverage_report}
+    return {
+        "token": token,
+        "diff": diff,
+        "validation": validation,
+        "coverage": coverage_report,
+        "basis": basis_summary,
+        "verification": {"valid": True, "reason": None},
+    }
 
 
 def implementation_error_advice(detail: str) -> str:
@@ -3390,11 +3513,17 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
         return progress
     task = implementation_jobs.get(implementation_job_key(project_id))
     if task is None:
-        return await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))
+        result = await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))
+        if isinstance(result, dict) and result.get("status") == "ready":
+            result = await asyncio.to_thread(verify_recovered_proposal, project_id, result)
+        return result
     if task.cancelled():
         return progress or {"status": "cancelled"}
     if task.done():
-        return task.result()
+        result = task.result()
+        if isinstance(result, dict) and result.get("status") == "ready":
+            result = await asyncio.to_thread(verify_recovered_proposal, project_id, result)
+        return result
     state = dict(progress or {"status": "running"})
     state.setdefault("status", "running")
     state["alive"] = True

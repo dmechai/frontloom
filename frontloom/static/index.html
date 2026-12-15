@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=105">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=106">
 </head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -691,13 +691,13 @@
   <section class="impl-card write-apply" aria-labelledby="implementationActionsTitle">
     <div class="write-command-row">
       <div><h3 id="implementationActionsTitle"><span aria-hidden="true">▣</span> <span data-en="Write changes to source">准备写回源码</span></h3><p id="implementationWriteScope"></p><p id="implementationWriteHelp" role="status" aria-atomic="true"></p><p data-en="Writing modifies project source files, not just the proposal. You can continue reviewing without writing.">写回会修改项目源码，不是仅保存方案。你也可以继续审阅，不执行写回。</p></div>
-      <div class="write-actions"><button class="primary workspace-control" id="applyImplementation" type="button" disabled aria-haspopup="dialog" aria-controls="implementationConfirm" aria-describedby="implementationWriteScope implementationWriteHelp implementationWriteError">确认应用…</button><button class="quiet impl-action" id="implementationContinueReview" type="button" aria-controls="implementationReview" hidden data-en="Continue reviewing">继续审阅</button></div>
+      <div class="write-actions"><button class="primary workspace-control" id="applyImplementation" type="button" disabled aria-haspopup="dialog" aria-controls="implementationConfirm" aria-describedby="implementationWriteScope implementationWriteHelp implementationWriteError">写入项目源码…</button><button class="quiet impl-action" id="implementationContinueReview" type="button" aria-controls="implementationReview" hidden data-en="Continue reviewing">继续审阅</button></div>
     </div>
     <p id="implementationWriteError" role="alert"></p>
   </section>
   <aside class="write-verify" aria-labelledby="implementationVerifyTitle"><strong id="implementationVerifyTitle"><span aria-hidden="true">ⓘ</span> <span data-en="Verify in the target project">下一步：在目标项目中验证</span></strong><p data-en="Build, test, or run the target project after writing. A write receipt or syntax check does not verify the project.">写回后请在目标项目中构建、测试或运行验证。写回回执和语法检查均不代表项目已验证。</p></aside>
   <section class="impl-card" aria-labelledby="implementationRecordTitle">
-    <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><div id="implementationReceiptDetails" class="hidden"><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></div><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployFeedback" data-en="Redeploy current project">重新部署当前项目</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
+    <h3 id="implementationRecordTitle" data-en="Write receipt and deployment">写回记录与部署</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><div id="implementationReceiptDetails" class="hidden"><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></div><p id="implementationDeployStatus" class="impl-deploy-status" role="status" aria-atomic="true"></p><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployStatus implementationDeployFeedback" data-en="Redeploy current project">重新部署当前项目</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
   </section>
 
   <dialog id="implementationConfirm" aria-labelledby="implementationConfirmTitle" aria-describedby="implementationConfirmHelp implementationConfirmProject">
@@ -826,5 +826,5 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=105"></script>
+<script type="module" src="/static/app.js?v=106"></script>
 </body></html>

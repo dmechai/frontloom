@@ -43,4 +43,7 @@ def recover_code(plan):
         return {'status': 'interrupted'}
     if not data.get('diff') or not data.get('validation'):
         return {'status': 'legacy_plan'}
-    return {'status': 'ready', 'proposal': {key: data.get(key) for key in ('token', 'diff', 'validation', 'coverage')}}
+    proposal = {key: data.get(key) for key in ('token', 'diff', 'validation', 'coverage')}
+    if isinstance(data.get('basis_summary'), dict):
+        proposal['basis'] = data['basis_summary']
+    return {'status': 'ready', 'proposal': proposal}

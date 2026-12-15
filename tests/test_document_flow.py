@@ -94,9 +94,14 @@ def test_docs_controls_and_versions():
     assert html.count('id="draftMissingPageBriefs"') == 1
     assert html.count('id="regenerateAllPageBriefs"') == 1
     assert html.index('id="draftSharedDesignBrief"') < html.index('spec-refinement')
+    assert html.count('id="applyImplementation"') == 1
+    assert html.count('id="deployImplementation"') == 1
+    assert html.count('id="implementationDeployStatus"') == 1
+    assert '>写入项目源码…</button>' in html
+    assert '>确认应用…</button>' not in html
     for file in [static / 'index.html', *static.glob('*.js'), *static.glob('*.css')]:
         source = file.read_text()
-        assert set(re.findall(r'\?v=(\w+)', source)) <= {'105'}
+        assert set(re.findall(r'\?v=(\w+)', source)) <= {'106'}
         assert not any(key in source for key in ('pageDirection', 'batchDirection', 'returnToDraft'))
 
 

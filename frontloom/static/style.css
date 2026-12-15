@@ -2782,6 +2782,10 @@ body[data-workspace-stage='write'] #implementation.implementation-workspace {
 #deployImplementation { color: #fff; background: #176b37; border-color: #176b37; font-weight: 700; box-shadow: 0 3px 10px #176b3730; }
 #deployImplementation:hover { background: #12582e; border-color: #12582e; }
 #deployImplementation:focus-visible { outline: 3px solid #83ad76; outline-offset: 3px; }
+#implementation #implementationDeployStatus:empty { display: none; }
+#implementation #implementationDeployStatus { margin-block-start: 10px; padding: 10px 12px; border: 1px solid var(--fl-line); border-radius: var(--fl-radius); background: var(--fl-canvas); color: var(--fl-ink); font-size: 13px; line-height: 1.5; }
+#implementation #implementationDeployStatus[data-state='ready'] { border-color: #b7dec3; background: var(--fl-green-soft); }
+#implementation #implementationDeployStatus[data-state='disabled'] { border-color: #e4d8ba; background: #fdf8eb; color: #5f4716; }
 .inventory-page-change-notice { margin: 10px 0 0; padding: 11px 14px; border: 1px solid #ead6a1; border-left: 4px solid #c28a22; border-radius: 8px; color: #684d17; background: #fff8e8; font-size: 13px; line-height: 1.55; }
 @media (max-width: 720px) { #workspace { padding-inline: 12px; } #workspace .briefs-workspace { gap: 12px; } }
 
