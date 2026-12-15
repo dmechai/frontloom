@@ -1,0 +1,175 @@
+"""8795 单工作区静态发布。永不执行快照代码，也不使用宿主机部署队列。"""
+import json
+import os
+import re
+import shutil
+import subprocess
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+
+from .project_storage import atomic_text
+
+RECIPE = 'frontloom-8795'
+SOURCE = Path('/host/root/code/frontloom')
+PUBLISH = Path('/app/preview-8795')
+STATIC = Path(__file__).parent / 'static'
+ASSETS = tuple(sorted(p.name for p in STATIC.iterdir() if p.suffix in {'.js', '.css', '.html'}))
+PREFIX = 'frontloom/static/'
+PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Cookie'}
+
+
+def configured():
+    from .app import settings
+    return settings.deployment_projects.strip() == f'{SOURCE}={RECIPE}'
+
+
+def owner(project_id=None):
+    from .app import browser_workspace, settings
+    workspace = browser_workspace.get()
+    return (configured() and settings.isolate_browser_workspaces and workspace
+            and sha256(workspace.encode()).hexdigest() == settings.preview_workspace_sha256
+            and re.fullmatch('[a-f0-9]{12}', settings.preview_project_id)
+            and project_id in (None, settings.preview_project_id))
+
+
+def directory():
+    from .app import settings
+    return PUBLISH / settings.preview_workspace_sha256 / settings.preview_project_id
+
+
+def state():
+    try:
+        data = json.loads((directory() / 'state.json').read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def info(root, project_id, project):
+    from .app import writable_root
+    if root != SOURCE or not owner(project_id) or not project_id:
+        return dict(enabled=False, configured=False, worker_ready=False, reason='project_not_configured')
+    ready = PUBLISH.is_dir() and os.access(PUBLISH, os.W_OK | os.X_OK)
+    writable = bool(project.get('writable') and writable_root(root))
+    result = dict(target='8795', configured=True, enabled=ready and writable, worker_ready=ready,
+                  reason='worker_unavailable' if not ready else 'ready' if writable else 'readonly')
+    receipt = project.get('write_receipt') or {}
+    hashes = receipt.get('preview_hashes')
+    files = receipt.get('files')
+    if receipt and (not receipt.get('deployment_token') or not (
+            isinstance(hashes, dict) and isinstance(files, list) and files
+            and all(isinstance(name, str) and name in hashes for name in files)
+            and set(hashes) <= {PREFIX + name for name in ASSETS})) and writable and ready:
+        result.update(enabled=False, reason='unverified')
+    current = state()
+    if current.get('receipt') and current['receipt'] == identity(receipt):
+        result.update(job=current.get('job'), status=current.get('status'))
+    return result
+
+
+def identity(receipt):
+    return sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()
+
+
+def bind(receipt, changes, previous):
+    # 只信任本工作区真实写回的内容，不能把同目录中其他改动一并带入发布。
+    files = receipt['files']
+    if not files or any(name not in {PREFIX + asset for asset in ASSETS} for name in files):
+        receipt['preview_unsupported'] = True
+        return
+    previous_hashes = (previous or {}).get('preview_hashes')
+    hashes = previous_hashes.copy() if isinstance(previous_hashes, dict) else {}
+    for path in files:
+        hashes[path] = sha256(changes[path]['after'].encode()).hexdigest()
+    receipt.update(preview_hashes=hashes, deployment_token=uuid4().hex)
+
+
+def bundle(root, hashes):
+    """使用一个完整的、受信的前端基线，不把旧版模块拼入新版。"""
+    base = json.loads((Path(__file__).parent / 'preview_base.json').read_text())
+    candidates = [base, {name: sha256((STATIC / name).read_bytes()).hexdigest() for name in ASSETS}]
+    result = {}
+    for name in ASSETS:
+        path = root / PREFIX / name
+        if path.resolve() != path or not path.is_file() or path.stat().st_size > 4_000_000:
+            raise ValueError('invalid asset')
+        data = path.read_bytes()
+        digest = sha256(data).hexdigest()
+        candidates = [c for c in candidates if hashes.get(PREFIX + name, c.get(name)) == digest]
+        if not candidates:
+            raise ValueError('unverified asset')
+        result[name] = data.decode('utf-8')
+    html = result['index.html']
+    if not all(ref in html for ref in ('/static/app.js?v=', '/static/style.css?v=')):
+        raise ValueError('missing entry')
+    return result
+
+
+def publish(root, project_id, project):
+    if not info(root, project_id, project)['enabled']:
+        raise HTTPException(403, '当前工作区、项目或回执未获 8795 发布授权。')
+    receipt = project['write_receipt']
+    key = identity(receipt)
+    prior = state()
+    if prior.get('receipt') == key and prior.get('status') == 'succeeded':
+        return {'job': prior['job']}
+    job = uuid4().hex
+    output = directory() / job
+    record = dict(job=job, receipt=key, active=prior.get('active'), previous=prior.get('previous'), status='failed')
+    # 先原子记录保守结果。即使进程在构建中被终止，下次也只读到失败和旧版本。
+    pointer = directory() / 'state.json'
+    try:
+        atomic_text(pointer, json.dumps(record))
+    except OSError as exc:
+        raise HTTPException(503, '8795 发布目录不可写，未切换版本。') from exc
+    try:
+        assets = bundle(root, receipt['preview_hashes'])
+        output.mkdir(parents=True)
+        for name, text in assets.items():
+            text = re.sub(r'(?<=\.js)\?v=[a-zA-Z0-9]+|(?<=\.css)\?v=[a-zA-Z0-9]+', '?v=' + job, text)
+            if name.endswith('.js') and PREFIX + name in receipt['preview_hashes']:
+                subprocess.run(['node', '--input-type=module', '--check'], input=text.encode(), check=True,
+                               timeout=5, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (output / name).write_text(text, encoding='utf-8')
+        record.update(active=job, previous=prior.get('active'), status='succeeded')
+        atomic_text(pointer, json.dumps(record))
+    except (ValueError, OSError, subprocess.SubprocessError):
+        shutil.rmtree(output, ignore_errors=True)
+    return {'job': job}
+
+
+def status(job):
+    if owner():
+        current = state()
+        if current.get('job') == job:
+            return {'status': current['status']}
+    raise HTTPException(404, 'Deployment not found.')
+
+
+def active():
+    if owner():
+        job = state().get('active')
+        if isinstance(job, str) and re.fullmatch('[a-f0-9]{32}', job):
+            return job
+    return None
+
+
+def home():
+    job = active()
+    if job:
+        try:
+            return HTMLResponse((directory() / job / 'index.html').read_text(), headers=PRIVATE)
+        except OSError:
+            return None
+
+
+def asset(path, version):
+    if path in ASSETS and version and re.fullmatch('[a-f0-9]{32}', version):
+        current = state() if owner() else {}
+        if version in (current.get('active'), current.get('previous')):
+            return FileResponse(directory() / version / path, headers=PRIVATE)
+        raise HTTPException(404, headers=PRIVATE)

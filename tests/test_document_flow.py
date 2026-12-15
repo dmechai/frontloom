@@ -101,7 +101,7 @@ def test_docs_controls_and_versions():
     assert '>确认应用…</button>' not in html
     for file in [static / 'index.html', *static.glob('*.js'), *static.glob('*.css')]:
         source = file.read_text()
-        assert set(re.findall(r'\?v=(\w+)', source)) <= {'106'}
+        assert set(re.findall(r'\?v=(\w+)', source)) <= {'107'}
         assert not any(key in source for key in ('pageDirection', 'batchDirection', 'returnToDraft'))
 
 

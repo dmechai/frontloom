@@ -1,25 +1,25 @@
 import {$, ws, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=106';
+  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=107';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=106';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=106';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=107';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=107';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=106';
-import {renderVersionReview, setReviewFit} from './review.js?v=106';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=107';
+import {renderVersionReview, setReviewFit} from './review.js?v=107';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation} from './delivery.js?v=106';
-import * as briefsView from './briefs.js?v=106';
-import * as designView from './design.js?v=106';
-import * as reviewView from './review.js?v=106';
-import * as deliveryView from './delivery.js?v=106';
-import {publishTestBridge} from './test-bridge.js?v=106';
+  restoreImplementation} from './delivery.js?v=107';
+import * as briefsView from './briefs.js?v=107';
+import * as designView from './design.js?v=107';
+import * as reviewView from './review.js?v=107';
+import * as deliveryView from './delivery.js?v=107';
+import {publishTestBridge} from './test-bridge.js?v=107';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -822,7 +822,7 @@ function openProject(data) {
     $('implementationDeployFeedback').classList.add('hidden');
     ws.implementationReceipt = data.write_receipt;
     ws.deploymentJob = undefined;
-    try { ws.implementationReceipt ??= JSON.parse(localStorage.getItem(`frontloom-write:${data.id}`)); }
+    try { if (data.deployment?.target !== '8795') ws.implementationReceipt ??= JSON.parse(localStorage.getItem(`frontloom-write:${data.id}`)); }
     catch { /* The receipt stays available during this session. */ }
     $('implementationFeedback').classList.add('hidden');
     $('implementationProgress').classList.add('hidden');

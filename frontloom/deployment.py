@@ -9,6 +9,8 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from starlette.routing import Match
 
+from . import preview_deployment as preview, project_storage
+
 
 class ApplyImplementationInput(BaseModel):
     token: str
@@ -42,8 +44,11 @@ def deployment_recipe(root: Path) -> str | None:
     return None
 
 
-def deployment_status_info(root: Path | None) -> dict[str, object]:
+def deployment_status_info(root: Path | None, project_id=None, project=None) -> dict[str, object]:
     from .app import settings
+
+    if preview.RECIPE in settings.deployment_projects:
+        return preview.info(root, project_id, project or {})
 
     if not settings.deployment_projects.strip():
         return {"enabled": False, "configured": False, "worker_ready": False, "reason": "disabled"}
@@ -56,18 +61,30 @@ def deployment_status_info(root: Path | None) -> dict[str, object]:
     return {"enabled": True, "configured": True, "worker_ready": True, "reason": "ready"}
 
 
-def issue_token(root: Path, receipt: dict) -> None:
-    if deployment_status_info(root)["enabled"]:
+def issue_token(root: Path, receipt: dict, project_id=None, project=None, changes=None) -> None:
+    info = deployment_status_info(root, project_id, project)
+    if info.get('target') == '8795':
+        if info['reason'] in ('ready', 'unverified') and changes:
+            preview.bind(receipt, changes, project.get('write_receipt'))
+    elif info['enabled']:
         receipt["deployment_token"] = uuid4().hex
 
 
 def request_deployment(project_id: str, payload: ApplyImplementationInput) -> dict[str, str]:
     from .app import implementation_lock, project_path, project_record, settings
 
+    if preview.RECIPE in settings.deployment_projects:
+        with implementation_lock, project_storage.write_lock():
+            project = project_record(project_id)
+            receipt = project.get('write_receipt') or {}
+            if not payload.token or receipt.get('deployment_token') != payload.token:
+                raise HTTPException(403, '需要本项目当前写回回执的部署凭据。')
+            return preview.publish(project_path(project_id), project_id, project)
+
     project = project_record(project_id)
     recipe = deployment_recipe(project_path(project_id))
-    if (not recipe or not project.get("writable")
-            or project.get("write_receipt", {}).get("deployment_token") != payload.token):
+    if (not recipe or not project.get("writable") or (project.get('write_receipt') or {}).get('preview_hashes')
+            or not payload.token or (project.get("write_receipt") or {}).get("deployment_token") != payload.token):
         raise HTTPException(403, "Deployment is available after a successful write to the configured project.")
     queue = settings.deployment_queue
     job = uuid4().hex
@@ -92,6 +109,8 @@ def deployment_status(job: str) -> dict[str, str]:
 
     if not settings.deployment_projects or not re.fullmatch(r"[0-9a-f]{32}", job):
         raise HTTPException(404, "Deployment not found.")
+    if preview.RECIPE in settings.deployment_projects:
+        return preview.status(job)
     try:
         return {"status": (settings.deployment_queue / job).read_text(encoding="ascii").strip()}
     except FileNotFoundError as exc:

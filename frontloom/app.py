@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     allowed_project_roots: str = "/workspace"
     writable_project_roots: str = ""
     deployment_projects: str = ""
+    preview_project_id: str = ""
+    preview_workspace_sha256: str = ""
     deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
@@ -160,7 +162,7 @@ async def scope_browser_workspace(request: Request, call_next):
     cookie = request.cookies.get("frontloom_workspace", "")
     workspace = cookie if re.fullmatch(r"[a-f0-9]{64}", cookie) else secrets.token_hex(32)
     is_api = request.url.path.startswith("/api/")
-    token = browser_workspace.set(workspace) if is_api else None
+    token = browser_workspace.set(workspace) if is_api or deployment.preview.configured() else None
     try:
         response = await call_next(request)
         if session_id != session_cookie:
@@ -182,10 +184,14 @@ async def scope_browser_workspace(request: Request, call_next):
 
 class VersionedStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
+        from starlette.datastructures import QueryParams
+        query = QueryParams(scope.get("query_string", b""))
+        if deployment.preview.configured():
+            release = deployment.preview.asset(path, query.get('v'))
+            if release is not None:
+                return release
         response = await super().get_response(path, scope)
         if response.status_code == 200:
-            from starlette.datastructures import QueryParams
-            query = QueryParams(scope.get("query_string", b""))
             if query.get("v"):
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             else:
@@ -303,7 +309,11 @@ app.post("/api/models/{capability}")(list_models)
 
 
 @app.get("/")
-def home() -> HTMLResponse:
+def home(request: Request) -> HTMLResponse:
+    if request.query_params.get('workbench') != '1':
+        release = deployment.preview.home()
+        if release is not None:
+            return release
     static = Path(__file__).parent / "static"
     html = (static / "index.html").read_text(encoding="utf-8")
 
@@ -434,7 +444,7 @@ def add_project(payload: ProjectInput) -> dict[str, Any]:
     save_projects(projects)
     project = project_record(project_id)
     project['artifacts'] = [artifact_view(a) for a in project.get('artifacts', [])]
-    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "write_access": write_access_status(project, path, source), "deployment": deployment.deployment_status_info(path if source["readable"] else None), "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
+    return {"id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project), "source": source, "write_access": write_access_status(project, path, source), "deployment": deployment.deployment_status_info(path if source["readable"] else None, project_id, project), "pages": [page_view(page, project.get("analysis", {}).get("design_brief", "")) for page in project["pages"]]}
 
 
 @app.post("/api/projects/{project_id}/access")
@@ -450,7 +460,7 @@ def update_project_access(project_id: str, payload: ProjectAccessInput) -> dict[
     projects[project_id] = project | {"writable": payload.writable}
     save_projects(projects)
     updated = project_record(project_id)
-    return {"id": project_id, **updated, "source_mode": "server", "inventory_job": inventory_status(project_id, updated), "source": source, "write_access": write_access_status(updated, path, source), "deployment": deployment.deployment_status_info(path if source["readable"] else None), "pages": [page_view(page, updated.get("analysis", {}).get("design_brief", ""), page_preservation_rules(updated, page)) for page in updated["pages"]]}
+    return {"id": project_id, **updated, "source_mode": "server", "inventory_job": inventory_status(project_id, updated), "source": source, "write_access": write_access_status(updated, path, source), "deployment": deployment.deployment_status_info(path if source["readable"] else None, project_id, updated), "pages": [page_view(page, updated.get("analysis", {}).get("design_brief", ""), page_preservation_rules(updated, page)) for page in updated["pages"]]}
 
 
 @app.get("/api/projects/{project_id}")
@@ -500,7 +510,7 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
         "id": project_id, **project, "source_mode": "server", "inventory_job": inventory_status(project_id, project),
         "writable": bool(source["readable"] and project.get("writable") and writable_root(path)),
         "write_access": write_access_status(project, path, source),
-        "deployment": deployment.deployment_status_info(path if source["readable"] else None),
+        "deployment": deployment.deployment_status_info(path if source["readable"] else None, project_id, project),
         "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
         "source": source,
         "analysis": analysis | {"design_brief_stale": bool(not source["readable"] or analysis.get('design_brief') and stale)},
@@ -3755,13 +3765,13 @@ def logged_apply(project_id, payload, row):
                 for temporary in pair:
                     if temporary not in rollback_preserve:
                         temporary.unlink(missing_ok=True)
+        files = list(plan["files"])
+        receipt = {"files": files, "pages": plan.get("coverage", []), "at": datetime.now(timezone.utc).isoformat()}
+        deployment.issue_token(root, receipt, project_id, project, plan['files'])
+        store(project_id, {"write_receipt": receipt})
     implementation_jobs.pop(implementation_job_key(project_id), None)
-    files = list(plan["files"])
-    receipt = {"files": files, "pages": plan.get("coverage", []), "at": datetime.now(timezone.utc).isoformat()}
-    deployment.issue_token(root, receipt)
     implementation_progress[plan_path] = {"status": "complete", "stage": "complete", "completed": len(files), "total": len(files), "task_id": task_id}
     implementation_log("write_completed", stage="write", http_status=200, written_file_count=len(files), page_count=len(receipt["pages"]))
-    store(project_id, {"write_receipt": receipt})
     return receipt
 
 

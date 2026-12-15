@@ -1,11 +1,11 @@
 import {$, ws, conflictErrors, confirmedImplementationScopes, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=106';
-import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=106';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=107';
+import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=107';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, imageURL, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=106';
-import {reviewBriefVersion} from './review.js?v=106';
+  renderArtifacts} from './design.js?v=107';
+import {reviewBriefVersion} from './review.js?v=107';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -700,10 +700,18 @@ function renderHandoff() {
   const deployEnabled = deployInfo
     ? Boolean(deployInfo.enabled)
     : ws.config?.deployment_enabled !== false && Boolean(ws.implementationReceipt?.deployment_token);
-  const canDeploy = Boolean(deployEnabled && ws.implementationReceipt?.deployment_token);
+  const selfDeploy = deployInfo?.target === '8795';
+  const canDeploy = Boolean(deployEnabled && ws.implementationReceipt?.deployment_token && (!selfDeploy || ws.implementationReceipt.preview_hashes));
   const deployReason = deployInfo?.reason || (ws.config?.deployment_enabled === false ? 'disabled' : deployEnabled ? 'ready' : 'unknown');
   const deployState = !ws.project ? 'neutral' : canDeploy ? 'ready' : deployEnabled ? 'pending' : 'disabled';
   const deployText = !ws.project ? ''
+    : selfDeploy && !deployInfo.worker_ready ? tr('8795 的持久发布目录尚未就绪，请联系运维。', '8795 release storage is unavailable.')
+    : selfDeploy && deployReason === 'readonly' ? tr('当前项目只读，不能部署到 8795。', 'This project is read-only.')
+    : selfDeploy && ws.implementationReceipt?.preview_unsupported ? tr('写回包含不支持的文件，8795 只能发布前端静态文件。', 'Only frontend assets can be published to 8795.')
+    : selfDeploy && !canDeploy && ws.implementationReceipt ? tr('旧回执缺少部署凭据或文件校验，不能直接发布到 8795。请保留源码，联系运维核验。', 'Legacy receipt lacks authorization or file checks. Keep the source and contact operations.')
+    : selfDeploy && deployInfo.status === 'succeeded' ? tr('已部署。刷新原域名首页查看效果；在原域名打开 /?workbench=1 可返回新版工作台。', 'Published. Refresh the original homepage; use /?workbench=1 for the current workbench.')
+    : selfDeploy && deployInfo.status === 'failed' ? tr('8795 发布失败，未切换版本。请核对快照文件、基线和发布目录后重试。', 'Publish failed. Check the snapshot, baseline and storage, then retry.')
+    : selfDeploy ? (canDeploy ? tr('已写回，可发布到当前工作区的 8795 首页。', 'Ready to publish to this workspace on 8795.') : tr('写回静态文件后可在此部署到 8795。', 'Write frontend assets before deploying to 8795.'))
     : canDeploy ? tr('部署状态：已支持在线部署，可点击下方「重新部署当前项目」触发发布。', 'Deployment: ready. Click “Redeploy current project” below to trigger a deployment.')
       : deployEnabled ? (ws.implementationReceipt
         ? tr('部署状态：本次写回记录未包含部署凭据，请重新写回源码后再触发部署。', 'Deployment: this write receipt has no deployment token. Write to source again to enable redeployment.')
@@ -711,7 +719,9 @@ function renderHandoff() {
         : deployReason === 'worker_unavailable' ? tr('部署状态：当前环境部署服务未就绪（缺少部署队列目录），暂不可在线部署。', 'Deployment: the deployment worker is unavailable in this environment.')
           : deployReason === 'project_not_configured' ? tr('部署状态：当前项目未配置在线部署入口，写回源码后请在目标项目中手动验证或发布。', 'Deployment: not configured for this project. Verify or deploy in the target project after writing.')
             : tr('部署状态：当前环境未启用在线部署，写回源码后请按环境流程手动验证或发布。', 'Deployment: disabled in this environment. Verify or publish manually after writing to source.');
-  implementationCondition('implementationDeployStatus', deployState, deployText);
+  implementationCondition('implementationDeployStatus', selfDeploy && deployInfo.status === 'failed' ? 'warning' : deployState, deployText);
+  $('deployImplementation').textContent = selfDeploy ? tr('重新部署 8795', 'Redeploy 8795') : tr('重新部署当前项目', 'Redeploy current project');
+  $('openDeployment').classList.toggle('hidden', !selfDeploy || deployInfo.status !== 'succeeded');
   $('deployImplementation').classList.toggle('hidden', !canDeploy);
   $('deployImplementation').disabled = Boolean(ws.deploymentJob);
   $('implementationReceiptDetails').classList.toggle('hidden', !ws.implementationReceipt);
@@ -1122,6 +1132,11 @@ $('implementationConfirmApply').onclick = async () => {
     if (ws.project?.id !== projectId) return;
     ws.implementation = undefined;
     ws.implementationReceipt = receipt;
+    if (ws.project.deployment?.target === '8795') {
+      ws.project.deployment.status = undefined;
+      ws.project.deployment.enabled = Boolean(receipt.deployment_token);
+      $('implementationDeployFeedback').classList.add('hidden');
+    }
     try { localStorage.setItem(`frontloom-write:${projectId}`, JSON.stringify(receipt)); }
     catch { /* The receipt stays available during this session. */ }
     renderHandoff();
@@ -1133,16 +1148,32 @@ $('implementationConfirmApply').onclick = async () => {
   }
 };
 $('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
-  if (ws.deploymentJob || !await frontloomConfirm(tr(`重新部署当前项目「${ws.project.name}」？`, `Redeploy the current project “${ws.project.name}”?`))) return;
   const id = ws.project.id;
-  const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: ws.implementationReceipt.deployment_token}));
+  const receipt = ws.implementationReceipt;
+  const selfDeploy = ws.project.deployment?.target === '8795';
+  const prompt = selfDeploy ? tr('将写回的前端发布到本工作区的 8795 首页？', 'Publish this frontend to your 8795 homepage?')
+    : tr(`重新部署当前项目「${ws.project.name}」？`, `Redeploy the current project “${ws.project.name}”?`);
+  if (ws.deploymentJob || !await frontloomConfirm(prompt) || ws.project?.id !== id || receipt !== ws.implementationReceipt) return;
+  const current = () => ws.project?.id === id && ws.implementationReceipt === receipt;
+  const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: receipt.deployment_token})).catch(error => {
+    if (!current()) return {};
+    if (error.status === 409) throw new Error(tr('已有部署处理中，请稍后查看状态。', 'A deployment is in progress.'));
+    throw error;
+  });
+  if (!current()) return;
   ws.deploymentJob = job;
   const feedback = $('implementationDeployFeedback');
   try {
-    for (let attempt = 0; attempt < 300 && ws.project?.id === id; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 2000));
+    for (let attempt = 0; attempt < 300 && current(); attempt++) {
+      if (!selfDeploy || attempt) await new Promise(resolve => setTimeout(resolve, 2000));
       const result = await api(`/deployments/${enc(job)}`).catch(() => null);
-      if (ws.project?.id !== id) return;
+      if (!current()) return;
+      if (selfDeploy && ['succeeded', 'failed'].includes(result?.status)) {
+        ws.project.deployment.status = result.status;
+        feedback.classList.add('hidden');
+        renderHandoff();
+        return;
+      }
       if (result?.status === 'succeeded') {
         notice(feedback, tr('当前项目部署成功。请刷新该项目的访问页面验证效果。', 'Project deployment succeeded. Refresh the project site to verify the result.'));
         return;
@@ -1152,7 +1183,7 @@ $('deployImplementation').onclick = () => run($('deployImplementation'), async (
         ? tr('正在构建新版…', 'Building the new version…')
         : tr('部署处理中，服务重启时可能短暂断开…', 'Deploying. The service may briefly disconnect during restart…'));
     }
-    if (ws.project?.id === id) notice(feedback, tr('部署仍未返回结果，请查看部署服务日志。', 'Deployment status timed out. Check the deployment service logs.'));
+    if (current()) notice(feedback, tr('部署仍未返回结果，请查看部署服务日志。', 'Deployment status timed out. Check the deployment service logs.'));
   } finally {
     if (ws.deploymentJob === job) ws.deploymentJob = undefined;
   }

@@ -339,6 +339,21 @@ const validProposal = {
   assert.equal($('implementationDeployStatus').dataset.state, 'ready');
   assert.match($('implementationDeployStatus').textContent, /已支持在线部署/);
 
+  project.deployment.target = '8795';
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.match($('implementationDeployStatus').textContent, /旧回执/);
+  ws.implementationReceipt.preview_hashes = {'frontloom/static/style.css': 'hash'};
+  project.deployment.status = 'failed';
+  vm.runInContext('renderHandoff()', env);
+  assert.match($('implementationDeployStatus').textContent, /未切换版本/);
+  assert.equal($('deployImplementation').textContent, '重新部署 8795');
+  assert.equal($('openDeployment').classList.contains('hidden'), true);
+  project.deployment.status = 'succeeded';
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('openDeployment').classList.contains('hidden'), false);
+  assert.match($('implementationDeployStatus').textContent, /刷新原域名/);
+
   console.log('IMPLEMENTATION_POLLING_OK');
 })().catch(error => {
   console.error(error);
