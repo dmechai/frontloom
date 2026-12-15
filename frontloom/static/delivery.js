@@ -1,19 +1,122 @@
-import {$, ws, conflictErrors, confirmedImplementationScopes, onImplementationReview,
+import {$, ws, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=110';
-import {briefDrafts, briefKey, specPageState, chooseSpecPage, inventoryBusy} from './inventory.js?v=110';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=111';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=111';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
-  isCurrentApproval, imageURL, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=110';
-import {reviewBriefVersion} from './review.js?v=110';
+  isCurrentApproval, previewImage, pageDesigns, designVersionName,
+  renderArtifacts} from './design.js?v=111';
+import {reviewBriefVersion} from './review.js?v=111';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
   const latest = ws.project?.artifacts.filter(item => item.page_id === page.id).at(-1);
   return latest && isCurrentApproval(latest) ? latest : undefined;
 };
-function implementationInputs() {
-  const pages = handoffPages();
+const targetChoices = new Map();
+let eligibility;
+function selection() {
+  const id = ws.project?.id;
+  if (!targetChoices.has(id)) targetChoices.set(id, {excluded: new Set(), policy: 'include_shared'});
+  return targetChoices.get(id);
+}
+function loadEligibility() {
+  const project = ws.project;
+  if (!project || views.workspace.projectSourceState(project) !== 'readable') return;
+  const key = JSON.stringify([implementationInputs(), handoffPages().map(p => [p.document_stale, !!p.document]), project.writable]);
+  if (eligibility?.project === project && eligibility.key === key) return;
+  const request = eligibility = {project, key};
+  api(`/implementation/${enc(project.id)}/eligibility`).then(result => {
+    if (!Array.isArray(result.pages) || !result.file_owners) throw new Error();
+    request.data = result;
+  }).catch(() => { request.failed = true; }).finally(() => {
+    if (request === eligibility && ws.project === project) updateImplementationControls();
+  });
+}
+function targetFacts() {
+  const inventory = handoffPages();
+  const data = eligibility?.project === ws.project ? eligibility?.data : undefined;
+  const records = new Map((data?.pages || []).map(row => [row.page_id, row]));
+  const allowed = inventory.filter(p => records.get(p.id)?.can_generate && handoffApproval(p) && p.document?.trim() && !p.document_stale);
+  const choice = selection();
+  const pages = allowed.filter(p => !choice.excluded.has(p.id));
+  const ids = new Set(pages.map(p => p.id));
+  const files = Object.entries(data?.file_owners || {}).filter(([, owners]) => ids.size && (!owners.length || owners.some(id => ids.has(id))));
+  const shared = files.filter(([, owners]) => owners.length !== 1);
+  const policy = shared.length ? choice.policy : 'include_shared';
+  const paths = files.filter(([, owners]) => policy === 'include_shared' || (owners.length && owners.every(id => ids.has(id))));
+  const impact = shared.map(([name, owners]) => {
+    const affected = (data.pages || []).filter(p => !ids.has(p.page_id) && (!owners.length || owners.includes(p.page_id)));
+    return `${name} · ${affected.length ? tr('未选页需验证：', 'Verify unselected: ') + affected.map(p => p.title || p.path).join('、') : tr('目标内共享', 'Shared by targets')}`;
+  });
+  return {inventory, records, allowed, pages, shared, paths, policy, impact, loaded: !!data};
+}
+function targetDescription(page, facts) {
+  const record = facts.records.get(page.id);
+  const reasons = {brief_missing_or_stale: tr('简报缺失或过期', 'Missing or stale brief'), brief_expired: tr('简报已更新，需重新确认', 'Reapprove after brief changes'), design_not_approved: tr('未批准，先确认设计稿', 'Design not approved'), source_unreadable: tr('源码不可读', 'Unreadable source'), no_source_files: tr('无可用源码文件', 'No source files'), read_only: tr('只读，不能写回', 'Read only')};
+  const version = handoffApproval(page);
+  return [version ? designVersionName(version) : '', tr('简报 ', 'Brief ') + reviewBriefVersion(page.brief_revision), ...(record?.reasons || []).map(key => reasons[key]), !record && tr('资格未核实', 'Not verified')].filter(Boolean).join(' · ');
+}
+function renderTargets(facts) {
+  const {inventory, allowed, pages, paths, shared, policy, impact, working, loaded} = facts;
+  $('planTargetOption').hidden = !inventory.length;
+  $('retryEligibility').hidden = !eligibility?.failed;
+  $('targetInvert').hidden = allowed.length < 2;
+  for (const id of ['targetAll', 'targetClear', 'targetInvert', 'includeShared', 'pageOnly', 'expandTargets']) $(id).disabled = !!working || !allowed.length;
+  $('planGenerate').hidden = !allowed.length;
+  implementationText('planTargetHelp', !inventory.length ? tr('请先在盘点选入页面。', 'Select pages in Inventory.') : !loaded ? eligibility?.failed ? tr('资格查询失败，请重试。', 'Could not check eligibility. Retry.') : tr('正在核对实现材料…', 'Checking inputs…') : !allowed.length ? tr('暂无可生成页面，请补齐材料并确认设计稿。', 'Complete briefs and approve designs first.') : tr(`已选 ${pages.length} 页 · 跳过 ${inventory.length - allowed.length} 个不可用页面`, `${pages.length} selected · ${inventory.length - allowed.length} unavailable`));
+  const list = $('planTargetPages');
+  const records = facts.records;
+  const rows = inventory.map(page => {
+    const related = Object.entries(eligibility?.data?.file_owners || {}).filter(([, ids]) => !ids.length || ids.includes(page.id));
+    const sharedCount = related.filter(([, ids]) => ids.length !== 1).length;
+    const description = [targetDescription(page, facts), sharedCount && records.has(page.id) && tr(`${sharedCount} 个共享文件`, `${sharedCount} shared files`)].filter(Boolean).join(' · ');
+    return [page.id, page.title, page.path, description, allowed.includes(page), pages.includes(page)];
+  });
+  const signature = JSON.stringify([rows, working]);
+  if (list.dataset.signature !== signature) {
+    list.dataset.signature = signature;
+    const focused = document.activeElement?.value;
+    list.replaceChildren(...rows.map(([id, title, path, description, eligible, checked]) => {
+      const row = node('li', '');
+      const label = node('label', '');
+      const input = node('input', '');
+      input.type = 'checkbox'; input.value = id; input.checked = checked; input.disabled = !eligible || !!working;
+      input.onchange = () => changeTargets(p => p.id === id ? input.checked : !selection().excluded.has(p.id));
+      const copy = node('span', '');
+      copy.append(node('strong', title), node('code', path || ''), node('small', description));
+      label.append(input, copy); row.append(label);
+      return row;
+    }));
+    if (focused) Array.from(list.querySelectorAll('input')).find(item => item.value === focused)?.focus({preventScroll:true});
+  }
+  $('targetImpact').hidden = !shared.length;
+  $('includeShared').checked = policy === 'include_shared';
+  $('pageOnly').checked = policy === 'page_only';
+  implementationText('sharedPreview', impact.join('\n'));
+  implementationText('targetSummary', tr(`已选 ${pages.length} 页，预计涉及 ${paths.length} 个文件，其中 ${paths.filter(([, ids]) => ids.length !== 1).length} 个共享。生成不会写入源码。`, `${pages.length} pages, ${paths.length} possible files including ${paths.filter(([, ids]) => ids.length !== 1).length} shared. No source will be written.`));
+}
+function changeTargets(include) {
+  const facts = implementationPlanFacts();
+  if (facts.working) return;
+  const choice = selection();
+  choice.edited = true;
+  const {excluded} = choice;
+  for (const page of facts.allowed) include(page) ? excluded.delete(page.id) : excluded.add(page.id);
+  updateImplementationControls();
+}
+$('targetAll').onclick = () => changeTargets(() => true);
+$('targetClear').onclick = () => changeTargets(() => false);
+$('targetInvert').onclick = () => changeTargets(p => selection().excluded.has(p.id));
+$('expandTargets').onclick = () => $('planTargetPages').querySelector('input:not(:disabled)')?.focus();
+$('retryEligibility').onclick = () => { eligibility = undefined; loadEligibility(); updateImplementationControls(); };
+$('includeShared').onchange = $('pageOnly').onchange = () => {
+  if (!implementationPlanFacts().working) {
+    selection().edited = true;
+    selection().policy = $('pageOnly').checked ? 'page_only' : 'include_shared';
+  }
+  updateImplementationControls();
+};
+function implementationInputs(pages = handoffPages()) {
   return {
     scope: JSON.stringify([ws.project?.path || '', ws.project?.analysis?.scope ?? null, ws.project?.analysis?.target_page ?? null, pages.map(page => page.id).sort()]),
     designs: JSON.stringify([ws.project?.analysis?.shared_revision || '', pages.map(page => [page.id, page.brief_revision, handoffApproval(page)?.id]).sort((a, b) => a[0].localeCompare(b[0]))]),
@@ -49,16 +152,22 @@ function resolveRecoveredProposal(proposal, id) {
   } else if (!inputs) {
     invalid = 'unverified';
   } else {
-    const current = implementationInputs();
+    const current = implementationInputs(proposalPages(proposal));
     if (inputs.scope !== current.scope) invalid = 'scope';
     else if (inputs.designs !== current.designs) invalid = 'designs';
   }
   return {...proposal, projectId: id, inputs, invalid};
 }
+function proposalPages(proposal) {
+  const ids = proposal?.basis?.page_ids || proposal?.basis?.pages?.map(p => p.id);
+  return handoffPages().filter(p => !ids || ids.includes(p.id));
+}
 function implementationStageLabel() {
+  if (ws.implementationBusy) return ws.implementationOperation === 'write' ? tr('写入中', 'Writing') : tr('生成中', 'Generating');
+  if (ws.implementationRecoveryEnabled) return tr('部分写回，待恢复', 'Partial write');
   if (ws.implementationWriteIssue && ws.implementationWriteIssue.id === ws.project?.id) return tr('待核对', 'Needs recheck');
-  if (ws.implementation) return ws.implementation.invalid ? tr('需重新生成', 'Regeneration needed') : tr('待审阅', 'Awaiting review');
-  if (ws.implementationReceipt) return tr('有写回记录', 'Write recorded');
+  if (ws.implementation) return ws.implementation.invalid ? tr('需重新生成', 'Regeneration needed') : tr('待确认写回', 'Ready to write');
+  if (ws.implementationReceipt) return ws.project?.deployment?.status === 'succeeded' ? tr('已部署', 'Deployed') : tr('已写入 · 待验证', 'Written · verify');
   return tr('未开始', 'Not started');
 }
 const implementationWritePaths = proposal => {
@@ -74,12 +183,12 @@ function implementationCondition(id, state, text) {
   implementationText(id, text);
 }
 function implementationPlanFacts() {
-  const pages = handoffPages();
+  const targets = targetFacts();
+  const {pages} = targets;
   const source = views.workspace.projectSourceState(ws.project);
   const textReady = Boolean(ws.config?.ai_configured || relayReady('text'));
   const imageReady = views.workspace.serverModelConfigured('image') || relayReady('image');
-  const currentScope = implementationInputs().scope;
-  const chosen = Boolean(pages.length && confirmedImplementationScopes.get(ws.project?.id) === currentScope);
+  const chosen = !!pages.length;
   const pending = pages.filter(page => !handoffApproval(page));
   const missing = pages.filter(page => !page.document?.trim());
   const stale = pages.filter(page => page.document?.trim() && page.document_stale);
@@ -90,18 +199,19 @@ function implementationPlanFacts() {
   const next = working || updatingInputs ? tr('请等待当前任务或材料更新结束。', 'Wait for the current task or input update to finish.')
     : issue?.kind === 'unknown' ? tr('请先查询后台任务，再决定是否重试。', 'Check the background task before retrying.')
       : !ws.project ? tr('请先接入项目。', 'Connect a project first.')
-        : !pages.length ? tr('请前往源码盘点与页面范围，选入代表模板。', 'Choose representative templates in Source inventory and page scope.')
-          : !chosen ? tr('请先选择上方的实现目标。', 'Choose the implementation target above.')
+        : ws.implementationRecoveryEnabled ? tr('请先恢复部分写回的文件。', 'Restore the partial write first.')
+        : !chosen ? tr('请选择已确认页面。', 'Select approved pages.')
+        : pages.some(page => !targets.paths.some(([, owners]) => !owners.length || owners.includes(page.id))) ? tr('部分页面没有可改的专属文件，请纳入公共改动或扩大选择。', 'Include shared files or select more pages.')
             : source !== 'readable' ? tr('请前往工作区入口与项目接入，核对服务器目录和源码读取权限。', 'Verify source read access in Workspace and project setup.')
               : missing.length || stale.length ? tr('请补齐或复核页面简报。', 'Complete or review the page briefs.')
                 : pending.length ? tr('请在设计稿版本审阅中批准对应页面的最新版。', 'Approve the latest versions in Design version review.')
                   : !textReady ? tr('生成需要支持图片输入的文本模型。请检查模型设置或联系部署管理员。', 'Generation needs a text model with image-input support. Check Model settings or contact your deployment administrator.') : '';
-  return {pages, source, textReady, imageReady, currentScope, chosen, pending, missing, stale, dirty, issue, working, next};
+  return {...targets, source, textReady, imageReady, chosen, pending, missing, stale, dirty, issue, working: working || updatingInputs, next};
 }
 
 function renderImplementationPlan(proposal, facts) {
   const {pages, source, textReady, imageReady, chosen, pending, missing, stale, dirty, issue, working, next} = facts;
-  const scopeName = pages.length === 1 ? pages[0].title : tr(`盘点入选范围（${pages.length} 个页面）`, `Inventory scope (${pages.length} pages)`);
+  const scopeName = pages.length === 1 ? pages[0].title : tr(`已选 ${pages.length} 页`, `${pages.length} selected`);
   const name = ws.project?.name || ws.project?.path || tr('尚未连接项目', 'No project connected');
   const localizeNames = entries => entries.map(page => page.title).join(tr('、', ', '));
   const readable = source === 'readable';
@@ -109,37 +219,7 @@ function renderImplementationPlan(proposal, facts) {
   const knownWrite = typeof ws.project?.writable === 'boolean';
   const modelLabel = ready => ready ? tr('已配置', 'Configured') : ws.config ? tr('未就绪', 'Not ready') : tr('尚未核实', 'Unverified');
   implementationText('planContext', `${tr('当前项目：', 'Project: ')}${name} · ${tr('实现目标：', 'Target: ')}${chosen ? scopeName : tr('尚未选择', 'Not selected')}`);
-  $('planTargetOption').hidden = !pages.length;
-  $('planScopeChoice').checked = chosen;
-  $('planScopeChoice').disabled = working;
-  implementationText('planScopeName', scopeName);
-  implementationText('planScopeSelection', chosen ? tr('已选择', 'Selected') : tr('待选择', 'Select to confirm'));
-  implementationText('planTargetHelp', pages.length ? tr('生成按盘点中入选的范围提交。', 'Generation uses the scope selected in Inventory.')
-    : inventoryBusy() ? tr('正在等待读取盘点结果。', 'Waiting for inventory results.')
-      : tr('尚无可选目标。请先在盘点中选入代表模板。', 'No targets are available. Select representative templates in Inventory.'));
-  const targetList = $('planTargetPages');
-  const targetSignature = JSON.stringify([ws.project?.id, ws.language, pages.map(page => [page.id, page.title, page.path, specPageState(page), pageDesigns(page.id).at(-1)?.filename, handoffApproval(page)?.id])]);
-  if (targetList.dataset.signature !== targetSignature) {
-    targetList.dataset.signature = targetSignature;
-    targetList.replaceChildren(...pages.map(page => {
-      const row = node('li', '');
-      const artifact = handoffApproval(page) || pageDesigns(page.id).at(-1);
-      if (artifact?.filename) {
-        const image = node('img', '');
-        image.alt = '';
-        image.loading = 'lazy';
-        image.onerror = () => { image.hidden = true; };
-        image.src = imageURL(artifact);
-        row.append(image);
-      }
-      const copy = node('div', '');
-      copy.append(node('strong', page.title));
-      if (page.path) copy.append(node('code', page.path));
-      copy.append(node('small', `${tr('简报', 'Brief')} · ${specPageState(page)[1]}`), node('small', handoffApproval(page) ? tr('设计稿已批准', 'Design approved') : tr('缺少有效批准稿', 'Approved design needed')));
-      row.append(copy);
-      return row;
-    }));
-  }
+  renderTargets(facts);
   const badge = (id, ready, label) => implementationCondition(id, ready ? 'ready' : 'attention', label);
   badge('planTargetState', chosen, chosen ? tr('已选择', 'Selected') : tr('待选择', 'Selection needed'));
   implementationText('planTargetDetail', pages.length ? `${tr('来源为盘点入选记录。', 'From the Inventory selection.')} ${pages.length === 1 && pages[0].path ? `${pages[0].title} · ${pages[0].path}` : localizeNames(pages)}` : tr('请先选入代表模板。', 'Choose representative templates first.'));
@@ -161,7 +241,7 @@ function renderImplementationPlan(proposal, facts) {
   implementationText('planWrite', knownWrite ? views.workspace.projectAccessLabel(ws.project.writable) : tr('尚未核实', 'Unverified'));
   implementationText('planTextModel', modelLabel(textReady));
   implementationText('planImageModel', modelLabel(imageReady));
-  implementationText('planAccessHelp', knownWrite && !ws.project.writable ? tr('只读权限仅限制后续写回。生成方案使用文本模型。', 'Read-only access limits later write-back. Proposal generation uses the text model.') : tr('生成方案使用文本模型。写回需另行审阅和确认。', 'Generation uses the text model. Write-back requires a separate review and confirmation.'));
+  implementationText('planAccessHelp', knownWrite && !ws.project.writable ? tr('只读权限仅限制后续写回。生成方案使用文本模型。', 'Read-only access limits later write-back. Proposal generation uses the text model.') : tr('生成使用文本模型。写回需另行确认。', 'Write-back requires separate confirmation.'));
   const generatingPlan = ws.implementationBusy && ws.implementationOperation === 'generate';
   $('planGenerate').setAttribute('aria-disabled', String(Boolean(next)));
   $('planGenerate').setAttribute('aria-busy', String(generatingPlan));
@@ -169,13 +249,15 @@ function renderImplementationPlan(proposal, facts) {
   $('planCheckJob').hidden = issue?.kind !== 'unknown';
   $('planCheckJob').setAttribute('aria-disabled', String(working));
   $('planModelSettings').hidden = textReady && issue?.kind !== 'model';
-  implementationText('planCommandHelp', next || tr('将按上方已核对的范围生成待人工审阅的方案。', 'Generate a proposal for human review from the scope and inputs above.'));
-  implementationText('planGenerate', generatingPlan ? tr('正在生成实现方案…', 'Generating proposal…') : issue ? tr('重试生成实现方案', 'Retry proposal generation') : proposal ? tr('重新生成实现方案', 'Regenerate proposal') : tr('生成实现方案', 'Generate implementation proposal'));
+  $('planGenerate').disabled = !!next;
+  implementationText('planCommandHelp', next || (ws.project.writable === true && !facts.records.get(pages[0]?.id)?.reasons?.includes('read_only') ? tr('写入前可选看差异，需另行确认。', 'Diff optional. Writing requires confirmation.') : tr('只读项目可生成和导出方案，不可写回。', 'Read only: generate and export only.')));
+  implementationText('planGenerate', generatingPlan ? tr('正在生成代码方案…', 'Generating proposal…') : issue ? tr('重试生成代码方案', 'Retry proposal generation') : proposal ? tr('重新生成代码方案', 'Regenerate proposal') : tr('生成代码方案', 'Generate code proposal'));
   implementationText('planError', issue ? implementationPlanError(issue.kind, issue.detail) : '');
   updateImplementationPlanTask(proposal);
   $('planResult').hidden = !proposal;
   if (!proposal) return;
-  badge('planResultState', !proposal.invalid, proposal.invalid ? tr('仅供参考', 'Reference only') : tr('待审阅', 'Pending review'));
+  badge('planResultState', !proposal.invalid, issue ? tr('上一次方案', 'Previous proposal') : proposal.invalid ? tr('仅供参考', 'Reference only') : tr('已生成', 'Generated'));
+  implementationText('proposalImpact', coverageImpact(proposal.coverage, proposal.validation?.skipped));
   const paths = implementationWritePaths(proposal);
   implementationText('planResultSummary', paths.length ? tr(`差异涉及 ${paths.length} 个可识别文件。`, `The diff lists ${paths.length} identifiable file(s).`) : tr('请进入差异审阅查看原始差异。', 'Open diff review to inspect the original diff.'));
   const basis = proposal.inputs?.pages;
@@ -220,19 +302,14 @@ function implementationPlanError(kind, detail = '') {
   return base;
 }
 
-$('planScopeChoice').onchange = () => {
-  const facts = implementationPlanFacts();
-  if (ws.project && facts.pages.length && !facts.working) confirmedImplementationScopes.set(ws.project.id, facts.currentScope);
-  updateImplementationControls();
-};
+
 $('planDesignLink').onclick = () => {
-  const {pages, pending} = implementationPlanFacts();
-  const page = pending[0] || pages[0];
+  const page = handoffPages().find(item => !handoffApproval(item)) || handoffPages()[0];
   if (page) selectDesignTarget(page.id);
 };
 $('planBriefLink').onclick = event => {
   const {pages, missing, stale, dirty} = implementationPlanFacts();
-  const page = missing[0] || stale[0] || dirty[0] || pages[0];
+  const page = handoffPages().find(item => !item.document?.trim() || item.document_stale) || missing[0] || stale[0] || dirty[0] || pages[0];
   if (!page) return;
   event.preventDefault();
   chooseSpecPage(page.id);
@@ -257,29 +334,68 @@ function unresolvedImplementationConflicts(proposal) {
   return [...pending.values()];
 }
 
+function coverageImpact(coverage, skipped) {
+  const files = new Set(), affected = new Set();
+  for (const row of coverage || []) {
+    for (const [name, kind] of Object.entries(row.file_impact || {})) {
+      if (kind !== 'page_specific') files.add(name);
+      if (kind === 'unknown_shared') affected.add(tr('其他引用页（范围待核对）', 'Other consumers (verify manually)'));
+    }
+    for (const id of row.unselected_page_impacts || []) affected.add(ws.project.pages.find(p => p.id === id)?.title || tr('其他页面', 'Other pages'));
+  }
+  return [files.size && tr('共享文件：', 'Shared files: ') + [...files].join('、'), affected.size && tr('请验证未选页面：', 'Verify unselected pages: ') + [...affected].join('、'), skipped?.length && tr('未自动检查：', 'Not automatically checked: ') + skipped.join('、')].filter(Boolean).join(' · ');
+}
+let shownResult;
+function showWorkStage(proposal, facts, writeIssue) {
+  const written = !proposal && !writeIssue && !ws.implementationRecoveryEnabled && !facts.issue && !!ws.implementationReceipt && ws.implementationOperation !== 'generate';
+  const result = proposal || (written && ws.implementationReceipt);
+  if (shownResult !== result) {
+    shownResult = result;
+    $('targetEditor').open = !result || !!proposal?.invalid;
+    setDiffOpen(!!proposal && onImplementationReview());
+    $('handoff').open = false;
+  }
+  $('handoff').hidden = $('toggleDiff').hidden = !proposal;
+  setDiffOpen(!!proposal && !$('optionalDiff').hidden);
+  $('writeAction').hidden = !proposal && !writeIssue;
+  $('writeOutcome').hidden = !written;
+  $('implementationActivity').hidden = written;
+  $('planContext').dataset.state = written ? 'receipt' : 'selection';
+  if (proposal) implementationText('planContext', `${ws.project.name} · ${$('implementationReviewTarget').textContent}`);
+  if (written) {
+    implementationText('implementationFeedback', '');
+    implementationText('planContext', `${ws.project?.name || ''} · ${implementationStageLabel()}`);
+  }
+  const current = written ? 4 : proposal && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
+  $('implementationFlow').querySelectorAll('li').forEach((item, i) => item.setAttribute('aria-current', i === current ? 'step' : 'false'));
+}
 function updateImplementationControls() {
-  const selected = handoffPages();
-  const remaining = selected.filter(page => !handoffApproval(page));
   const proposal = ws.project && ws.implementation?.projectId === ws.project.id ? ws.implementation : undefined;
+  const selected = proposalPages(proposal);
+  const remaining = selected.filter(page => !handoffApproval(page));
   const unresolvedConflictCount = unresolvedImplementationConflicts(proposal).length;
-  const inputs = implementationInputs();
+  const inputs = implementationInputs(selected);
   if (proposal?.inputs && !proposal.invalid) {
     if (proposal.inputs.scope !== inputs.scope) proposal.invalid = 'scope';
     else if (proposal.inputs.designs !== inputs.designs) proposal.invalid = 'designs';
   }
   const stale = Boolean(proposal?.invalid || (proposal && remaining.length));
   const textOk = Boolean(ws.config?.ai_configured || relayReady('text'));
-  const writable = ws.project?.writable === true;
-  const ready = Boolean(proposal && !stale);
-  const count = ws.project?.source?.indexed_files;
   const planFacts = implementationPlanFacts();
+  const writable = ws.project?.writable === true && !selected.some(p => planFacts.records.get(p.id)?.reasons?.includes('read_only'));
+  const blocked = planFacts.loaded && selected.some(p => !planFacts.records.get(p.id)?.can_generate);
+  const changedTargets = proposal && planFacts.loaded && !stale && (implementationInputs(planFacts.pages).scope !== inputs.scope || (proposal.shared_file_policy && proposal.shared_file_policy !== planFacts.policy));
+  implementationText('targetMismatch', changedTargets ? tr('选择或共享策略已变更，请重新生成后再写回。', 'Targets or sharing policy changed. Regenerate before writing.') : '');
+  const ready = Boolean(proposal && !stale && !blocked && !changedTargets);
+  $('exportDiff').hidden = writable || !proposal?.diff;
+  $('applyImplementation').hidden = !writable;
   const writePaths = implementationWritePaths(proposal);
   const writeIssue = ws.implementationWriteIssue?.id === ws.project?.id ? ws.implementationWriteIssue : undefined;
   const generationIssue = ws.implementationGenerationIssue?.id === ws.project?.id ? ws.implementationGenerationIssue : undefined;
   const loadingProposal = Boolean(ws.implementationLookup && ws.implementationLookup.id === ws.project?.id);
   const state = stale ? ['attention', tr('方案仅供参考', 'Reference only')]
     : ready && !proposal.diff.trim() ? ['idle', tr('无文件变更', 'No file changes')]
-      : ready ? ['idle', tr('待审阅', 'Awaiting review')]
+      : ready ? ['idle', tr('已生成', 'Generated')]
         : loadingProposal ? ['idle', tr('正在读取方案…', 'Loading proposal…')]
           : ['idle', tr('暂无可用方案', 'No proposal available')];
   const basisPages = proposal?.inputs?.pages;
@@ -298,21 +414,14 @@ function updateImplementationControls() {
   implementationText('writeHeaderAccess', `${tr('项目权限：', 'Project access: ')}${$('implementationAccess').textContent}`);
   implementationText('writeHeaderTask', `${tr('后台任务：', 'Background task: ')}${ws.implementationBusy ? ws.implementationOperation === 'write' ? tr('正在处理写回请求', 'Processing write request') : tr('正在生成或查询方案', 'Generating or checking proposal') : tr('无进行中任务', 'No active task')}`);
   implementationText('writeStageStatus', implementationStageLabel());
-  $('implementationModelSettings').hidden = !ws.project || textOk;
   $('implementationState').dataset.state = state[0];
   implementationText('implementationState', state[1]);
-  $('planImplementation').setAttribute('aria-busy', String(ws.implementationBusy && ws.implementationOperation === 'generate'));
   $('applyImplementation').setAttribute('aria-busy', String(ws.implementationBusy && ws.implementationOperation === 'write'));
   $('implementationStaleReview').classList.toggle('hidden', !stale);
   implementationCondition('implementationApproval', selected.length && !remaining.length ? 'ready' : 'warning', !selected.length
     ? tr('待选择 · 请在内容单元盘点中勾选目标内容单元。', 'Content units needed · select target content units in inventory.') : remaining.length
       ? tr(`待确认 · ${remaining.map(page => page.title).join('、')}`, `Approval needed · ${remaining.map(page => page.title).join(', ')}`)
       : tr(`✓ 已确认 ${selected.length}/${selected.length} 个内容单元的最新版`, `✓ Latest designs approved for ${selected.length}/${selected.length} content units`));
-  const link = $('implementationPrerequisiteLink');
-  const needsSetup = !ws.project || count === 0;
-  link.classList.toggle('hidden', !needsSetup && Boolean(selected.length && !remaining.length));
-  link.href = needsSetup ? '#project' : selected.length ? '#design-review' : '#briefs';
-  implementationText('implementationPrerequisiteLink', needsSetup ? tr('前往项目接入', 'Go to Setup') : selected.length ? tr('返回设计审阅', 'Back to Review') : tr('前往内容单元盘点', 'Go to Inventory'));
   implementationCondition('implementationModel', textOk ? 'ready' : 'warning', textOk ? tr('✓ 已配置文本模型。生成需要模型支持图片输入。', '✓ Text model configured. Generation requires image input support.') : tr('未就绪 · 请在模型设置中检查文本模型。', 'Not ready · check the text model in Model settings.'));
   const fresh = proposal?.invalid === 'unverified' ? tr('已恢复后台方案，但无法核实它所依据的确认稿。差异可供参考；写入前须重新生成。', 'The background proposal was recovered, but its design basis could not be verified. You can review it for reference; regenerate before writing.')
     : proposal?.invalid === 'scope' ? tr('改动范围已变更，请重新生成。', 'The scope changed. Generate a new proposal.')
@@ -321,32 +430,30 @@ function updateImplementationControls() {
           : ['conflict', 'write-result'].includes(proposal?.invalid) ? tr('此次写回未获完整确认。请先核对目标项目中的源码，再重新生成方案。', 'This write was not fully confirmed. Inspect the target source before generating a new proposal.')
             : tr('写入前由服务器复查源文件及方案是否仍有效。', 'The server rechecks the source and proposal before writing.');
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', fresh);
-  const generatingProposal = ws.implementationBusy && ws.implementationOperation === 'generate';
-  $('planImplementation').disabled = Boolean(planFacts.next);
-  implementationText('planImplementation', generatingProposal ? tr('正在生成或查询方案…', 'Generating or checking proposal…') : generationIssue ? tr('重试生成代码方案', 'Retry code proposal') : proposal ? tr('重新生成代码方案', 'Regenerate code proposal') : tr('生成代码方案', 'Generate code proposal'));
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
-  implementationText('implementationJobHelp', planFacts.next);
-  $('applyImplementation').disabled = !onImplementationReview() || ws.projectConnecting || ws.implementationBusy || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
+  $('applyImplementation').disabled = planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
   implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : tr('写入项目源码…', 'Write to project source…'));
-  $('implementationContinueReview').hidden = !proposal;
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
   implementationText('implementationWriteError', writeIssue ? tr(`未能确认本次写回结果：${writeIssue.message}。若部分文件已写入，请先核对目标源码和服务器记录，再决定是否重新生成。`, `Could not confirm this write: ${writeIssue.message}. Some files may have been written. Check the target source and server records before generating again.`) : '');
   const writeHelp = !ws.project ? tr('请先连接项目。', 'Connect a project first.')
     : typeof ws.project.writable !== 'boolean' ? tr('尚未确认写权限。可继续查看已有差异。', 'Write permission is unverified. Existing diffs remain available.')
       : !writable ? tr('项目为只读，可继续审阅，但不能写入。', 'This project is read-only. Review is available; writing is disabled.')
+        : changedTargets ? $('targetMismatch').textContent
+        : blocked ? tr('目标材料或源码不可用，请重新检查目标。', 'Check target inputs and source access.')
         : proposal && !proposal.diff.trim() ? tr('此方案没有文件变更。', 'This proposal has no file changes.')
       : ws.implementationBusy || ws.projectConnecting ? tr('请等待当前任务结束。', 'Wait for the current task to finish.')
         : !selected.length ? tr('没有选中的内容单元；请在内容单元盘点中勾选目标内容单元。', 'No content units are selected. Select target content units in inventory.')
           : remaining.length ? tr(`还有内容单元未确认最新版设计：${remaining.map(page => page.title).join('、')}。`, `Approve the latest designs for these content units: ${remaining.map(page => page.title).join(', ')}.`)
             : stale ? tr('方案已过期；请查看上方原因说明并重新生成。', 'The proposal is stale. Check the reason above and regenerate it.')
-              : !proposal ? tr('尚无待写入方案；先生成并审阅代码差异。', 'There is no proposal to apply. Generate and review a code diff first.')
+              : !proposal ? ''
                 : !proposal.token || !writePaths.length ? tr('无法核实写回标识或文件范围，暂不能写回。', 'The write identifier or file scope could not be verified. Writing is unavailable.')
                   : unresolvedConflictCount ? tr(`还有 ${unresolvedConflictCount} 项设计冲突，可在「检查结果」中查看，也可直接点击「写入项目源码…」确认写回。`, `${unresolvedConflictCount} design conflict(s) remain. You can review them under Check results or click “Write to project source…” to confirm write-back.`)
                     : tr('当前项目已有写入权限。点击「写入项目源码…」会先打开确认弹窗，确认后才会写入文件。', 'This project has write access. Clicking “Write to project source…” opens a confirmation dialog before writing files.');
-  implementationText('implementationWriteHelp', writeHelp);
+  implementationText('implementationWriteHelp', changedTargets ? '' : writeHelp);
   $('implementationWriteHelp').dataset.state = $('applyImplementation').disabled ? 'blocked' : 'ready';
   $('applyImplementation').title = writeHelp;
   renderImplementationPlan(proposal, planFacts);
+  showWorkStage(proposal, planFacts, writeIssue);
   return proposal;
 }
 const implementationHunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -535,7 +642,7 @@ function renderImplementationReview(proposal) {
   implementationText('implementationReviewEmpty', noChanges ? tr('此方案没有文件变更。', 'This proposal has no file changes.')
     : loading ? tr('正在加载文件列表…', 'Loading the file list…')
       : issue ? implementationPlanError(issue.kind, issue.detail)
-        : tr('暂无可审阅的代码方案。请返回实现方案与代码计划生成方案。', 'No code proposal to review. Return to Implementation proposal and code plan to generate one.'));
+        : '');
   const opened = proposal ? implementationOpened.get(proposal) || new Set() : new Set();
   if (proposal) implementationOpened.set(proposal, opened);
   const fileTally = files.length && files.every(file => file.name) ? `(${files.length})` : '';
@@ -561,7 +668,10 @@ function renderImplementationReview(proposal) {
   const coverageList = $('implementationCoverageList');
   coverageList.replaceChildren(...coverage.map(page => {
     const item = node('li', '');
-    item.append(node('strong', `${page.title} (${page.component}) · ${page.conflicts?.length ? tr('有设计冲突', 'Design conflicts') : page.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : tr('待验收', 'Awaiting review')}`), node('p', `${page.summary} · ${page.consistency} · ${page.files}`));
+    const component = page.component ? ` (${page.component})` : '';
+    item.append(node('strong', `${page.title}${component} · ${page.conflicts?.length ? tr('有设计冲突', 'Design conflicts') : page.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : tr('待验收', 'Awaiting review')}`));
+    item.append(node('p', [page.summary, page.consistency, page.files, coverageImpact([page])].filter(Boolean).join(' · ')));
+    item.append(node('p', tr('人工验证：对照确认稿核对宽屏和窄屏的列宽、留白及换行。', 'Compare column widths, spacing and wrapping with the approved design on desktop and mobile.')));
     const checks = node('ul', '', 'self-check-results');
     const labels = {shared_contract: tr('共享契约', 'Shared contract'), page_layout: tr('页面布局', 'Page layout'), file_scope: tr('文件范围', 'File scope'), component_reuse: tr('组件复用', 'Component reuse')};
     for (const [key, label] of Object.entries(labels)) {
@@ -603,7 +713,7 @@ ${tr('设计稿表达：', 'Design: ')}${conflict.design || tr('未提供', 'Not
   function showFile(index, resetScroll = false) {
     ws.implementationFile = files[index] ? index : 0;
     const file = validFileList ? files[ws.implementationFile] : undefined;
-    if (file && onImplementationReview() && ws.implementationView === 'diff') opened.add(ws.implementationFile);
+    if (file && !$('optionalDiff').hidden && ws.implementationView === 'diff') opened.add(ws.implementationFile);
     implementationText('implementationFileProgress', file ? tr(`${ws.implementationFile + 1} / ${files.length} · 已打开 ${opened.size} 个文件`, `${ws.implementationFile + 1} / ${files.length} · ${opened.size} file(s) opened`) : '');
     for (const control of list.querySelectorAll('button')) control.setAttribute('aria-pressed', String(Number(control.dataset.implFile) === ws.implementationFile));
     for (const [id, blocked] of [['implementationPrevFile', ws.implementationFile === 0], ['implementationNextFile', ws.implementationFile >= files.length - 1]]) {
@@ -665,19 +775,27 @@ for (const control of $('implementationReviewControls').querySelectorAll('button
   ws.implementationView = control.dataset.implView;
   renderImplementationReview(updateImplementationControls());
 };
-$('implementationContinueReview').onclick = () => {
-  ws.implementationView = 'diff';
-  renderImplementationReview(updateImplementationControls());
-  ($('implementationFileList').querySelector('[aria-pressed="true"]') || $('implementationReview')).focus();
+function setDiffOpen(open) {
+  $('optionalDiff').hidden = !open;
+  $('toggleDiff').setAttribute('aria-expanded', String(open));
+  implementationText('toggleDiff', open ? tr('收起差异', 'Hide diff') : tr('查看差异与检查结果（可选）', 'View diff and checks (optional)'));
+}
+$('toggleDiff').onclick = event => {
+  event.preventDefault();
+  setDiffOpen($('optionalDiff').hidden);
+  if (!$('optionalDiff').hidden) renderImplementationReview(updateImplementationControls());
 };
-$('implementationInputToggle').onclick = () => {
-  const panel = $('implementationInputs');
-  panel.hidden = !panel.hidden;
-  $('implementationInputToggle').setAttribute('aria-expanded', String(!panel.hidden));
+$('exportDiff').onclick = () => {
+  if (!ws.implementation?.diff) return;
+  const link = node('a', '');
+  link.download = 'frontloom.patch';
+  link.href = URL.createObjectURL(new Blob([ws.implementation.diff], {type: 'text/plain'}));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 };
 function renderHandoff() {
   const proposal = updateImplementationControls();
-  const selected = handoffPages();
+  const selected = proposalPages(proposal);
   const approved = selected.filter(handoffApproval).length;
   implementationText('implementationProject', ws.project?.name || tr('未连接项目', 'No project connected'));
   implementationText('implementationPath', ws.project?.path || '—');
@@ -685,17 +803,18 @@ function renderHandoff() {
   implementationText('implementationTargets', selected.length ? selected.map(page => page.path ? `${page.title} · ${page.path}` : page.title).join(tr('、', ', ')) : ws.project?.analysis?.target_page || '—');
   implementationText('handoffIntro', ws.project ? tr(`已确认 ${approved}/${selected.length} 个所选内容单元。方案使用已确认设计稿、功能文档和相关源码片段。生成不会写入项目。`, `${approved}/${selected.length} selected content units approved. The proposal uses approved designs, briefs, and relevant source excerpts. Generating does not write to the project.`) : tr('连接项目并确认所选内容单元的设计稿后，即可在此交接审阅。', 'Connect a project and approve the selected designs to start handoff.'));
   const inputs = $('implementationInputTags');
-  const restoreButtons = [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean);
-  restoreButtons.forEach(button => {
-    button.classList.toggle('hidden', !proposal);
-    button.disabled = !ws.implementationRecoveryEnabled || ws.implementationBusy;
-  });
+  $('restoreWriteBack').classList.toggle('hidden', !ws.implementationRecoveryEnabled);
+  $('restoreWriteBack').disabled = !ws.implementationRecoveryEnabled || ws.implementationBusy;
   const basis = proposal ? proposal.inputs?.approved : implementationInputs().approved;
   const labels = (basis || []).map(([title, version]) => tr(`${title} · 第 ${version} 版`, `${title} · Version ${version}`));
   inputs.replaceChildren(...labels.map(label => node('li', label)));
   if (proposal) implementationText('implementationApproval', !basis ? tr('方案所用确认稿未能核实', 'Proposal design basis not verified') : proposal.invalid ? tr('以上为旧方案的依据', 'Previous proposal basis') : '');
   else if (selected.length && approved === selected.length) implementationText('implementationApproval', '');
   renderImplementationReview(proposal);
+  implementationText('deliveryProjectName', ws.project?.name || '—');
+  implementationText('deliverySourceState', $('implementationRead').textContent);
+  implementationText('deliveryWriteState', $('implementationAccess').textContent);
+  implementationText('deliveryTaskState', $('writeHeaderTask').textContent);
   const deployInfo = ws.project?.deployment;
   const deployEnabled = deployInfo
     ? Boolean(deployInfo.enabled)
@@ -736,6 +855,7 @@ function renderHandoff() {
   const parts = [tr('已收到写回回执', 'Write receipt received'), date, Array.isArray(receiptFiles) ? tr(`回执列出 ${files.length} 个已写入文件`, `${files.length} written file(s) listed`) : tr('回执未列出实际写入文件', 'No written files listed in the receipt')];
   implementationText('implementationReceipt', ws.implementationReceipt ? parts.filter(Boolean).join(' · ') : tr('暂无已确认的写回记录。', 'No confirmed write recorded.'));
   implementationText('implementationReceiptPages', pages.length ? tr(`内容单元：${pages.map(page => page.title).join('、')}`, `Content units: ${pages.map(page => page.title).join(', ')}`) : '');
+  implementationText('receiptImpact', coverageImpact(pages, ws.implementationReceipt?.skipped));
   implementationList('implementationReceiptFiles', files, true);
   const area = $('handoffGrid');
   area.replaceChildren();
@@ -893,10 +1013,6 @@ async function withImplementationProgress(message, action, operation = 'generate
         : outcome === 'partial_failure' ? tr('部分写回失败，请检查受影响的文件。', 'Partial write failure: check the affected files.')
           : tr('写回未完成', 'Write did not complete'));
       ws.implementationRecoveryEnabled = outcome === 'partial_failure';
-      [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean).forEach(button => {
-        button.classList.toggle('hidden', !ws.implementation);
-        button.disabled = !ws.implementationRecoveryEnabled;
-      });
     } else if (operation === 'generate' && outcome === 'cancelled') {
       progress.classList.remove('hidden');
       meter.hidden = true;
@@ -913,17 +1029,21 @@ async function withImplementationProgress(message, action, operation = 'generate
   }
 }
 
-for (const button of [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean)) button.onclick = async () => {
-  if (!ws.project || !await frontloomConfirm(tr('将恢复写回前保存的文件版本。确认继续？', 'Restore the saved pre-write versions of the affected files?'))) return;
-  const buttons = [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean);
-  buttons.forEach(item => { item.disabled = true; });
+$('restoreWriteBack').onclick = async () => {
+  const owner = ws.project;
+  if (!owner || !ws.implementationRecoveryEnabled || !await frontloomConfirm(tr('将恢复写回前保存的文件版本。确认继续？', 'Restore the saved pre-write versions of the affected files?')) || owner !== ws.project) return;
+  $('restoreWriteBack').disabled = true;
   try {
-    await api(`/implementation/${enc(ws.project.id)}/restore`, {method: 'POST'});
-    buttons.forEach(item => { item.classList.add('hidden'); });
-    notice($('implementationFeedback'), tr('已恢复到写回前。', 'Files restored to their pre-write versions.'));
+    await api(`/implementation/${enc(owner.id)}/restore`, {method: 'POST'});
+    if (owner !== ws.project) return;
+    ws.implementationRecoveryEnabled = false;
+    ws.implementationWriteIssue = ws.implementationGenerationIssue = undefined;
+    $('implementationProgress').classList.add('hidden');
+    $('targetEditor').open = true;
+    notice($('implementationFeedback'), tr('已恢复到写回前，请重新生成方案。', 'Files restored. Generate a fresh proposal.'));
   } catch (error) {
-    notice($('implementationFeedback'), error.message || tr('恢复失败，请联系管理员。', 'Restore failed. Contact the administrator.'));
-  } finally { buttons.forEach(item => { item.disabled = false; }); }
+    if (owner === ws.project) notice($('implementationFeedback'), error.message || tr('恢复失败，请联系管理员。', 'Restore failed. Contact the administrator.'));
+  } finally { renderHandoff(); }
 };
 
 function implementationJobStatus(id) {
@@ -998,6 +1118,20 @@ async function restoreImplementation(id, manual = false) {
   try {
     const result = await implementationJobStatus(id);
     if (ws.project !== owner || ws.implementation !== previous) return;
+    if (result?.status === 'complete' && ws.implementationReceipt) {
+      ws.implementation = ws.implementationGenerationIssue = ws.implementationWriteIssue = undefined;
+      return;
+    }
+    if (result?.status === 'partial_failure') {
+      const files = Object.keys(result.recovery_backups || {});
+      ws.implementationRecoveryEnabled = !!files.length;
+      ws.implementationWriteIssue = {id, message: tr('部分写回失败，请核对：', 'Partial write, inspect: ') + files.join('、')};
+      return;
+    }
+    if (result?.stage === 'restored') {
+      notice($('implementationFeedback'), tr('已恢复，请重新生成方案。', 'Restored. Regenerate the proposal.'));
+      return;
+    }
     if (['interrupted','legacy_plan','complete','cancelled','write_interrupted'].includes(result?.status)) throw implementationJobError(result.status);
     if (['partial_failure','write_failed'].includes(result?.status)) throw implementationJobError('write_interrupted');
     if (result?.status === 'failed') {
@@ -1018,6 +1152,11 @@ async function restoreImplementation(id, manual = false) {
     );
     if (ws.project !== owner || !proposal || ws.implementation !== previous) return;
     const recovered = resolveRecoveredProposal(proposal, id);
+    if (!recovered.invalid && !selection().edited) {
+      const selected = proposalPages(recovered);
+      selection().excluded = new Set(handoffPages().filter(p => !selected.includes(p)).map(p => p.id));
+      selection().policy = recovered.shared_file_policy || 'include_shared';
+    }
     if (!previous || !proposal.token || previous.token !== proposal.token) {
       ws.implementation = recovered;
       ws.implementationView = 'diff';
@@ -1046,14 +1185,23 @@ $('planCheckJob').onclick = () => {
 $('planGenerate').onclick = async () => {
   updateImplementationControls();
   const target = ws.project;
-  if (views.workspace.projectSourceState(target) !== 'readable' || document.body.dataset.workspaceStage !== 'write' || onImplementationReview() || $('planGenerate').getAttribute('aria-disabled') === 'true') return;
+  if (views.workspace.projectSourceState(target) !== 'readable' || document.body.dataset.workspaceStage !== 'write' || $('planGenerate').getAttribute('aria-disabled') === 'true') return;
+  const facts = implementationPlanFacts();
+  const inputs = implementationInputs(facts.pages);
+  const options = {page_ids: facts.pages.map(p => p.id), shared_file_policy: facts.policy};
+  const summary = facts.pages.map(p => {
+    const paths = facts.paths.filter(([, owners]) => !owners.length || owners.includes(p.id)).map(([name]) => name);
+    return `${p.title} · ${targetDescription(p, facts)}\n${paths.join('、')}\n${tr('布局复核：列宽、留白与窄屏换行', 'Check widths, spacing and mobile wrapping')}`;
+  }).join('\n');
+  const direction = target.analysis?.design_brief?.trim() ? tr('包含共享设计方向。', 'Shared direction included.') : tr('未设置共享设计方向。', 'Shared direction not set.');
+  const impact = facts.policy === 'page_only' ? tr('仅目标页专属文件，可能无法完整还原。', 'Target-only files may limit fidelity.') : facts.impact.join('\n');
   const send = tr('将所选内容单元的确认稿、功能文档和相关源码片段发送给当前文本模型以生成差异？不会发送整个仓库或写入项目。服务商可能收费。', 'Send the selected content units’ approved designs, briefs, and relevant source excerpts to the current text model to generate a diff? This does not send the whole repository or write to the project. Provider charges may apply.');
   const replace = ws.implementation?.projectId === ws.project.id ? tr('生成成功后，新方案将替换当前审阅方案。', 'If generation succeeds, the new proposal will replace the one under review.') : '';
-  if (!await frontloomConfirm([send, replace].filter(Boolean).join('\n\n'))) return;
-  if (target !== ws.project || views.workspace.projectSourceState(ws.project) !== 'readable') return;
+  if (!await frontloomConfirm([send, summary, direction, impact, replace].filter(Boolean).join('\n\n'))) return;
+  const current = implementationPlanFacts();
+  if (target !== ws.project || current.next || facts.policy !== current.policy || JSON.stringify(inputs) !== JSON.stringify(implementationInputs(current.pages))) return;
   const owner = ws.project;
   const id = owner.id;
-  const inputs = implementationInputs();
   ws.implementationGenerationIssue = undefined;
   $('implementationFeedback').classList.add('hidden');
   implementationText('implementationFeedback', '');
@@ -1062,7 +1210,7 @@ $('planGenerate').onclick = async () => {
       tr('正在并发生成独立页面，并按顺序检查代码方案…', 'Generating independent pages concurrently, then checking proposals in order…'),
       async update => {
         try {
-          await api(`/implementation/${enc(id)}/jobs`, {method: 'POST', signal: AbortSignal.timeout(15000)}, 'text');
+          await api(`/implementation/${enc(id)}/jobs`, {...json('POST', options), signal: AbortSignal.timeout(15000)}, 'text');
         } catch (error) {
           if (!error.status || error.status === 408 || error.status >= 500 && error.status !== 503) throw implementationJobError('unknown');
           throw error;
@@ -1073,12 +1221,13 @@ $('planGenerate').onclick = async () => {
     if (ws.project !== owner || !result) return;
     const verifiedInputs = proposalInputsFromBasis(result.basis) || inputs;
     const invalid = result.verification && result.verification.valid === false ? (result.verification.reason || 'unverified') : undefined;
-    ws.implementation = {...result, projectId: id, inputs: verifiedInputs, invalid};
+    ws.implementationWriteIssue = undefined;
+    ws.implementation = {shared_file_policy: facts.policy, ...result, projectId: id, inputs: verifiedInputs, invalid};
     ws.implementationRecoveryEnabled = false;
     ws.implementationView = 'diff';
     ws.implementationFile = 0;
     renderHandoff();
-    notice($('implementationFeedback'), tr('方案已生成，可逐文件审阅。尚未写入源码。', 'Proposal generated. Review it file by file. No source was written.'));
+    if (document.body.dataset.workspaceStage === 'write') $('planResult').scrollIntoView?.({block: 'nearest'});
   } catch (error) {
     if (ws.project?.id !== id) return;
     if (error.detail === 'source_required' || String(error.detail).includes('Connect a project with readable source')) {
@@ -1099,8 +1248,12 @@ $('applyImplementation').onclick = () => {
   const dialog = $('implementationConfirm');
   if ($('applyImplementation').disabled || !proposal || dialog.open) return;
   ws.implementationConfirmation = proposal;
-  implementationText('implementationConfirmProject', `${ws.project.name || tr('目标项目', 'Target project')} · ${ws.project.path || '—'}`);
-  implementationList('implementationConfirmFiles', implementationWritePaths(proposal), true);
+  const paths = implementationWritePaths(proposal);
+  const names = (proposal.inputs?.pages || proposalPages(proposal)).map(p => p.title || p.path);
+  const impact = coverageImpact(proposal.coverage, proposal.validation?.skipped);
+  implementationText('implementationConfirmProject', [ws.project.name, ws.project.path, tr(`${names.length} 页：`, `${names.length} pages: `) + names.join('、'), impact, tr('服务器将在写入前核对文件版本。', 'File versions will be checked before writing.')].filter(Boolean).join(' · '));
+  implementationText('implementationConfirmApply', tr(`写回 ${paths.length} 个文件`, `Write ${paths.length} files`));
+  implementationList('implementationConfirmFiles', paths, true);
   dialog.showModal();
 };
 $('implementationConfirm').addEventListener('close', () => {
@@ -1134,7 +1287,9 @@ $('implementationConfirmApply').onclick = async () => {
       'write',
     );
     if (ws.project?.id !== projectId) return;
-    ws.implementation = undefined;
+    ws.implementation = ws.implementationGenerationIssue = undefined;
+    $('implementationProgress').classList.add('hidden');
+    $('implementationFeedback').classList.add('hidden');
     ws.implementationReceipt = ws.project.write_receipt = receipt;
     if (ws.project.deployment?.target === '8795') {
       delete ws.project.deployment.review;
@@ -1240,4 +1395,4 @@ for (const close of document.querySelectorAll('[data-close]')) close.onclick = (
 
 export {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, downloadExport};
+  restoreImplementation, loadEligibility, setDiffOpen, downloadExport};

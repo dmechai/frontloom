@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=110">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=111">
 </head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -10,8 +10,8 @@
     <a id="inventoryNav" href="#inventory" aria-controls="pagesPanel" data-inventory-route="源码盘点"><span data-en="Inventory">盘点</span><small id="inventoryStageStatus" hidden></small></a>
     <a id="specNav" href="#spec" aria-controls="specHeading" data-inventory-route="文档与设计简报"><span data-en="Docs">文档</span><small id="specStageStatus" hidden></small></a>
     <a id="designNav" href="#design" aria-controls="designPanel" data-inventory-route="设计画布"><span data-en="Design">设计</span><small id="designStageStatus" hidden></small></a>
-    <a id="reviewNav" href="#design-review" aria-controls="versionReviewTitle" data-inventory-route="设计审阅"><span data-en="Review">审阅</span></a>
-    <a id="implementationNav" href="#implementation" aria-controls="implementation" data-inventory-route="实现与交付"><span data-en="Write back">写回</span><small id="writeStageStatus" hidden></small></a>
+    <a id="reviewNav" href="#design-review" aria-controls="versionReviewTitle" data-inventory-route="设计审阅"><span data-en="Approve">确认</span></a>
+    <a id="implementationNav" href="#implementation" aria-controls="implementation" data-inventory-route="实现与交付"><span data-en="Implement &amp; verify">实现与验证</span><small id="writeStageStatus" hidden></small></a>
   </nav>
   <button id="headerToggle" class="quiet" type="button" aria-expanded="false" aria-controls="headerTools" data-en="Menu">菜单</button>
   <div id="headerTools" class="header-tools"><a class="github-link" href="https://github.com/dmechai/frontloom" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.13c-3.1.67-3.76-1.32-3.76-1.32-.5-1.3-1.25-1.64-1.25-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 .1.67 1.94 3.42 1.4.1-.73.4-1.22.71-1.5-2.48-.28-5.09-1.24-5.09-5.53 0-1.22.44-2.22 1.16-3-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.05 1.15a10.6 10.6 0 0 1 5.55 0C17.05 5.46 18 5.76 18 5.76c.61 1.55.23 2.7.12 2.98.72.78 1.15 1.78 1.15 3 0 4.3-2.61 5.25-5.1 5.53.4.34.76 1 .76 2.02v2.7c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg></a><div class="header-model-status" role="status"><span id="textHeaderStatus"></span><span id="imageHeaderStatus"></span></div><button class="quiet" id="modelSettingsBtn" type="button" aria-haspopup="dialog" aria-controls="modelSettings"><span aria-hidden="true">⚙</span> <span data-en="Model settings">模型设置</span></button><button class="language" id="languageBtn" type="button">EN</button></div>
@@ -128,7 +128,7 @@
         <h2 id="projectGuideTitle" data-en="Connection guide">接入说明</h2>
         <ul>
           <li data-en="Read-only projects can still be inventoried.">只读项目仍可盘点源码。</li>
-          <li data-en="Review file changes and confirm before writing back.">写回前须审阅文件差异并明确确认。</li>
+          <li data-en="Viewing the diff is optional. Writing requires explicit confirmation.">差异可按需查看，写回必须明确确认。</li>
         </ul>
       </section>
       <section id="projectHistory" class="panel setup-panel setup-history" aria-labelledby="projectHistoryTitle">
@@ -354,7 +354,7 @@
       <dl><div><dt data-en="Inventory">已盘点</dt><dd id="inventoryProgressTypes">—</dd></div><div><dt data-en="In scope">已入选</dt><dd id="inventoryProgressSelected">—</dd></div><div><dt data-en="Briefs ready">文档就绪</dt><dd id="inventoryProgressBriefs">—</dd></div><div><dt data-en="Current drafts">已有当前稿</dt><dd id="inventoryProgressDrafts">—</dd></div><div><dt data-en="Latest approved">最新版已确认</dt><dd id="inventoryProgressApproved">—</dd></div></dl>
     </section>
     </div>
-    <div class="inventory-column">
+    <div class="inventory-column spec-work-area">
     <section id="briefsSharedPanel" class="spec-surface spec-document-direction" tabindex="-1" aria-labelledby="sharedDesignBriefTitle">
         <div class="spec-line">
           <h2 id="sharedDesignBriefTitle" class="spec-section-title spec-document-heading"><svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3a7 7 0 1 0 0 14h1.2a1.4 1.4 0 0 0 1.1-2.3 1.4 1.4 0 0 1 1.1-2.3H15a2 2 0 0 0 2-2A7 7 0 0 0 10 3zM6 9h.1M9 6.5h.1M13 7.5h.1"/></svg><span data-en="Project-wide shared design direction">项目级共享设计方向</span></h2>
@@ -724,12 +724,7 @@
   </div>
 </section>
 <section id="implementation" class="implementation-workspace" tabindex="-1" aria-labelledby="implementationPlanTitle">
-  <div class="impl-card delivery-card" aria-labelledby="implementationExportTitle">
-    <ol class="implementation-stage-steps" aria-label="实现与交付阶段">
-      <li class="is-current"><span aria-hidden="true">1</span><span data-en="Prepare materials">准备材料</span></li>
-      <li><span aria-hidden="true">2</span><span data-en="Review proposal">审阅方案</span></li>
-      <li><span aria-hidden="true">3</span><span data-en="Confirm write-back">确认写回</span></li>
-    </ol>
+  <details id="designDelivery" class="impl-card delivery-card"><summary data-en="Design exports and archive">设计资料交付与归档</summary>
     <div class="delivery-overview">
       <div class="delivery-main">
         <h2 id="implementationExportTitle" tabindex="-1" data-en="Design exports">设计资料交付</h2>
@@ -754,35 +749,52 @@
         <a class="workspace-text-control" href="#project" data-en="Project setup">项目接入</a>
       </aside>
     </div>
-  </div>
+  </details>
   <div id="implementationPlan" class="implementation-plan">
     <div class="plan-intro">
-      <h1 id="implementationPlanTitle" tabindex="-1" data-en="Implementation proposal and code plan">实现方案与代码计划</h1>
-      <p data-en="Choose an implementation target and check the approved designs, briefs, and readable source before generating a code proposal for review. Generation leaves project files unchanged.">选择实现目标，核对批准稿、页面简报和可读源码，然后生成待审阅的代码方案。此操作不会修改项目文件。</p>
+      <h1 id="implementationPlanTitle" tabindex="-1" data-en="Implementation and verification">实现与验证</h1>
+      <ol id="implementationFlow"><li data-en="Design">设计稿</li><li data-en="Approve">确认</li><li data-en="Generate proposal">生成代码方案</li><li data-en="Write">写入</li><li data-en="Verify / deploy">验证／部署</li></ol>
     </div>
     <p id="planContext" class="plan-context"></p>
+    <details id="targetEditor" open><summary data-en="Implementation targets and inputs">实现目标与生成依据</summary>
     <div class="plan-material-grid">
       <section class="panel" aria-labelledby="planTargetTitle">
         <h2 id="planTargetTitle" data-en="Implementation target">实现目标选择</h2>
         <p id="planTargetHelp"></p>
         <div id="planTargetOption" hidden>
-          <label class="plan-choice"><input id="planScopeChoice" type="radio" name="implementationScope" aria-describedby="planTargetHelp"><span><strong id="planScopeName"></strong><small id="planScopeSelection"></small></span></label>
+          <div class="button-row"><button id="targetAll" class="quiet" data-en="All approved">全部已确认页</button><button id="targetClear" class="quiet" data-en="Clear">清空</button><button id="targetInvert" class="quiet" data-en="Invert">反选</button></div>
           <ul id="planTargetPages" class="plan-target-pages"></ul>
         </div>
+        <button class="quiet" id="retryEligibility" hidden data-en="Retry">重试核对</button>
+        <a id="planDesignLink" class="workspace-text-control plan-link" href="#design-review" data-en="Confirm designs">去确认设计稿</a>
         <a class="workspace-text-control plan-link" href="#inventory" data-en="Source inventory and page scope">源码盘点与页面范围</a>
       </section>
-      <section class="panel" aria-labelledby="planMaterialsTitle">
-        <h2 id="planMaterialsTitle" data-en="Proposal inputs">生成依据与材料核对</h2>
+      <div class="plan-action-grid">
+      <section id="planCommand" class="panel" aria-labelledby="planCommandTitle">
+        <h2 id="planCommandTitle" data-en="Generate code proposal">生成代码方案</h2>
+        <p id="targetSummary"></p>
+        <div id="targetImpact" hidden>
+          <p id="sharedPreview"></p>
+          <label><input type="radio" name="sharedPolicy" id="includeShared" checked><span data-en="Include shared changes; verify compatibility">纳入公共改动，核对未选页面兼容性</span></label>
+          <label><input type="radio" name="sharedPolicy" id="pageOnly"><span data-en="Target-only files (may limit fidelity)">仅目标页专属改动（可能无法完整还原）</span></label>
+          <button type="button" id="expandTargets" class="quiet" data-en="Adjust selection">返回扩大选择</button>
+        </div>
+        <p id="planCommandHelp" role="status" aria-atomic="true"></p>
+        <div class="button-row">
+          <button id="planGenerate" class="primary workspace-control" type="button" aria-disabled="true" aria-describedby="planCommandHelp planError">生成代码方案</button>
+          <button id="planCheckJob" class="quiet workspace-control" type="button" hidden data-en="Check background task">查询后台任务</button>
+          <button id="planModelSettings" class="quiet workspace-control" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button>
+        </div>
+        <p id="planTask" role="status" aria-atomic="true"></p>
+        <p id="planError" role="alert" aria-atomic="true"></p>
+      </section>
+      <details class="panel"><summary id="planMaterialsTitle" data-en="Inputs and permissions">交接材料、权限与模型</summary>
         <dl class="plan-materials">
           <div><dt data-en="Selected pages / implementation target">入选页面／实现目标</dt><dd><span id="planTargetState" class="workspace-badge"></span><p id="planTargetDetail"></p></dd></div>
-          <div><dt data-en="Approved designs">已批准设计稿</dt><dd><span id="planApprovalState" class="workspace-badge"></span><p id="planApprovalDetail"></p><a id="planDesignLink" class="workspace-text-control plan-link" href="#design-review" data-en="Design version review">设计稿版本审阅</a></dd></div>
+          <div><dt data-en="Approved designs">已批准设计稿</dt><dd><span id="planApprovalState" class="workspace-badge"></span><p id="planApprovalDetail"></p></dd></div>
           <div><dt data-en="Page briefs">页面简报</dt><dd><span id="planBriefState" class="workspace-badge"></span><p id="planBriefDetail"></p><a id="planBriefLink" class="workspace-text-control plan-link" href="#spec" data-en="Page briefs and shared design direction">页面简报与共享设计方向</a></dd></div>
           <div><dt data-en="Readable source">可读源码</dt><dd><span id="planSourceState" class="workspace-badge"></span><p id="planSourceDetail"></p><a id="planSetupLink" class="workspace-text-control plan-link" href="#setup" data-en="Workspace and project setup">工作区入口与项目接入</a></dd></div>
         </dl>
-      </section>
-    </div>
-    <div class="plan-action-grid">
-      <section class="panel" aria-labelledby="planStatusTitle">
         <h2 id="planStatusTitle" data-en="Project and model status">项目与模型状态</h2>
         <dl class="plan-status">
           <div><dt data-en="Project identity">项目身份</dt><dd id="planProject"></dd></div>
@@ -792,37 +804,20 @@
           <div><dt data-en="Image model">图片模型</dt><dd id="planImageModel"></dd></div>
         </dl>
         <p id="planAccessHelp"></p>
-      </section>
-      <section id="planCommand" class="panel" aria-labelledby="planCommandTitle">
-        <h2 id="planCommandTitle" data-en="Generate implementation proposal">生成实现方案</h2>
-        <p id="planCommandHelp" role="status" aria-atomic="true"></p>
-        <div class="button-row">
-          <button id="planGenerate" class="primary workspace-control" type="button" aria-disabled="true" aria-describedby="planCommandHelp planError">生成实现方案</button>
-          <button id="planCheckJob" class="quiet workspace-control" type="button" hidden data-en="Check background task">查询后台任务</button>
-          <button id="planModelSettings" class="quiet workspace-control" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button>
-          <a class="quiet workspace-control" href="#design-review" data-en="Design version review">设计稿版本审阅</a>
-        </div>
-        <p id="planTask" role="status" aria-atomic="true"></p>
-        <p id="planError" role="alert" aria-atomic="true"></p>
-      </section>
+      </details>
+      </div>
     </div>
+    </details>
     <section id="planResult" class="panel" aria-labelledby="planResultTitle" hidden>
       <div class="plan-result-heading"><h2 id="planResultTitle" data-en="Proposal result">方案结果</h2><span id="planResultState" class="workspace-badge"></span></div>
       <p id="planResultSummary"></p>
       <ul id="planResultBasis"></ul>
       <p id="planResultNote"></p>
-      <a class="quiet workspace-control" href="#implementationReview" data-inventory-alias-for="#implementation" data-en="View code diff">查看代码差异</a>
-      <button id="restoreWriteBackResult" class="quiet hidden" type="button" disabled data-en="Restore files to before write-back">恢复到写回前</button>
+      <p id="proposalImpact"></p><button id="exportDiff" class="quiet" hidden data-en="Export patch">导出代码差异</button>
     </section>
   </div>
   <div id="implementationReviewView" class="impl-main implementation-review-page" hidden inert>
-  <div id="handoff" class="write-intro">
-    <div>
-      <h1 id="implementationTitle" tabindex="-1" data-en="Code diff review and write-back">代码差异审阅与写回</h1>
-      <p data-en="Review the proposal file by file, then confirm changes to the current project.">逐文件核对方案差异，确认后写入当前项目。</p>
-    </div>
-    <a class="quiet workspace-control" href="#implementation" data-en="Back to implementation proposal">返回实现方案</a>
-  </div>
+  <details id="handoff"><summary id="implementationTitle" data-en="Proposal inputs">本次方案依据</summary>
   <dl class="write-review-context">
     <div><dt data-en="Current project">当前项目</dt><dd><strong id="implementationProject">—</strong> <code id="implementationPath">—</code></dd></div>
     <div><dt data-en="Proposal status">方案状态</dt><dd><span id="implementationState" class="workspace-badge" role="status" aria-atomic="true" tabindex="-1"></span></dd></div>
@@ -834,17 +829,16 @@
     <div><dt data-en="Source readability">源码可读性</dt><dd><span id="implementationRead" class="workspace-badge"></span></dd></div>
     <div><dt data-en="Project write permission">项目写权限</dt><dd><span id="implementationAccess" class="workspace-badge"></span></dd></div>
   </dl>
-  <section class="impl-card write-generation" aria-labelledby="implementationGenerationTitle">
-    <div class="write-command-row">
-      <div><h3 id="implementationGenerationTitle" data-en="Generate a code proposal">生成代码方案</h3><p id="implementationJobHelp"></p><p id="implementationStatusNote"></p></div>
-      <div class="button-row"><a id="implementationPrerequisiteLink" class="quiet impl-action hidden" href="#design" data-en="Go to Review">前往审阅</a><button class="quiet impl-action" id="implementationModelSettings" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button><button class="primary impl-action" id="planImplementation" type="button" disabled aria-describedby="implementationJobHelp implementationFeedback">生成代码方案</button></div>
-    </div>
+  <div id="implementationInputs"><p id="implementationScope"></p><p id="implementationTargets"></p><p id="handoffIntro"></p><p id="implementationModel"></p><p id="implementationFreshness"></p><div id="handoffGrid"></div></div>
+  </details>
+  <div id="implementationActivity">
+    <p id="implementationStatusNote"></p>
     <div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed"></span><button id="stopImplementationPlan" class="quiet" type="button" hidden aria-label="停止生成代码方案">停止生成代码方案</button></div>
     <p id="implementationFeedback" role="status" class="impl-feedback hidden"></p>
     <button id="restoreWriteBack" class="quiet hidden" type="button" data-en="Restore files to before write-back">恢复到写回前</button>
-    <button id="implementationInputToggle" class="quiet impl-action write-disclosure" type="button" aria-expanded="false" aria-controls="implementationInputs" data-en="Proposal input details">查看方案依据</button>
-    <div id="implementationInputs" hidden><p id="implementationScope"></p><p id="implementationTargets"></p><p id="handoffIntro"></p><p id="implementationModel"></p><p id="implementationFreshness"></p><div id="handoffGrid"></div></div>
-  </section>
+  </div>
+  <a class="workspace-text-control" id="toggleDiff" href="#implementationReview" data-inventory-alias-for="#implementation" aria-expanded="false" hidden data-en="View diff and checks (optional)">查看差异与检查结果（可选）</a>
+  <div id="optionalDiff" hidden>
   <section class="impl-card" id="implementationReview" tabindex="-1" aria-labelledby="implementationReviewTitle">
     <div class="impl-review-header"><h3 id="implementationReviewTitle"><span class="impl-section-icon" aria-hidden="true">▧</span><span data-en="Diff review">差异审阅</span></h3><p id="implementationReviewSummary" class="impl-meta"></p></div>
     <div id="implementationReviewControls" class="impl-views hidden" role="group" aria-labelledby="implementationReviewTitle"><button type="button" data-impl-view="diff" aria-pressed="true" aria-controls="implementationDiffPanel"><span data-en="Code diff">代码差异</span> <span id="implementationDiffCount"></span></button><button type="button" data-impl-view="checks" aria-pressed="false" aria-controls="implementationChecksPanel"><span data-en="Check results">检查结果</span> <span id="implementationCheckedCount"></span></button><button type="button" data-impl-view="skipped" aria-pressed="false" aria-controls="implementationSkippedPanel"><span data-en="Files not checked">未自动检查文件</span> <span id="implementationSkippedCount"></span></button></div>
@@ -861,18 +855,22 @@
     <div id="implementationChecksPanel" class="hidden"><p id="implementationValidation"></p><div id="implementationConflictDecisions"></div><ul id="implementationCheckedFiles" class="impl-paths"></ul><details id="implementationCoverage" class="hidden"><summary data-en="content unit-by-content unit coverage">逐内容单元改动说明</summary><ul id="implementationCoverageList"></ul></details></div>
     <div id="implementationSkippedPanel" class="hidden"><p id="implementationSkippedSummary"></p><ul id="implementationSkippedFiles" class="impl-paths"></ul></div>
   </section>
-  <section class="impl-card write-apply" aria-labelledby="implementationActionsTitle">
+  </div>
+  <section id="writeAction" class="impl-card write-apply" aria-labelledby="implementationActionsTitle">
     <div class="write-command-row">
       <div><h3 id="implementationActionsTitle"><span aria-hidden="true">▣</span> <span data-en="Write changes to source">准备写回源码</span></h3><p id="implementationWriteScope"></p><p id="implementationWriteHelp" role="status" aria-atomic="true"></p><p data-en="Writing modifies project source files, not just the proposal. You can continue reviewing without writing.">写回会修改项目源码，不是仅保存方案。你也可以继续审阅，不执行写回。</p></div>
-      <div class="write-actions"><button class="primary workspace-control" id="applyImplementation" type="button" disabled aria-haspopup="dialog" aria-controls="implementationConfirm" aria-describedby="implementationWriteScope implementationWriteHelp implementationWriteError">写入项目源码…</button><button class="quiet impl-action" id="implementationContinueReview" type="button" aria-controls="implementationReview" hidden data-en="Continue reviewing">继续审阅</button></div>
+      <div class="write-actions"><button class="primary workspace-control" id="applyImplementation" type="button" disabled aria-haspopup="dialog" aria-controls="implementationConfirm" aria-describedby="implementationWriteScope implementationWriteHelp implementationWriteError">写入项目源码…</button></div>
     </div>
+    <p id="targetMismatch" role="status"></p>
     <p id="implementationWriteError" role="alert"></p>
   </section>
+  <div id="writeOutcome" hidden><p id="receiptImpact"></p>
   <aside class="write-verify" aria-labelledby="implementationVerifyTitle"><strong id="implementationVerifyTitle"><span aria-hidden="true">ⓘ</span> <span data-en="Verify in the target project">下一步：在目标项目中验证</span></strong><p data-en="Build, test, or run the target project after writing. A write receipt or syntax check does not verify the project.">写回后请在目标项目中构建、测试或运行验证。写回回执和语法检查均不代表项目已验证。</p></aside>
   <section class="impl-card" aria-labelledby="implementationRecordTitle">
     <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><div id="implementationReceiptDetails" class="hidden"><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></div><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployFeedback" data-en="Redeploy current project">重新部署当前项目</button><p id="implementationDeployStatus" role="status" aria-atomic="true"></p><button id="openDeployment" class="quiet impl-action hidden" type="button">打开已部署版本</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
   </section>
 
+  </div>
   <dialog id="implementationConfirm" aria-labelledby="implementationConfirmTitle" aria-describedby="implementationConfirmHelp implementationConfirmProject">
     <h3 id="implementationConfirmTitle" data-en="Confirm writing to source">确认写回源码</h3><p id="implementationConfirmProject"></p><p id="implementationConfirmHelp" data-en="Apply this proposal to the project below? This modifies the listed source files and does not run build, tests, or deployment.">要将方案写回以下项目吗？此操作会修改所列源码，不会执行构建、测试或部署。</p><ul id="implementationConfirmFiles" class="impl-paths" tabindex="0" aria-labelledby="implementationConfirmTitle"></ul>
     <div class="actions"><button class="quiet impl-action" type="button" data-close="implementationConfirm" autofocus data-en="Cancel">取消</button><button class="primary impl-action" id="implementationConfirmApply" type="button" data-en="Write to source">写回源码</button></div>
@@ -999,6 +997,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=110"></script>
+<script type="module" src="/static/app.js?v=111"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

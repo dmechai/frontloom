@@ -1814,14 +1814,13 @@ class WorkspaceTests(unittest.TestCase):
                 module.implementation_progress.pop(plan_path, None)
                 module.browser_session.reset(session_token)
 
-    def test_restore_button_is_visible_for_a_proposal_but_disabled_without_write_history(self):
+    def test_restore_button_only_available_for_partial_write_history(self):
         frontend = (Path(module.__file__).parent / "static" / "delivery.js").read_text(encoding="utf-8")
-        self.assertIn("restoreButtons.forEach(button =>", frontend)
-        self.assertIn("button.disabled = !ws.implementationRecoveryEnabled || ws.implementationBusy;", frontend)
+        self.assertIn("$('restoreWriteBack').classList.toggle('hidden', !ws.implementationRecoveryEnabled)", frontend)
         self.assertIn("implementationRecoveryEnabled = outcome === 'partial_failure';", frontend)
-        self.assertIn("restoreWriteBackResult", frontend)
-        self.assertIn("for (const button of [$('restoreWriteBack'), $('restoreWriteBackResult')].filter(Boolean))", frontend)
-        self.assertIn("} catch (error) {", frontend)
+        html = (Path(module.__file__).parent / 'static' / 'index.html').read_text()
+        self.assertEqual(html.count('id="restoreWriteBack"'), 1)
+        self.assertNotIn('restoreWriteBackResult', html)
 
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "implementation.json"

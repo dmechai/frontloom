@@ -1,9 +1,9 @@
 import {$, ws, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=110';
+  button, run, views} from './core.js?v=111';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=110';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=110';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=111';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=111';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -428,16 +428,16 @@ function locateDesignPage(page, preserveOverview = false) {
 function renderDesignHandoff(stage = document.body.dataset.workspaceStage) {
   const pages = ws.project?.pages.filter(page => page.selected) || [];
   const approved = pages.filter(views.delivery.handoffApproval).length;
-  const canPlan = Boolean(pages.length && approved === pages.length);
+  const canPlan = approved > 0;
   const firstPending = pages.find(page => !views.delivery.handoffApproval(page));
   const next = $('designNextLink');
   views.delivery.implementationText('designNextTitle', tr('下一步', 'Next step'));
   views.delivery.implementationText('designNextHelp', !pages.length
     ? tr('尚无选中的内容单元。请先返回内容单元盘点并选择设计范围。', 'No content units are selected. Return to inventory and choose a design scope first.')
     : canPlan
-      ? tr(`已确认 ${approved}/${pages.length} 个内容单元的最新版。进入写回页只打开入口，不会生成代码或修改文件。`, `${approved}/${pages.length} latest designs are approved. Opening the write-back stage does not generate code or modify files.`)
+      ? tr(`已确认 ${approved}/${pages.length} 页。下一步可选单页或多页生成代码方案。`, `${approved}/${pages.length} approved. Choose one or more pages to implement.`)
       : tr(`已确认 ${approved}/${pages.length}。${firstPending.document?.trim() ? `「${firstPending.title}」的最新版尚未确认。` : `「${firstPending.title}」尚无可确认的设计稿。`}请继续审阅后再进入写回。`, `${approved}/${pages.length} approved. ${firstPending.document?.trim() ? `The latest design for “${firstPending.title}” is not approved.` : `“${firstPending.title}” has no design to approve yet.`} Continue review before entering write-back.`));
-  next.hidden = !pages.length || (!canPlan && stage === 'review');
+  next.hidden = !pages.length || stage === 'review';
   next.href = canPlan ? '#implementation' : '#design-review';
   views.delivery.implementationText('designNextLink', canPlan ? tr('前往代码方案 →', 'Open code proposal →') : tr('继续审阅 →', 'Continue review →'));
   next.onclick = canPlan || !pages.length ? null : event => {

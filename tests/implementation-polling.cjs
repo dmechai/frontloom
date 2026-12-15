@@ -274,7 +274,7 @@ const validProposal = {
   assert.equal(ws.implementation?.invalid, undefined);
   assert.equal($('applyImplementation').disabled, false);
   assert.equal($('applyImplementation').textContent, '写入项目源码…');
-  assert.equal($('planResultState').textContent, '待审阅');
+  assert.equal($('planResultState').textContent, '已生成');
   assert.match($('implementationReviewTarget').textContent, /首页/);
 
   // 7. 恢复放行后，若前端再改动简报版本 -> 立即拦截并禁用写回按钮

@@ -1,8 +1,8 @@
-import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=110';
-import {briefKey, planActive} from './inventory.js?v=110';
+import {$, ws, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=111';
+import {briefKey, planActive} from './inventory.js?v=111';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=110';
+  generateDesign} from './design.js?v=111';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -221,7 +221,7 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
   const help = submitting ? '' : uncertain ? tr('请重新核对批准记录。', 'Recheck the approval record.')
     : !savedBrief ? tr('请先在文档阶段保存本页简报。', 'Save this page brief in Docs first.')
       : currentApproval ? !sourceReadable ? tr('准备方案前，请在接入阶段核对源码读取权限。', 'Check source readability in Setup before preparing a proposal.')
-        : remaining.length ? tr(`请先批准这些页面的最新版：${remaining.map(item => item.title).join('、')}。`, `Approve the latest versions for: ${remaining.map(item => item.title).join(', ')}.`)
+        : remaining.length ? tr(`已确认 ${views.delivery.handoffPages().length - remaining.length} 页，可先选择单页或多页生成代码方案。`, 'Choose one or more approved pages to implement now.')
           : tr('进入代码方案后，由你另行启动生成。', 'Start generation separately in Code proposal.')
         : candidate !== latest ? tr(`当前批准流程要求最新版。请选择 ${reviewVersionName(latest, versions)}。`, `The approval workflow requires the latest version. Select ${reviewVersionName(latest, versions)}.`)
           : replace ? tr(`批准后，${version} 将替换 ${replace} 作为本页的实现依据。`, `Approval replaces ${replace} with ${version} as this page’s implementation reference.`)
@@ -254,9 +254,9 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
     const count = views.delivery.handoffPages().length - remaining.length;
     views.delivery.implementationText('reviewPrepare', views.workspace.deliveryLabel(count, remaining.length));
     views.delivery.implementationText('reviewDecisionHelp', (remaining.length ? tr(`暂不包含：${remaining.map(p => p.title).join('、')}。`, `Excluded: ${remaining.map(p => p.title).join(', ')}. `) : '') + views.workspace.deliveryGuide());
-  } else views.delivery.implementationText('reviewPrepare', tr('准备代码方案', 'Prepare code proposal'));
-  $('reviewPrepare').hidden = !currentApproval || uncertain;
-  $('reviewPrepare').disabled = ws.approvalBusy || (!exportOnly && Boolean(remaining.length)) || ws.project.analysis?.inventory_confirmed === false;
+  } else views.delivery.implementationText('reviewPrepare', tr('选择实现目标', 'Choose implementation targets'));
+  $('reviewPrepare').hidden = (!currentApproval && (!sourceReadable || remaining.length === views.delivery.handoffPages().length)) || uncertain;
+  $('reviewPrepare').disabled = ws.approvalBusy || ws.project.analysis?.inventory_confirmed === false;
   $('reviewSetupLink').hidden = sourceReadable || views.workspace.scratchProject() || !currentApproval;
   const regeneration = $('reviewRegenerate');
   const failure = designFailures.get(page.id);

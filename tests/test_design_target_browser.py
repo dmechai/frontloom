@@ -193,7 +193,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   try {
     const conflict = {element: '导航', contract: '蓝色', design: '绿色'};
     project = {
-      id: 'write-test', name: '写回回归', path: '/fixture', writable: true,
+      id: 'write-test', name: '写回回归', path: '/fixture', writable: true, source: {readable: true},
       pages: [{id: 'home', title: '首页', selected: true, document: '# 首页', brief_revision: 1, conflicts: [conflict]}],
       artifacts: [{id: 'design', page_id: 'home', approved: true, reviewed_revision: 1}],
     };

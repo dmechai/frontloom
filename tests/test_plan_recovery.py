@@ -28,6 +28,38 @@ def test_plan_endpoint_passes_page_subset_and_shared_file_policy(monkeypatch):
     }
 
 
+def test_target_preview_is_read_only_and_distinguishes_generation_from_write(tmp_path, monkeypatch):
+    pages = [dict(id=name, title=name, path='/' + name, selected=True,
+                  document='brief', evidence=[name + '.html：页面源码'])
+             for name in ('one', 'two', 'missing', 'pending', 'stale')]
+    pages[-1]['document_stale'] = True
+    project = dict(path=str(tmp_path), writable=False, pages=pages, artifacts=[
+        dict(page_id=p['id'], approved=p['id'] != 'pending') for p in pages])
+    for name in ['one.html', 'two.html', 'common.css']:
+        (tmp_path / name).write_text('body {}')
+    record = tmp_path / 'project.json'
+    record.write_text(json.dumps(project))
+    snapshot = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+    before = snapshot()
+    monkeypatch.setattr(module, 'project_record', lambda _: json.loads(record.read_text()))
+    monkeypatch.setattr(module, 'require_source', lambda _: None)
+    monkeypatch.setattr(module, 'permitted_path', lambda _: tmp_path)
+    monkeypatch.setattr(module, 'review_is_current', lambda *_: True)
+    monkeypatch.setattr(module, 'store', lambda *_: pytest.fail('GET must not persist'))
+    result = module.implementation_eligibility('project')
+    assert snapshot() == before
+    assert result['file_owners'] == {'common.css': [], 'one.html': ['one'], 'two.html': ['two']}
+    assert [row['page_id'] for row in result['pages'] if row['can_generate']] == ['one', 'two']
+    assert all('read_only' in row['reasons'] for row in result['pages'])
+    assert 'no_source_files' in result['pages'][2]['reasons']
+    assert 'design_not_approved' in result['pages'][3]['reasons']
+    assert 'brief_missing_or_stale' in result['pages'][4]['reasons']
+    monkeypatch.setattr(module, 'permitted_path', lambda _: tmp_path / 'gone')
+    unavailable = module.implementation_eligibility('project')
+    assert all(not p['can_generate'] and 'source_unreadable' in p['reasons'] for p in unavailable['pages'])
+    assert snapshot() == before
+
+
 def test_implementation_project_accepts_an_approved_page_subset(tmp_path, monkeypatch):
     project = {
         "path": str(tmp_path), "pages": [

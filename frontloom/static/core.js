@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=110';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=110';
-import {installInteractionDialog} from './interaction-dialog.js?v=110';
+import {$} from './dom.js?v=111';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=111';
+import {installInteractionDialog} from './interaction-dialog.js?v=111';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {
@@ -100,7 +100,6 @@ $('versionNotice').querySelector('span').onkeydown = event => { if (event.key ==
 setInterval(pollVersion, 5 * 60 * 1000);
 pollVersion();
 
-const confirmedImplementationScopes = new Map();
 const onImplementationReview = () => location.hash === '#implementationReview';
 const implementationOpened = new WeakMap();
 
@@ -304,7 +303,7 @@ function openModelSettings(event) {
   $('modelSettings').showModal();
   $('modelSettingsClose').focus();
 }
-for (const id of ['modelSettingsBtn', 'projectTextSettings', 'projectImageSettings', 'inventoryModelSettings', 'implementationModelSettings', 'planModelSettings', 'specModelSettings']) {
+for (const id of ['modelSettingsBtn', 'projectTextSettings', 'projectImageSettings', 'inventoryModelSettings', 'planModelSettings', 'specModelSettings']) {
   $(id).onclick = openModelSettings;
 }
 $('modelSettings').addEventListener('close', () => {
@@ -471,7 +470,7 @@ for (const [kind, title] of [['text', 'Text'], ['image', 'Image']]) {
   };
 }
 
-export {$, ws, conflictErrors, designFailures, confirmedImplementationScopes,
+export {$, ws, conflictErrors, designFailures,
   onImplementationReview, implementationOpened, designCanvas, relay, relayConnected,
   relayReady, relayHeaders, notice, tr, enc, json, api, frontloomConfirm,
   frontloomNotice, frontloomChoiceDialog, startLongWait, stopLongWait, node, button, run,

@@ -2885,21 +2885,29 @@ def implementation_plan_file(project_id: str) -> Path:
 def implementation_eligibility(project_id: str) -> dict[str, Any]:
     """Read-only per-page eligibility used by single/subset generation pickers."""
     project = project_record(project_id)
-    analysis = project.get("analysis") or {}
     source_readable = False
     writable = False
+    source, owners = {}, {}
     try:
         require_source(project)
         root = permitted_path(project["path"])
         source_readable = root.is_dir() and os.access(root, os.R_OK | os.X_OK)
         writable = bool(source_readable and project.get("writable") and writable_root(root))
     except (HTTPException, OSError):
-        pass
+        source_readable = False
+    candidates = [page for page in project.get('pages') or [] if page.get('selected')]
+    files = {}
+    if source_readable and candidates:
+        names, _ = inventory(root)
+        source = implementation_sources(root, names, candidates)
+        owners = implementation_source_owners(source, project['pages'])
+        # Unattributed files are available to every page; preview them conservatively.
+        files = {name: sorted(owners.get(name) or []) for name in source}
     latest = {}
-    for artifact in project.get("artifacts", []):
+    for artifact in project.get("artifacts") or []:
         latest[artifact.get("page_id")] = artifact
     pages = []
-    for page in project.get("pages", []):
+    for page in project.get("pages") or []:
         artifact = latest.get(page.get("id"))
         reasons = []
         if not page.get("selected"):
@@ -2908,18 +2916,24 @@ def implementation_eligibility(project_id: str) -> dict[str, Any]:
             reasons.append("brief_missing_or_stale")
         if not artifact or not artifact.get("approved"):
             reasons.append("design_not_approved")
-        elif not review_is_current(project, artifact):
+        elif not reasons and not review_is_current(project, artifact):
             reasons.append("brief_expired")
         if not source_readable:
             reasons.append("source_unreadable")
+        if not reasons:
+            try:
+                page_implementation_paths(source, page, owners)
+            except HTTPException:
+                reasons.append('no_source_files')
+        can_generate = not reasons
         if source_readable and not writable:
             reasons.append("read_only")
         pages.append({
             "page_id": page.get("id"), "title": page.get("title", ""),
             "path": page.get("path", ""), "eligible": not reasons,
-            "reasons": list(dict.fromkeys(reasons)),
+            "can_generate": can_generate, "reasons": list(dict.fromkeys(reasons)),
         })
-    return {"pages": pages, "shared_file_policies": ["include_shared", "page_only"],
+    return {"pages": pages, "file_owners": files, "shared_file_policies": ["include_shared", "page_only"],
             "default_shared_file_policy": "include_shared"}
 
 
@@ -3043,6 +3057,8 @@ def verify_recovered_proposal(project_id: str, result: dict[str, Any]) -> dict[s
         verification, basis_summary = {"valid": False, "reason": "unverified"}, proposal.get("basis")
     updated = dict(proposal)
     updated["verification"] = verification
+    if plan_data.get('token') == proposal.get('token') and plan_data.get('shared_file_policy'):
+        updated['shared_file_policy'] = plan_data['shared_file_policy']
     if basis_summary is not None:
         updated["basis"] = basis_summary
     return {**result, "proposal": updated}
@@ -3522,7 +3538,8 @@ async def logged_implementation_plan(
                     "consistency": page_coverage["consistency"],
                     "files": ", ".join(page_coverage["files"]),
                     "file_impact": {
-                        name: ("page_specific" if owners.get(name, set()) <= {page["id"]} else
+                        name: ("unknown_shared" if not owners.get(name) else
+                               "page_specific" if owners[name] <= {page["id"]} else
                                "selected_pages_shared" if owners.get(name, set()) <= target_page_ids else
                                "includes_unselected_pages")
                         for name in page_changes
@@ -3759,9 +3776,9 @@ async def cancel_implementation_job(project_id: str) -> dict[str, str | int]:
 @app.post("/api/implementation/{project_id}/restore")
 def restore_partial_write(project_id: str) -> dict[str, Any]:
     with implementation_lock:
-        project, root, _ = implementation_project(project_id)
         key = implementation_plan_file(project_id)
         progress = implementation_progress.get(key, {})
+        project, root, _ = implementation_project(project_id, page_ids=progress.get('page_ids'))
         backups = progress.get("recovery_backups") or {}
         failed_hashes = progress.get("recovery_hashes") or {}
         if progress.get("status") != "partial_failure" or not backups:
@@ -3940,7 +3957,7 @@ def logged_apply(project_id, payload, row):
                     rollback_preserve.add(backup)
             partial = bool(rollback_failed)
             job_history.save(job_history.code_file(plan_path), task_id, 'partial_failure' if partial else 'write_failed')
-            implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups, "recovery_hashes": recovery_hashes}
+            implementation_progress[plan_path] = {"status": "partial_failure" if partial else "write_failed", "stage": "partial_failure" if partial else "write_failed", "completed": len(rollback_failed), "total": len(plan["files"]), "task_id": task_id, "recovery_backups": rollback_backups, "recovery_hashes": recovery_hashes, "page_ids": requested_ids}
             implementation_log("write_failed", stage="write", http_status=500 if partial else 422, error_type=type(exc).__name__, applied_file_count=len(applied), rollback="incomplete" if partial else "complete", rollback_failed_files=rollback_failed, recovery_backups=rollback_backups)
             if partial:
                 raise HTTPException(500, f"Partial write: rollback failed for {', '.join(rollback_failed)}. Check those project files before retrying.", headers={"X-Frontloom-Write-Outcome": "partial_failure"}) from exc
@@ -3951,7 +3968,7 @@ def logged_apply(project_id, payload, row):
                     if temporary not in rollback_preserve:
                         temporary.unlink(missing_ok=True)
         files = list(plan["files"])
-        receipt = {"files": files, "pages": plan.get("coverage", []), "at": datetime.now(timezone.utc).isoformat()}
+        receipt = {"files": files, "pages": plan.get("coverage", []), "skipped": (plan.get('validation') or {}).get('skipped', []), "at": datetime.now(timezone.utc).isoformat()}
         deployment.issue_token(root, receipt, project_id, project, plan['files'])
         store(project_id, {"write_receipt": receipt})
     implementation_jobs.pop(implementation_job_key(project_id), None)

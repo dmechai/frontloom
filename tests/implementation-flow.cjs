@@ -1,0 +1,122 @@
+// dme-test node tests/implementation-flow.cjs · isolated local assets and simulated API only.
+const {chromium} = require('playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const pages = Array.from({length: 6}, (_, i) => ({id: `p${i}`, title: `页面 ${i}`, path: '/' + 'long-route'.repeat(8) + i,
+  selected: true, document: '页面功能', brief_revision: 1, document_stale: i === 4}));
+const fixture = {id:'preview', name:'测试项目', path:'/fixture', writable:true, source:{readable:true,indexed_files:6},
+  analysis:{scope:'full',inventory_confirmed:true,design_brief:'共享设计方向'}, pages,
+  artifacts:pages.map((p,i)=>({id:'a'+i,page_id:p.id,approved:i!==3,reviewed_revision:1,filename:i+'.png'})),
+  deployment:{target:'8795',worker_ready:true,enabled:false}};
+const coverage = [{title:'页面 0',page_id:'p0',files:'global.css',file_impact:{'global.css':'includes_unselected_pages'},unselected_page_impacts:['p1']}];
+const proposal = {token:'one',diff:'--- global.css\n+++ global.css\n@@ -1 +1 @@\n-a\n+b\n',coverage,validation:{checked:[],skipped:['global.css']},
+  basis:{project_path:'/fixture',scope:'full',page_ids:['p0'],pages:[{id:'p0',title:'页面 0',brief_revision:1,artifact_id:'a0'}]},verification:{valid:true}};
+const receipt = {at:'2026-12-15T00:00:00Z',files:['global.css'],pages:coverage,skipped:['global.css'],preview_hashes:{},deployment_token:'fixture'};
+async function exercise(browser,width,height) {
+  const page = await browser.newPage({viewport:{width,height},locale:'zh-CN'});
+  page.setDefaultTimeout(5000);
+  const errors = [], jobs = [], writes = [];
+  page.on('pageerror', e=>errors.push(e.stack));
+  page.on('console', m=>{if(m.type()==='error') errors.push(m.text());});
+  page.on('response', r=>{if(r.status()>=400) errors.push(r.url());});
+  let status = 'idle', release;
+  const hold = new Promise(resolve => {release = resolve;});
+  await page.route('**/*', async route=>{
+    const req=route.request(), url=new URL(req.url()), name=url.pathname;
+    if (name==='/' || name.startsWith('/static/')) return route.fulfill({path:path.join(__dirname,'../frontloom/static',name==='/'?'index.html':name.slice(8))});
+    if(name.startsWith('/api/artifacts/')) return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'});
+    let json = name==='/api/projects'?[]:{ai_configured:true};
+    if(name.endsWith('/eligibility')) json={pages:pages.map((p,i)=>({...p,page_id:p.id,can_generate:i<3,reasons:i<3?[]:[['design_not_approved','brief_missing_or_stale','source_unreadable'][i-3]]})),file_owners:{'global.css':[],'a.html':['p0'],'b.html':['p1'],'c.html':['p2']}};
+    if(name.endsWith('/jobs')) {
+      if(req.method()==='POST') {
+        jobs.push(req.postDataJSON());
+        if(jobs.length===1) await hold;
+        status=jobs.length===1?'failed':'ready';
+      }
+      json={status,proposal};
+    }
+    if(name.endsWith('/apply')) { writes.push(req.postDataJSON()); status='complete'; json=receipt; }
+    return route.fulfill({json});
+  });
+  const click = id=>page.locator('#'+id).click();
+  const check = async ()=>{
+    const size = await page.evaluate(()=>[document.documentElement.scrollWidth,document.documentElement.clientWidth]);
+    assert(size[0]<=size[1],String(size)); assert.deepEqual(errors,[]);
+  };
+  try {
+    await page.goto('http://localhost/#spec');
+    await page.evaluate(data=>{config={ai_configured:true};openProject(data);},fixture);
+    await page.waitForSelector('#briefsPagePanel');
+    for(const banner of [false,true]) {
+      const [board,list,shared,brief] = await page.evaluate(show=>{
+        $('sourcePreparation').hidden=!show;
+        $('sourcePreparation').textContent=show?'正在进行源码分析…':'';
+        return ['.inventory-board','.spec-document-list','#briefsSharedPanel','#briefsPagePanel'].map(s=>document.querySelector(s).getBoundingClientRect().toJSON());
+      },banner);
+      console.log(width,banner,[board,list,shared,brief].map(r=>[r.x,r.y,r.width].map(Math.round)));
+      assert(Math.abs(list.x-board.x)<3 && Math.abs(list.y-board.y)<3);
+      assert(Math.abs(shared.width-brief.width)<3 && Math.abs(shared.x-brief.x)<3 && brief.y-shared.bottom<48);
+      if(width>1000) assert(shared.width>board.width*.63 && Math.abs(shared.y-list.y)<3 && shared.x-list.right<28);
+      else assert(shared.width>board.width*.95 && shared.y-list.bottom<30);
+      await check();
+    }
+    await click('reviewNav'); await page.waitForSelector('#reviewPrepare:enabled');
+    await click('reviewPrepare');
+    await page.waitForSelector('#planGenerate:enabled');
+    const boxes=page.locator('#planTargetPages input');
+    const checked=()=>page.locator('#planTargetPages input:checked').count();
+    assert.equal(await checked(),3); assert.equal(await page.locator('#planTargetPages input:disabled').count(),3);
+    assert.equal(await page.locator('#includeShared').isChecked(),true);
+    const box = await page.locator('#planGenerate').boundingBox(); console.log('generate',box);
+    assert(box.height>=44 && box.y+box.height<=height);
+    await check();
+    await click('targetClear'); assert.equal(await checked(),0); assert(await page.isDisabled('#planGenerate'));
+    await boxes.first().check(); await click('targetInvert'); assert.equal(await checked(),2);
+    await click('pageOnly'); await click('planGenerate'); await click('interactionAccept');
+    await page.waitForSelector('#planGenerate:disabled');
+    assert.equal(await page.locator('#planTargetPages input:enabled').count(),0);
+    release(); await page.waitForSelector('#planGenerate:enabled');
+    assert.equal(await checked(),2); assert(await page.isChecked('#pageOnly'));
+    await click('targetInvert'); assert.equal(await checked(),1);
+    assert.match(await page.innerText('#targetSummary'),/1 个文件/);
+    await click('includeShared'); assert.match(await page.innerText('#sharedPreview'),/页面 1/);
+    await click('specNav'); await click('implementationNav'); assert.equal(await checked(),1);
+    await click('planGenerate'); await click('interactionAccept');
+    await page.waitForSelector('#applyImplementation:enabled');
+    assert.deepEqual(jobs,[{page_ids:['p1','p2'],shared_file_policy:'page_only'},{page_ids:['p0'],shared_file_policy:'include_shared'}]);
+    assert(!await page.isVisible('#implementationReview')); await check();
+    assert.equal(await page.locator('#toggleDiff:visible').count(),1);
+    const writeBox = await page.locator('#applyImplementation').boundingBox();
+    assert(writeBox.height>=44 && writeBox.y+writeBox.height<=height,JSON.stringify(writeBox));
+    await click('applyImplementation'); assert.equal(writes.length,0);
+    assert.match(await page.innerText('#implementationConfirm'),/页面 1/);
+    await click('implementationConfirmApply'); await page.waitForSelector('#writeOutcome');
+    assert.deepEqual(writes,[{token:'one'}]);
+    const verify=async()=>{
+      const text=await page.innerText('#implementation');
+      assert.match(text,/已写入 · 待验证/); assert.doesNotMatch(text,/尚未写入源码|暂无可审阅|尚无待写入|准备写回源码|方案已生成/);
+      assert.equal(await page.locator('#deployImplementation:visible').count(),1); await check();
+    };
+    await verify();
+    await page.reload();
+    await page.evaluate(data=>openProject(data),{...fixture,write_receipt:receipt,deployment:{...fixture.deployment,enabled:true}});
+    await page.waitForSelector('#writeOutcome'); await verify();
+    status='ready';
+    await page.evaluate(data=>openProject(data),{...fixture,id:'readonly',writable:false});
+    await page.waitForSelector('#exportDiff');
+    assert(!await page.isVisible('#applyImplementation'));
+    await page.evaluate(()=>{location.hash='implementationReview';});
+    await page.waitForSelector('#implementationReview'); await check();
+    await page.click('[data-impl-view="checks"]'); await page.waitForSelector('#implementationChecksPanel');
+    await page.click('[data-impl-view="skipped"]'); await page.waitForSelector('#implementationSkippedPanel');
+    await click('toggleDiff'); assert(!await page.isVisible('#implementationReview'));
+    await page.evaluate(data=>openProject(data),{...fixture,id:'scratch',path:'',source_mode:'scratch'});
+    await page.waitForSelector('#exportBtn'); assert(!await page.isVisible('#planGenerate')); await check();
+  } catch(e) {console.error(errors,(await page.innerText('body')).slice(0,700));throw e;}
+  finally {await page.close();}
+}
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
+  try {for(const [w,h] of [[1440,900],[375,812]]) await exercise(browser,w,h);}
+  finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});
