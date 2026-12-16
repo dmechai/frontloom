@@ -4961,6 +4961,32 @@ body[data-workspace-stage='write'] #implementation #planTargetPages li { display
   #implementation #planGenerate, #implementation #applyImplementation, #implementation #deployImplementation { width:100%; min-height:44px; }
 }
 
+#implementation .render-option { display:flex; align-items:center; gap:8px; min-height:44px; }
+#implementation #renderSteps, #implementation #restoreFeedback { grid-column:1/-1; overflow-wrap:anywhere; }
+#implementation :is(#renderResult,#deliveryStates) { min-width:0; overflow-wrap:anywhere; padding:12px; border-radius:10px; background:var(--fl-green-soft,#edf7e9); }
+#implementation #renderResult:not([data-status='passed']) { background:#fff5e8; color:#583712; }
+#implementation #renderResult :is(summary,button,select), #implementation :is(#deliveryStates button,#stopImplementationPlan) { min-height:44px; max-width:100%; white-space:normal; }
+#implementation #renderResult[data-status='passed'] { padding:0 10px; }
+#implementation #renderResult[data-status='passed'] > details { margin:0; border:0; }
+#implementation #renderResult summary { padding-block:10px; cursor:pointer; }
+#implementation #renderResult > details { border-top:1px solid var(--line); margin-block:6px; }
+#implementation :is(.render-grid,#deliveryStates:not([hidden])) { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+#implementation #deliveryStates:not([hidden]) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#implementation #deliveryStates strong { display:block; }
+#implementation .render-grid figure { min-width:0; margin:0; }
+#implementation .render-frame { overflow:auto; max-height:55vh; }
+#implementation .render-frame img { display:block; width:100%; height:auto; }
+#implementation .render-grid.zoom img { width:200%; max-width:none; }
+#implementation .render-tabs { display:none; }
+@media (max-width:767px) {
+  #implementation :is(.render-grid,#deliveryStates:not([hidden])) { grid-template-columns:minmax(0,1fr); }
+  #implementation .render-tabs { display:flex; flex-wrap:wrap; }
+  #implementation .render-tabs [aria-pressed=true] { background:var(--fl-action); color:white; }
+  #implementation .render-grid[data-selected=approved] figure:not([data-kind=approved]),
+  #implementation .render-grid[data-selected=before] figure:not([data-kind=before]),
+  #implementation .render-grid[data-selected=current] figure:not([data-kind=current]) { display:none; }
+}
+
 #designPanel :is(#designOperationError, #designBatchFailure) { color: #962e2b; overflow-wrap: anywhere; min-width: 0; }
 #designPanel #designSingleFailure { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #designPanel #designSingleFailure:has(#designSingleRetry:empty) { display: none; }

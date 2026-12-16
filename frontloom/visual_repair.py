@@ -134,7 +134,8 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                 break
             if not page_id:
                 rounds += 1
-            progress.update(stage='repairing', rounds=rounds, repairing=list(targets))
+            progress.update(stage='repairing', rounds=rounds, repairing=list(targets), manual=bool(page_id),
+                            pages=report['pages'], completed=len(report['pages']), history=history[-8:])
             try:
                 candidate = await repair(files, coverage, targets, channel, root == gate.preview.SOURCE, images)
                 if asyncio.current_task().cancelling() or progress.get('status') in ('stopping', 'cancelled'):
@@ -145,7 +146,13 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                 break
             checked = await inspect(candidate)
             accepted = improved(report, checked, targets)
+            # 首轮之前的报告会被覆盖，按页面、尺寸、问题类型记录准确增减。
+            def keys(result):
+                return {(p['page_id'], i.get('width'), i['code']) for p in result['pages'] for i in p['issues']}
+
+            before, after = keys(report), keys(checked)
             history.append(dict(round=rounds, page_id=page_id, accepted=accepted,
+                                added=len(after - before), resolved=len(before - after), remaining=len(after & before),
                                 issues=[dict(page_id=p['page_id'], issues=p['issues']) for p in checked['pages']]))
             if not accepted:
                 if any(i['status'] == 'unverified' for p in checked['pages'] for i in p['issues']):

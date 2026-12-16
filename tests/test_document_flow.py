@@ -123,7 +123,7 @@ def test_docs_controls_and_versions():
     versions = set()
     for file in resources:
         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
-    assert versions == {'126'}
+    assert versions == {'127'}
     assert html.count('id="openDeployment"') == 1
     assert html.count('>部署并刷新</button>') == 1
     assert 'deploymentDiagnostics' not in html

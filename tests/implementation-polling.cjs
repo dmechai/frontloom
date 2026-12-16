@@ -40,8 +40,9 @@ function makeNode() {
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.get(k); },
     removeAttribute(k) { attrs.delete(k); },
-    append: noop,
-    replaceChildren: noop,
+    children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
     focus: noop,
     scrollTo: noop,
     createTHead() { return {insertRow: () => makeNode()}; },
@@ -165,10 +166,19 @@ const deliverySource = fs.readFileSync(`${__dirname}/../frontloom/static/deliver
   .replace(/^export\s*\{[\s\S]*?\};\s*$/gm, '');
 const core = fs.readFileSync(`${__dirname}/../frontloom/static/core.js`, 'utf8');
 vm.runInContext(core.slice(core.indexOf('class UserError'), core.indexOf('async function api(')), env);
+const renderSource = fs.readFileSync(`${__dirname}/../frontloom/static/render-result.js`, 'utf8')
+  .replace(/^import .*;|^export .*;/gm, '');
+vm.runInContext(renderSource, env);
 vm.runInContext(deliverySource, env);
+const passed = {status:'passed',version:'v1',pages:[{page_id:'p1',status:'passed',issues:[]}]};
+const written = {source_state:'written',task_id:'write-task',render_check:passed};
+const state = {task_id:'write-task',source_state:'written',preview_state:'unchanged'};
+const nodes = el => [el,...el.children.flatMap(nodes)];
+const control = (root,text) => nodes($(root)).find(n => n.textContent === text);
+const draw = () => vm.runInContext('renderHandoff()',env);
 
 const validProposal = {
-  token: 'tok-1',
+  token: 'tok-1', render_check:passed,
   diff: '--- a/index.html\n+++ b/index.html\n@@ -1 +1 @@\n-<main>A</main>\n+<main>B</main>',
   validation: {checked: ['index.html'], skipped: []},
   coverage: [{page_id: 'p1', title: '首页', component: 'main', summary: 'ok', consistency: 'ok', files: 'index.html', conflicts: []}],
@@ -220,7 +230,8 @@ const validProposal = {
   ws.implementation = undefined;
   ws.implementationGenerationIssue = {id: 'proj-1', kind: 'unknown'};
   let restoreStep = 0;
-  env.api = async () => {
+  env.api = async path => {
+    if (path.endsWith('/delivery-state')) return {source_state:'unchanged'};
     restoreStep += 1;
     if (restoreStep === 1) return {status: 'running', alive: true, completed: 6, total: 8, active: 2, eta_seconds: 60};
     if (restoreStep === 2) return {status: 'running', alive: true, completed: 7, total: 8, active: 1, eta_seconds: 30};
@@ -327,6 +338,8 @@ const validProposal = {
   }
 
   // 9. 部署引导状态：环境未启用（8795）vs 部署服务未就绪 vs 已启用写回前 vs 已启用写回后
+  ws.implementation = undefined;
+  ws.deliveryOwner = undefined;
   ws.implementationReceipt = undefined;
   project.deployment = {enabled: false, configured: false, worker_ready: false, reason: 'disabled'};
   vm.runInContext('renderHandoff()', env);
@@ -342,6 +355,9 @@ const validProposal = {
 
   // 半开状态（队列目录未就绪）
   project.deployment = {enabled: false, configured: true, worker_ready: false, reason: 'worker_unavailable'};
+  draw();
+  assert($('deployImplementation').disabled, '旧回执不能直接部署');
+  Object.assign(ws.implementationReceipt,written);
   vm.runInContext('renderHandoff()', env);
   assert.equal($('deployImplementation').classList.contains('hidden'), false);
   assert.match($('implementationDeployStatus').textContent, /部署服务未就绪/);
@@ -355,7 +371,7 @@ const validProposal = {
   assert.match($('implementationDeployStatus').textContent, /写回源码后即可部署/);
 
   // 已启用部署：写回成功后展示部署按钮与就绪提示
-  ws.implementationReceipt = {at: '2026-12-15T12:00:00Z', files: ['index.html'], pages: [{title: '首页'}], deployment_token: 'live-tok'};
+  ws.implementationReceipt = {...written, at:'2026-12-15T12:00:00Z', files: ['index.html'], pages: [{title: '首页'}], deployment_token: 'live-tok'};
   vm.runInContext('renderHandoff()', env);
   assert.equal($('deployImplementation').classList.contains('hidden'), false);
   assert.equal($('deployImplementation').disabled, false);
@@ -386,6 +402,10 @@ const validProposal = {
     review: {fingerprint: 'approved', hashes: {'frontloom/static/style.css': 'verified'}}};
   vm.runInContext('renderHandoff()', env);
   assert.equal($('deployImplementation').textContent, '部署并刷新');
+  assert($('deployImplementation').disabled, '历史复核不能绕过体检');
+  project.deployment = {target:'8795',worker_ready:true,enabled:true};
+  ws.implementationReceipt.deployment_token = 'signed';
+  draw();
   const calls = [];
   env.api = async (path, options) => {
     calls.push(path);
@@ -394,16 +414,15 @@ const validProposal = {
       return {job: 'release'};
     }
     if (path === '/deployments/release') return {status: 'succeeded'};
-    assert.equal(options.body.fingerprint, 'approved');
-    assert.equal(options.body.confirmed, true);
-    return {...ws.implementationReceipt, deployment_token: 'signed', preview_hashes: project.deployment.review.hashes, preview_review: 'approved'};
+    if (path.endsWith('/delivery-state')) return state;
+    throw Error('不应请求额外授权');
   };
   const pending = $('deployImplementation').onclick();
   assert.equal($('deployImplementation').disabled, true);
   assert.equal($('deployImplementation').textContent, '正在部署…');
   await $('deployImplementation').onclick();
   await pending;
-  assert.deepEqual(calls, [`/implementation/${project.id}/confirm-preview`, `/implementation/${project.id}/deploy`, '/deployments/release']);
+  assert.deepEqual(calls, [`/implementation/${project.id}/deploy`, '/deployments/release',`/implementation/${project.id}/delivery-state`]);
   assert.equal($('deployImplementation').classList.contains('hidden'), true);
   assert.equal($('openDeployment').classList.contains('hidden'), false);
   $('openDeployment').onclick();
@@ -412,11 +431,11 @@ const validProposal = {
 
   project.deployment.status = undefined;
   vm.runInContext('renderHandoff()', env);
-  env.api = async path => path.endsWith('/deploy') ? {job:'retry'} : {status:'failed',error:'integrity'};
+  env.api = async path => path.endsWith('/delivery-state') ? state : path.endsWith('/deploy') ? {job:'retry'} : {status:'failed',error:'integrity'};
   await $('deployImplementation').onclick();
   assert.equal($('deployImplementation').textContent, '重试部署');
   assert.match($('implementationDeployStatus').textContent, /静态文件/);
-  env.api = async path => path.endsWith('/deploy') ? {job:'retry'} : {status:'succeeded'};
+  env.api = async path => path.endsWith('/delivery-state') ? state : path.endsWith('/deploy') ? {job:'retry'} : {status:'succeeded'};
   Object.defineProperty(env.location, 'href', {set() {throw Error('blocked');}, configurable:true});
   await $('deployImplementation').onclick();
   assert.equal($('openDeployment').classList.contains('hidden'), false);
@@ -426,6 +445,93 @@ const validProposal = {
   vm.runInContext('renderHandoff()', env);
   await $('deployImplementation').onclick();
   assert.equal(env.location.href, project.deployment.preview_url);
+  const fixtures = process.argv[2] ? JSON.parse(fs.readFileSync(process.argv[2],'utf8')) : {};
+  const proposal = {...validProposal,projectId:project.id,basis:verifiedBasis,verification:{valid:true}};
+  const images = {approved:'approved',current:{390:'mobile',1440:'wide'},before:{390:'original'}};
+  for (const [status, code, label] of [['layout','narrow_primary','布局硬拦'],['design','distorted','设计硬拦'],['unverified','vision','未验证'],['minor','weight','轻微视觉差异'],['passed',null,'通过']]) {
+    const page = {page_id:'p1',status,images,issues:code ? [{code,width:390,status,message:'HTTP 502 /root/private'}] : []};
+    const report = fixtures[status] || {version:'this-version',status,pages:[page]};
+    ws.implementation = {...proposal,render_check:report};
+    draw();
+    const shown = nodes($('renderResult')).map(n=>n.textContent).join(' ');
+    assert(shown.includes(label),shown);
+    assert.doesNotMatch(shown,/HTTP|private/);
+    assert($('deployImplementation').disabled);
+    if (['design','layout','unverified'].includes(status)) {
+      assert($('applyImplementation').hidden && $('applyImplementation').disabled);
+      $('applyImplementation').onclick(); assert(!$('implementationConfirm').open);
+      assert(nodes($('renderResult')).find(n=>n.tag==='details').open);
+      assert(!control('renderResult','接受差异并继续'));
+    }
+    if (status === 'unverified') {
+      assert.match(shown,/看图/); assert.doesNotMatch(shown,/走样/);
+      env.api = async path => {assert(path.endsWith('/jobs/cancel'));return {status:'cancelled'};};
+      await control('renderResult','保留原版').onclick();
+      assert.equal(ws.implementation,undefined);
+      ws.implementationGenerationIssue = undefined;
+    }
+    if (status === 'design') {
+      const pictures = nodes($('renderResult')).filter(n=>n.tag==='img');
+      assert.equal(pictures.length,3);
+      assert(pictures.every(n=>n.src.includes(`/images/${report.version}/`)));
+      if (!fixtures.design) {
+        assert(pictures[2].src.endsWith('/mobile'));
+        pictures[2].onerror();
+        assert(nodes($('renderResult')).some(n=>n.textContent.includes('图片已失效')));
+      }
+      let request;
+      env.api = async (path,options,relay) => {
+        if(path.endsWith('/repair-page')) {request = [options.body.token,options.body.page_id,relay];return {};}
+        return {status:'ready',proposal:{...proposal,token:'new'}};
+      };
+      await control('renderResult','只修这一页').onclick();
+      assert.deepEqual(request,[proposal.token,report.pages[0].page_id,'text']);
+      assert.equal(ws.implementation.token,'new');
+    }
+    if (status === 'minor') {
+      assert(control('renderResult','重新修复'));
+      let sent;
+      env.api = async (path,options) => {
+        if (path.endsWith('/apply')) {sent = options.body; return {...written,files:[]};}
+        return state;
+      };
+      assert.equal($('applyImplementation').textContent,'接受差异并继续');
+      await $('implementationConfirmApply').onclick(); assert(!sent);
+      $('applyImplementation').onclick(); assert(!sent);
+      await $('implementationConfirmApply').onclick();
+      assert.equal(sent.accept_minor_version,report.version);
+      assert.equal(sent.token,proposal.token);
+    }
+  }
+  for (const report of [null,{}, {...passed,pages:[]},{...passed,pages:[null]}]) {
+    ws.implementation = {...proposal,render_check:report}; draw(); assert($('applyImplementation').disabled);
+  }
+  ws.implementation = undefined;
+  env.api = async path => {assert(path.endsWith('/jobs/cancel'));return {status:'cancelled'};};
+  await assert.rejects(env.withImplementationProgress('检查',async update=>{
+    update({stage:'repairing',rounds:1,completed:1,total:2,pages:passed.pages});
+    assert.match($('implementationProgressText').textContent,/1\/2 页.*第 1\/2 轮/);
+    assert(!$('stopImplementationPlan').hidden);
+    await $('stopImplementationPlan').onclick();
+    return proposal;
+  }),e=>e.kind==='cancelled');
+  const actions = [];
+  Object.assign(state,{can_restore_source:true,can_restore_preview:true,active:'preview-id',preview_state:'switched'});
+  project.deployment = {target:'8795',enabled:true};
+  env.api = async (path,options) => {
+    if (path.endsWith('/delivery-state')) return {...state};
+    actions.push([path.split('/').pop(),options.body.token]);
+    if (path.endsWith('/restore-source')) Object.assign(state,{source_state:'restored',can_restore_source:false});
+    else Object.assign(state,{preview_state:'restored',can_restore_preview:false});
+    return {};
+  };
+  await env.refreshDelivery(project);
+  await $('restoreSource').onclick();
+  assert.match($('sourceResult').textContent,/已恢复/); assert.match($('previewResult').textContent,/已切换/);
+  assert($('deployImplementation').disabled);
+  await $('restorePreview').onclick();
+  assert.match($('previewResult').textContent,/已回滚/);
+  assert.deepEqual(actions,[['restore-source','write-task'],['restore-preview','preview-id']]);
   console.log('IMPLEMENTATION_POLLING_OK');
 })().catch(error => {
   console.error(error);

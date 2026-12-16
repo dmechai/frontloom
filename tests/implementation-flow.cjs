@@ -10,9 +10,10 @@ const fixture = {id:'preview', name:'测试项目', path:'/fixture', writable:tr
   artifacts:pages.map((p,i)=>({id:'a'+i,page_id:p.id,approved:i!==3,reviewed_revision:1,filename:i+'.png'})),
   deployment:{target:'8795',worker_ready:true,enabled:false}};
 const coverage = [{title:'页面 0',page_id:'p0',files:'global.css',file_impact:{'global.css':'includes_unselected_pages'},unselected_page_impacts:['p1']}];
-const proposal = {token:'one',diff:'--- global.css\n+++ global.css\n@@ -1 +1 @@\n-a\n+b\n',coverage,validation:{checked:[],skipped:['global.css']},
+const render_check={version:'v',status:'passed',pages:[{page_id:'p0',status:'passed',issues:[]}]};
+const proposal = {render_check,token:'one',diff:'--- global.css\n+++ global.css\n@@ -1 +1 @@\n-a\n+b\n',coverage,validation:{checked:[],skipped:['global.css']},
   basis:{project_path:'/fixture',scope:'full',page_ids:['p0'],pages:[{id:'p0',title:'页面 0',brief_revision:1,artifact_id:'a0'}]},verification:{valid:true}};
-const receipt = {at:'2026-12-15T00:00:00Z',files:['global.css'],pages:coverage,skipped:['global.css'],preview_hashes:{},deployment_token:'fixture'};
+const receipt = {render_check,source_state:'written',task_id:'write',at:'2026-12-15T00:00:00Z',files:['global.css'],pages:coverage,skipped:['global.css'],preview_hashes:{},deployment_token:'fixture'};
 async function exercise(browser,width,height) {
   const page = await browser.newPage({viewport:{width,height},locale:'zh-CN'});
   page.setDefaultTimeout(5000);
@@ -20,12 +21,13 @@ async function exercise(browser,width,height) {
   page.on('pageerror', e=>errors.push(e.stack));
   page.on('console', m=>{if(m.type()==='error') errors.push(m.text());});
   page.on('response', r=>{if(r.status()>=400) errors.push(r.url());});
+  let report=render_check;
   let status = 'idle', release, eligibilityPages = pages;
   const hold = new Promise(resolve => {release = resolve;});
   await page.route('**/*', async route=>{
     const req=route.request(), url=new URL(req.url()), name=url.pathname;
     if (name==='/' || name.startsWith('/static/')) return route.fulfill({path:path.join(__dirname,'../frontloom/static',name==='/'?'index.html':name.slice(8))});
-    if(name.startsWith('/api/artifacts/')) return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'});
+    if(name.startsWith('/api/artifacts/') || name.includes('/images/')) return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'});
     let json = name==='/api/projects'?[]:{ai_configured:true};
     if(name.endsWith('/eligibility')) {
       const all = eligibilityPages !== pages;
@@ -41,8 +43,9 @@ async function exercise(browser,width,height) {
         if(jobs.length===1) await hold;
         status=jobs.length===1?'failed':'ready';
       }
-      json={status,proposal};
+      json={status,proposal:{...proposal,render_check:report}};
     }
+    if(name.endsWith('/delivery-state')) json={source_state:'written',preview_state:'unchanged',task_id:'write'};
     if(name.endsWith('/apply')) { writes.push(req.postDataJSON()); status='complete'; json=receipt; }
     return route.fulfill({json});
   });
@@ -144,7 +147,7 @@ async function exercise(browser,width,height) {
     await checkImpact({页面:['页面 1']});
     await click('targetClear'); assert.equal(await checked(),0); assert(await page.isDisabled('#planGenerate'));
     await boxes.first().check(); await click('targetInvert'); assert.equal(await checked(),2);
-    await click('pageOnly'); await click('planGenerate'); await click('interactionAccept');
+    await click('pageOnly'); await click('autoRepair'); await click('planGenerate'); await click('interactionAccept');
     await page.waitForSelector('#planGenerate:disabled');
     assert.equal(await page.locator('#planTargetPages input:enabled').count(),0);
     release(); await page.waitForSelector('#planGenerate:enabled');
@@ -154,9 +157,9 @@ async function exercise(browser,width,height) {
     await click('includeShared');
     await checkImpact({页面:['页面 1','页面 2']});
     await click('specNav'); await click('implementationNav'); assert.equal(await checked(),1);
-    await click('planGenerate'); await click('interactionAccept');
+    await click('autoRepair'); await click('planGenerate'); await click('interactionAccept');
     await page.waitForSelector('#applyImplementation:enabled');
-    assert.deepEqual(jobs,[{page_ids:['p1','p2'],shared_file_policy:'page_only'},{page_ids:['p0'],shared_file_policy:'include_shared'}]);
+    assert.deepEqual(jobs,[{auto_repair:false,page_ids:['p1','p2'],shared_file_policy:'page_only'},{auto_repair:true,page_ids:['p0'],shared_file_policy:'include_shared'}]);
     assert(!await page.isVisible('#implementationReview')); await check();
     assert.equal(await page.locator('#toggleDiff:visible').count(),1);
     await firstScreen(page, 'applyImplementation');
@@ -186,6 +189,32 @@ async function exercise(browser,width,height) {
     }
     eligibilityPages = pages;
     status='ready';
+    for(const [grade,code] of [['design','distorted'],['layout','narrow_primary'],['unverified','vision'],['minor','weight']]) {
+      report={version:'this-version',status:grade,pages:[{page_id:'p0',status:grade,issues:[{status:grade,code,width:390,message:'HTTP 502 /root/private'}],
+        images:{approved:'design',before:{390:'old'},current:{390:'new'}}}]};
+      await page.evaluate(data=>openProject(data),{...fixture,id:grade});
+      const area=page.locator(`#renderResult[data-status="${grade}"]`);
+      await area.waitFor();
+      assert.doesNotMatch(await area.innerText(),/HTTP|private/);
+      assert(!await page.isVisible('#deployImplementation'));
+      assert.equal(await page.isVisible('#applyImplementation'),grade==='minor');
+      if(grade==='unverified') {
+        assert(await page.isVisible('#planModelSettings'));
+        assert.doesNotMatch(await area.innerText(),/走样/);
+      } else {
+        if(grade!=='minor') await area.locator('.render-compare summary').click();
+        assert.equal(await area.locator('select').inputValue(),'390');
+        assert.equal(await area.locator('figure:visible').count(),width<768?1:3);
+        if(width<768) {
+          await area.getByRole('button',{name:'修改前',exact:true}).click();
+          assert.match(await area.locator('figure:visible img').getAttribute('src'),/images\/this-version\/old$/);
+        }
+        await area.locator('select').selectOption('1440');
+        assert.match(await area.innerText(),/本页未保存/);
+      }
+      await check();
+    }
+    report=render_check;
     await page.evaluate(data=>openProject(data),{...fixture,id:'readonly',writable:false});
     await page.waitForSelector('#exportDiff');
     assert(!await page.isVisible('#applyImplementation'));

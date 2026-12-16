@@ -1,25 +1,25 @@
 import {$, ws, UserError, userError, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=126';
+  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=127';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, filterInventoryHistory, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=126';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=126';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=127';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=127';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=126';
-import {renderVersionReview, setReviewFit} from './review.js?v=126';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=127';
+import {renderVersionReview, setReviewFit} from './review.js?v=127';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, loadEligibility} from './delivery.js?v=126';
-import * as briefsView from './briefs.js?v=126';
-import * as designView from './design.js?v=126';
-import * as reviewView from './review.js?v=126';
-import * as deliveryView from './delivery.js?v=126';
-import {publishTestBridge} from './test-bridge.js?v=126';
+  restoreImplementation, loadEligibility} from './delivery.js?v=127';
+import * as briefsView from './briefs.js?v=127';
+import * as designView from './design.js?v=127';
+import * as reviewView from './review.js?v=127';
+import * as deliveryView from './delivery.js?v=127';
+import {publishTestBridge} from './test-bridge.js?v=127';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -69,7 +69,7 @@ $('scratchInspectUpload').onclick = async () => {
     const result = await api('/projects/inspect-upload', {method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Frontloom-Filename': encodeURIComponent(file.name)}, body: file});
     if (!$('scratchTitle').value.trim()) $('scratchTitle').value = result.title;
     if (result.suggestion && (!$('scratchPurpose').value.trim() || await frontloomConfirm(tr(`使用提取的用途替换已填写内容？\n${result.suggestion}`, `Replace the existing purpose?\n${result.suggestion}`)))) $('scratchPurpose').value = result.suggestion;
-    $('scratchUploadFeedback').textContent = tr(`已提取页面线索；原文件已丢弃。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);
+    $('scratchUploadFeedback').textContent = tr(`产物：已提取页面线索，原文件已丢弃。仅静态检查、未执行上传代码、未经真实渲染验证。${result.route_count ? `识别到 ${result.route_count} 个页面入口。` : ''}`, `Page hints extracted; the original file was discarded. Static analysis only; uploaded code was not executed or rendered.${result.route_count ? ` Found ${result.route_count} routes.` : ''}`);
   } catch (error) {
     $('scratchUploadFeedback').textContent = userError(error, tr('文件分析失败，请核对文件后重试。', 'Check the file and retry.'));
   } finally {

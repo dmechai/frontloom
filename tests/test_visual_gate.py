@@ -1,5 +1,7 @@
 import asyncio
 import json
+import subprocess
+from pathlib import Path
 from hashlib import sha256
 from unittest.mock import AsyncMock
 
@@ -123,9 +125,31 @@ def test_batch_budget(site, monkeypatch, answers, rounds, accepted, status):
     chat = AsyncMock(side_effect=answers)
     monkeypatch.setattr(app, 'chat_with_channel', chat)
     files, report = asyncio.run(repair.check(*site))
+    if rounds == 2:
+        assert [(r['added'], r['resolved'], r['remaining']) for r in report['history']] == [
+            (0, 1, n) for n in ([1, 0] if status == 'passed' else [2, 1])]
     assert report['rounds'] == rounds and report['status'] == status and chat.await_count == len(answers)
     assert files['style.css']['after'].count('100%') == accepted
     assert (site[2] / 'style.css').read_text() == '.home-card { width: auto; }'
+
+
+def test_jobs_reports_drive_writeback_ui(site, monkeypatch, tmp_path):
+    reports = {}
+    for code in (None, 'overlap', 'swapped', 'weight', 'bad_code'):
+        monkeypatch.setattr(app, 'chat_with_channel', AsyncMock(return_value=response(code) if code else response()))
+        files, report = asyncio.run(repair.check(*site, auto=False))
+        proposal(site, files, report)
+        path = site[1]
+        data = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(data, diff='--- a/style.css', validation={'checked': ['style.css']})))
+        snapshot = path.stat().st_mtime_ns, path.read_bytes()
+        job = asyncio.run(app.implementation_job_status('demo'))
+        assert snapshot == (path.stat().st_mtime_ns, path.read_bytes())
+        reports[report['status']] = job['proposal']['render_check']
+    assert set(reports) == {'passed', 'layout', 'design', 'minor', 'unverified'}
+    fixture = tmp_path / 'reports.json'
+    fixture.write_text(json.dumps(reports))
+    subprocess.run(['node', str(Path(__file__).with_name('implementation-polling.cjs')), str(fixture)], check=True, timeout=15)
 
 
 def test_shared_regression_rejects_improved_target():
@@ -192,7 +216,8 @@ def test_upload_never_renders(monkeypatch):
     assert data['render_verified'] is False and data['render_check']['status'] == 'unverified'
 
 
-def test_complete_preview_rechecks_final_assets_without_owner_gate(site, monkeypatch, tmp_path):
+@pytest.mark.parametrize('restore_first', [False, True])
+def test_complete_preview_rechecks_final_assets_without_owner_gate(site, monkeypatch, tmp_path, restore_first):
     _, key, root, project, designs, images, _, coverage, channel, progress, validate = site
     preview = gate.preview
     project['pages'].extend(dict(id=s, title=s, path='/#' + s) for s in gate.STAGES)
@@ -235,8 +260,14 @@ def test_complete_preview_rechecks_final_assets_without_owner_gate(site, monkeyp
     assert state['source_state'] == 'written' and state['preview_state'] == 'switched'
     with pytest.raises(HTTPException):
         write_recovery.restore_preview('demo', 'stale')
+    if restore_first:
+        write_recovery.restore_source('demo', receipt['task_id'])
+        state = app.delivery_state('demo')
+        assert state['source_state'] == 'restored' and state['preview_state'] == 'switched'
+        assert state['active'] == job and state['can_restore_preview'] and not state['can_restore_source']
+        assert 'deployment_token' not in project['write_receipt']
     assert write_recovery.restore_preview('demo', job)['active'] is None
-    assert (root / path).read_text() == changes[path]['after']
+    assert (root / path).read_text() == (old.decode() if restore_first else changes[path]['after'])
 
 
 def test_receipt_failure_rolls_back(site, monkeypatch):

@@ -199,6 +199,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     implementation = {
       projectId: project.id, token: 'reviewed-token',
+      render_check: {status:'passed',version:'checked',pages:[{page_id:'home',status:'passed',issues:[]}]},
       diff: '--- index.html\n+++ index.html\n@@ -1 +1 @@\n-old\n+new\n',
       coverage: [{page_id: 'home', title: '首页', files: 'index.html', conflicts: [conflict]}],
     };
@@ -332,6 +333,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('scratchFile').files = transfer.files;
     $('scratchInspectUpload').click();
     for (let i = 0; i < 100 && !$('scratchTitle').value; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    if (!$('scratchUploadFeedback').textContent.includes('仅静态检查、未执行上传代码、未经真实渲染验证')) throw Error('缺少静态检查边界');
     if ($('scratchTitle').value !== '新上传页面' || $('scratchPurpose').value !== '新项目用途') {
       throw new Error('The uploaded file did not populate the clean new-project form.');
     }

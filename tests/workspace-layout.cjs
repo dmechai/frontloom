@@ -34,6 +34,7 @@ const server = http.createServer((req,res)=>{
     return;
   }
   const routes = {'/api/version':{},'/api/config':{ai_configured:true,image_configured:true},'/api/projects':[project],'/api/projects/demo':project,
+    '/api/implementation/demo/delivery-state':{source_state:'unknown',preview_state:'unchanged'},
     '/api/implementation/demo/jobs':{status:'idle'},'/api/implementation/demo/eligibility':{pages:pages.map(p=>({page_id:p.id,can_generate:true})),file_owners:{}}};
   if(!routes[file]) res.statusCode=404;
   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(routes[file] || {}));

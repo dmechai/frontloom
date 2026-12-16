@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=126">
-<link rel="stylesheet" href="/static/workspace-layout.css?v=126">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=127">
+<link rel="stylesheet" href="/static/workspace-layout.css?v=127">
 </head>
 <body data-inventory-home="工作台首页" data-inventory-home-region="#setup" data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -739,6 +739,8 @@
           <label><input type="radio" name="sharedPolicy" id="pageOnly"><span data-en="Target-only files (may limit fidelity)">仅目标页专属改动（可能无法完整还原）</span></label>
           <button type="button" id="expandTargets" class="quiet" data-en="Adjust selection">返回扩大选择</button>
         </div>
+        <label class="render-option"><input type="checkbox" id="autoRepair" checked><span data-en="Auto-repair up to twice per batch (may use coding credits)">整批最多自动修 2 轮，可能消耗写码额度</span></label>
+        <p data-en="Even when off, desktop and mobile layouts are checked in an isolated copy before writing.">写回前先在隔离副本检查电脑与手机排版。关闭只跳过修复，不跳过检查。</p>
         <p id="planCommandHelp" role="status" aria-atomic="true"></p>
         <div class="button-row">
           <button id="planGenerate" class="primary workspace-control" type="button" aria-disabled="true" aria-describedby="planCommandHelp planError">生成代码方案</button>
@@ -770,6 +772,7 @@
     </details>
     <section id="planResult" class="panel" aria-labelledby="planResultTitle" hidden>
       <div class="plan-result-heading"><h2 id="planResultTitle" data-en="Proposal result">方案结果</h2><span id="planResultState" class="workspace-badge"></span></div>
+      <div id="renderResult" hidden></div>
       <p id="planResultSummary"></p>
       <ul id="planResultBasis"></ul>
       <p id="planResultNote"></p>
@@ -793,7 +796,7 @@
   </details>
   <div id="implementationActivity">
     <p id="implementationStatusNote"></p>
-    <div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed"></span><button id="stopImplementationPlan" class="quiet" type="button" hidden aria-label="停止生成代码方案">停止生成代码方案</button></div>
+    <div id="implementationProgress" class="hidden"><progress aria-labelledby="implementationProgressText"></progress><span id="implementationProgressText" role="status" aria-atomic="true"></span><span id="implementationElapsed"></span><button id="stopImplementationPlan" class="quiet" type="button" hidden data-en="Stop and keep original">停止并保留原版</button><div id="renderSteps"></div></div>
     <p id="implementationFeedback" role="status" class="impl-feedback hidden"></p>
     <button id="restoreWriteBack" class="quiet hidden" type="button" data-en="Restore files to before write-back">恢复到写回前</button>
   </div>
@@ -824,10 +827,15 @@
     <p id="targetMismatch" role="status"></p>
     <p id="implementationWriteError" aria-label="源码写回失败" data-inventory-parent="#implementation" role="alert"></p>
   </section>
+  <div id="deliveryStates" hidden>
+    <div><strong id="sourceResult" role="status"></strong><button class="quiet" id="restoreSource" hidden data-en="Restore project source">恢复用户源码</button></div>
+    <div><strong id="previewResult" role="status"></strong><button class="quiet" id="restorePreview" hidden data-en="Roll back 8795 preview">回滚 8795 预览指针</button></div>
+    <span id="restoreFeedback" role="status"></span>
+  </div>
   <div id="writeOutcome" hidden><p id="receiptImpact"></p>
   <section class="impl-card" aria-labelledby="implementationRecordTitle">
     <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><details id="implementationReceiptDetails" class="hidden"><summary data-en="Pages and files">涉及页面与文件</summary><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></details><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployStatus" data-en="Deploy and refresh">部署并刷新</button><p id="implementationDeployStatus" role="status" aria-atomic="true"></p>
-    <p id="verifyLocally" data-en="Writing files does not run tests. Build and test in the target project, then compare desktop and mobile views.">写入文件不会自动运行测试。请在目标项目构建并运行测试，再对照确认稿检查电脑和手机页面。</p>
+    <p id="verifyLocally" data-en="Rendering checks do not replace build and functional tests in the target project.">隔离副本的排版检查不能替代目标项目的构建和功能测试。</p>
     <button id="openDeployment" class="quiet impl-action hidden" type="button" data-en="Open preview">打开预览</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
   </section>
 
@@ -961,6 +969,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" aria-label="操作确认" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=126"></script>
+<script type="module" src="/static/app.js?v=127"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

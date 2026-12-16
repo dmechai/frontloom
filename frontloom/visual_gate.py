@@ -262,7 +262,9 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
     version = secrets.token_hex(16)
     pages = []
     titles = {p['id']: p['title'] for p in project['pages']}
-    progress.update(stage='rendering', completed=0, total=len(routes), pages=[], source_state='unchanged', preview_state='unchanged')
+    progress.update(stage='rendering', completed=0, total=len(routes), pages=[], source_state='unchanged', preview_state='unchanged',
+                    checklist=[dict(page_id=pid, title=titles.get(pid, entry), regression=pid not in images)
+                               for entry, pid in routes.items()])
     if not baseline:
         original, _ = bundle(root, {})
         before, _ = await capture(original, routes, workspace)

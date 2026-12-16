@@ -44,7 +44,8 @@ def delivery_state(pid):
             if current.get('error') == 'restored':
                 state['preview_state'] = 'restored'
             elif current.get('status') == 'succeeded' and current.get('active'):
-                state['preview_state'] = 'switched' if current.get('receipt') == preview.identity(receipt) else 'previous'
+                identity = receipt.get('pre_restore_identity') if state['source_state'] in ('restored', 'restoring') else preview.identity(receipt)
+                state['preview_state'] = 'switched' if identity and current.get('receipt') == identity else 'previous'
             state['active'] = current.get('active')
             state['can_restore_preview'] = bool(current.get('active') and current.get('status') == 'succeeded')
     return state
@@ -78,7 +79,9 @@ def restore_source(pid, task_id):
                     f.write(original)
                 Path(f.name).chmod(target.stat().st_mode & 0o777)
             # 先撤销发布资格；中断可用同一备份继续，已恢复文件不重复替换。
-            record = dict(receipt, source_state='restoring', render_check=None)
+            # 恢复源码会改变回执摘要，但不会切换预览；仅用于展示，绝不恢复发布资格。
+            record = dict(receipt, source_state='restoring', render_check=None,
+                          pre_restore_identity=receipt.get('pre_restore_identity') or preview.identity(receipt))
             record.pop('deployment_token', None)
             app.store(pid, {'write_receipt': record})
             for path, temp, expected in staged:

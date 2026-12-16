@@ -1,11 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=126';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=126';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=127';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=127';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=127';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=126';
-import {reviewBriefVersion} from './review.js?v=126';
+  renderArtifacts} from './design.js?v=127';
+import {reviewBriefVersion} from './review.js?v=127';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -212,6 +213,8 @@ function implementationStageLabel() {
   if (ws.implementationBusy) return ws.implementationOperation === 'write' ? tr('写入中', 'Writing') : tr('生成中', 'Generating');
   if (ws.implementationRecoveryEnabled) return tr('部分写回，待恢复', 'Partial write');
   if (ws.implementationWriteIssue && ws.implementationWriteIssue.id === ws.project?.id) return tr('待核对', 'Needs recheck');
+  if (ws.implementation && verdict(ws.implementation.render_check) !== 'passed') return labels()[verdict(ws.implementation.render_check)];
+  if (!ws.implementation && currentDelivery()?.source_state === 'restored') return tr('源码已恢复','Source restored');
   if (ws.implementation) return ws.implementation.invalid ? tr('需重新生成', 'Regeneration needed') : tr('待确认写回', 'Ready to write');
   if (ws.implementationReceipt) return ws.project?.deployment?.status === 'succeeded' ? tr('已部署', 'Deployed') : tr('已写入 · 待验证', 'Written · verify');
   return tr('未开始', 'Not started');
@@ -240,7 +243,7 @@ function implementationPlanFacts() {
   const stale = pages.filter(page => page.document?.trim() && page.document_stale);
   const dirty = pages.filter(page => briefDrafts.has(briefKey(ws.project.id, page.id)));
   const issue = ws.implementationGenerationIssue?.id === ws.project?.id ? ws.implementationGenerationIssue : undefined;
-  const working = ws.implementationBusy || Boolean(ws.implementationLookup?.id === ws.project?.id && ws.implementationLookup) || ws.projectConnecting;
+  const working = ws.implementationBusy || !!ws.deliveryOperation || !!ws.deploymentJob || Boolean(ws.implementationLookup?.id === ws.project?.id && ws.implementationLookup) || ws.projectConnecting;
   const updatingInputs = inventoryBusy() || ws.pageSelectionBusy || ws.approvalBusy || Boolean(ws.briefWrite) || ws.pageBriefBatchBusy || ws.sharedBriefBusy || ws.analysisAdding;
   const next = working || updatingInputs ? tr('请等待当前任务或材料更新结束。', 'Wait for the current task or input update to finish.')
     : issue?.kind === 'unknown' ? tr('请先查询后台任务，再决定是否重试。', 'Check the background task before retrying.')
@@ -294,13 +297,16 @@ function renderImplementationPlan(proposal, facts) {
   $('planCommand').dataset.state = next ? 'waiting' : 'ready';
   $('planCheckJob').hidden = issue?.kind !== 'unknown';
   $('planCheckJob').setAttribute('aria-disabled', String(working));
-  $('planModelSettings').hidden = textReady && issue?.kind !== 'model';
+  const unverified = proposal && verdict(proposal.render_check) === 'unverified';
+  $('planModelSettings').hidden = !unverified && textReady && issue?.kind !== 'model';
+  $('autoRepair').disabled = !!working;
+  renderCheck(proposal, working, repairPage, keepOriginal);
   $('planGenerate').disabled = !!next;
   implementationText('planCommandHelp', next || (ws.project.writable === true && !facts.records.get(pages[0]?.id)?.reasons?.includes('read_only') ? tr('写入前可选看差异，需另行确认。', 'Diff optional. Writing requires confirmation.') : tr('只读项目可生成和导出方案，不可写回。', 'Read only: generate and export only.')));
   implementationText('planGenerate', generatingPlan ? tr('正在生成代码方案…', 'Generating proposal…') : issue ? tr('重试生成代码方案', 'Retry proposal generation') : proposal ? tr('重新生成代码方案', 'Regenerate proposal') : tr('生成代码方案', 'Generate code proposal'));
   implementationText('planError', issue ? implementationPlanError(issue.kind) : '');
   updateImplementationPlanTask(proposal);
-  $('planResult').hidden = !proposal;
+  $('planResult').hidden = !proposal || generatingPlan;
   if (!proposal) return;
   badge('planResultState', !proposal.invalid, issue ? tr('上一次方案', 'Previous proposal') : proposal.invalid ? tr('仅供参考', 'Reference only') : tr('已生成', 'Generated'));
   implementationText('proposalImpact', coverageImpact(proposal.coverage, proposal.validation?.skipped));
@@ -394,7 +400,7 @@ function showWorkStage(proposal, facts, writeIssue) {
   const result = proposal || (written && ws.implementationReceipt);
   if (shownResult !== result) {
     shownResult = result;
-    $('targetEditor').open = !result || !!proposal?.invalid;
+    $('targetEditor').open = !result || !!proposal?.invalid || !!proposal && verdict(proposal.render_check) === 'unverified';
     setDiffOpen(!!proposal && onImplementationReview());
     $('handoff').open = false;
   }
@@ -409,7 +415,7 @@ function showWorkStage(proposal, facts, writeIssue) {
     implementationText('implementationFeedback', '');
     implementationText('planContext', `${ws.project?.name || ''} · ${implementationStageLabel()}`);
   }
-  const current = written ? 4 : proposal && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
+  const current = written ? 4 : proposal && ['minor','passed'].includes(verdict(proposal.render_check)) && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
   $('implementationFlow').querySelectorAll('li').forEach((item, i) => {
     item.dataset.step = `${i + 1}/5`;
     item.setAttribute('aria-current', i === current ? 'step' : 'false');
@@ -433,8 +439,10 @@ function updateImplementationControls() {
   const changedTargets = proposal && planFacts.loaded && !stale && (implementationInputs(planFacts.pages).scope !== inputs.scope || (proposal.shared_file_policy && proposal.shared_file_policy !== planFacts.policy));
   implementationText('targetMismatch', changedTargets ? tr('选择或共享策略已变更，请重新生成后再写回。', 'Targets or sharing policy changed. Regenerate before writing.') : '');
   const ready = Boolean(proposal && !stale && !blocked && !changedTargets);
-  $('exportDiff').hidden = writable || !proposal?.diff;
-  $('applyImplementation').hidden = !writable;
+  const gate = verdict(proposal?.render_check);
+  const permitted = ['passed','minor'].includes(gate) && !planFacts.issue && (!ws.project?.source_mode || ws.project.source_mode === 'server');
+  $('exportDiff').hidden = writable || !proposal?.diff || !permitted;
+  $('applyImplementation').hidden = !writable || !permitted;
   const writePaths = implementationWritePaths(proposal);
   const writeIssue = ws.implementationWriteIssue?.id === ws.project?.id ? ws.implementationWriteIssue : undefined;
   const generationIssue = ws.implementationGenerationIssue?.id === ws.project?.id ? ws.implementationGenerationIssue : undefined;
@@ -477,11 +485,13 @@ function updateImplementationControls() {
             : tr('写入前由服务器复查源文件及方案是否仍有效。', 'The server rechecks the source and proposal before writing.');
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', stale ? fresh : '');
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
-  $('applyImplementation').disabled = planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
-  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : tr('写入项目源码…', 'Write to project source…'));
+  $('applyImplementation').disabled = !permitted || planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
+  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'minor' ? tr('接受差异并继续','Accept differences and continue') : tr('写入项目源码…', 'Write to project source…'));
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
   implementationText('implementationWriteError', writeIssue ? tr(`未能确认本次写回结果：${writeIssue.message}。若部分文件已写入，请先核对目标源码和服务器记录，再决定是否重新生成。`, `Could not confirm this write: ${writeIssue.message}. Some files may have been written. Check the target source and server records before generating again.`) : '');
-  const writeHelp = !ws.project ? tr('请先连接项目。', 'Connect a project first.')
+  const writeHelp = proposal && !permitted ? tr('本批暂不能写回，请先处理检查结果。','Resolve the check results before writing.')
+    : gate === 'minor' && writable && ready ? tr('接受本版差异后，仍需确认写回文件。','Accept this version, then confirm the files to write.')
+    : !ws.project ? tr('请先连接项目。', 'Connect a project first.')
     : typeof ws.project.writable !== 'boolean' ? tr('尚未确认写权限。可继续查看已有差异。', 'Write permission is unverified. Existing diffs remain available.')
       : !writable ? tr('项目为只读，可继续审阅，但不能写入。', 'This project is read-only. Review is available; writing is disabled.')
         : changedTargets ? $('targetMismatch').textContent
@@ -500,6 +510,7 @@ function updateImplementationControls() {
   $('applyImplementation').title = writeHelp;
   renderImplementationPlan(proposal, planFacts);
   showWorkStage(proposal, planFacts, writeIssue);
+  if (proposal && !permitted && !writeIssue) $('writeAction').hidden = true;
   return proposal;
 }
 const implementationHunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -832,13 +843,77 @@ $('toggleDiff').onclick = event => {
   if (!$('optionalDiff').hidden) renderImplementationReview(updateImplementationControls());
 };
 $('exportDiff').onclick = () => {
-  if (!ws.implementation?.diff) return;
+  if ($('exportDiff').hidden || !ws.implementation?.diff) return;
   const link = node('a', '');
   link.download = 'frontloom.patch';
   link.href = URL.createObjectURL(new Blob([ws.implementation.diff], {type: 'text/plain'}));
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 };
+function currentDelivery() {
+  return ws.deliveryOwner === ws.project ? ws.deliveryState : undefined;
+}
+
+async function refreshDelivery(owner) {
+  if (!owner || owner !== ws.project || owner.source_mode && owner.source_mode !== 'server') return;
+  const request = ws.deliveryRequest = {};
+  const state = await api(`/implementation/${enc(owner.id)}/delivery-state`, {cache:'no-store',signal:AbortSignal.timeout(15000)}).catch(() => null);
+  if (owner !== ws.project || ws.deliveryRequest !== request) return;
+  ws.deliveryOwner = owner;
+  ws.deliveryState = state?.source_state ? state : {source_state:'unknown',preview_state:'unknown'};
+  if (state?.source_state === 'partial_failure') ws.implementationRecoveryEnabled = true;
+  if (state?.preview_state === 'restored' && owner.deployment) Object.assign(owner.deployment,{status:undefined,refreshing:false});
+  renderHandoff();
+}
+
+function renderDelivery(proposal, receipt, local) {
+  const state = currentDelivery() || receipt || proposal?.render_check || {};
+  const op = ws.deliveryOperation;
+  const busy = !!(op || ws.implementationBusy || ws.deploymentJob || ws.implementationLookup);
+  $('deliveryStates').hidden = !!local || !ws.project || !(proposal || receipt || state.task_id || ws.implementationRecoveryEnabled || op);
+  const source = op === 'source' ? 'restoring' : state.source_state;
+  const sourceLabel = {unchanged:'未改',written:'已写回',restoring:'恢复中',restored:'已恢复',partial_failure:'部分写回失败'};
+  const previewLabel = {unchanged:'仍是上一版',previous:'仍是上一版',switched:'已切换',restored:'已回滚',unavailable:'未启用'};
+  implementationText('sourceResult', `源码：${sourceLabel[source] || '状态待核实'}`);
+  implementationText('previewResult', `预览：${op === 'preview' ? '回滚中' : previewLabel[state.preview_state] || '状态待核实'}`);
+  $('restoreSource').hidden = !(state.task_id && state.can_restore_source && ws.project?.writable);
+  $('restorePreview').hidden = !(state.active && state.can_restore_preview && ws.project?.writable);
+  $('restoreSource').disabled = $('restorePreview').disabled = busy;
+  implementationText('restoreFeedback', ws.restoreMessage && ws.restoreMessage.owner === ws.project ? ws.restoreMessage.text : '');
+}
+
+async function restoreDelivery(kind) {
+  const owner = ws.project, state = currentDelivery();
+  const source = kind === 'source';
+  const control = $(source ? 'restoreSource' : 'restorePreview');
+  if (!state || control.disabled || control.hidden) return;
+  const token = source ? state.task_id : state.active;
+  const question = source ? tr('恢复写回前的源码并撤销本次部署资格？不会回滚预览。','Restore source and revoke deployment eligibility? Preview stays unchanged.')
+    : tr('仅回滚 8795 预览指针？不会更改用户源码。','Roll back only the preview pointer? Source stays unchanged.');
+  if (!await frontloomConfirm(question) || owner !== ws.project || state !== currentDelivery() || control.disabled) return;
+  ws.deliveryOperation = kind;
+  ws.restoreMessage = undefined;
+  renderHandoff();
+  try {
+    await api(`/implementation/${enc(owner.id)}/restore-${kind}`,json('POST',{token}));
+    if (owner !== ws.project) return;
+    if (source) {
+      if (ws.implementation) ws.implementation.invalid = 'source';
+      ws.implementationReceipt = owner.write_receipt = {...ws.implementationReceipt,source_state:'restored',deployment_token:null,render_check:null};
+      try { localStorage.removeItem(`frontloom-write:${owner.id}`); } catch { /* storage disabled */ }
+    } else if (owner.deployment) Object.assign(owner.deployment,{status:undefined,refreshing:false});
+    ws.restoreMessage = {owner,text:source ? '已恢复源码，未操作预览。' : '已回滚预览，未操作源码。刷新后查看。'};
+  } catch {
+    ws.restoreMessage = {owner,text:'无法确认恢复完成，请核对当前版本与权限后重试。'};
+  } finally {
+    await refreshDelivery(owner);
+    ws.deliveryOperation = undefined;
+    renderHandoff();
+  }
+}
+$('restoreSource').onclick = () => restoreDelivery('source');
+$('restorePreview').onclick = () => restoreDelivery('preview');
+
 function renderHandoff() {
   const proposal = updateImplementationControls();
   const selected = proposalPages(proposal);
@@ -868,12 +943,20 @@ function renderHandoff() {
   const busy = Boolean(ws.deploymentJob);
   const done = info.status === 'succeeded';
   const failed = info.status === 'failed';
-  const ready = !local && receipt && (preview && info.review || receipt.deployment_token &&
-    (info.enabled || info.reason === 'worker_unavailable') && (!preview || receipt.preview_hashes));
+  renderDelivery(proposal, receipt, local);
+  const state = currentDelivery();
+  const check = receipt?.render_check;
+  const verified = verdict(check) === 'passed' || (verdict(check) === 'minor' && check.accepted_version === check.version);
+  const ready = !local && !proposal && ws.implementationGenerationIssue?.id !== ws.project?.id && !ws.implementationBusy && !ws.implementationRecoveryEnabled && !ws.deliveryOperation &&
+    verified && receipt.source_state === 'written' && !receipt.preview_review && !info.review &&
+    (!state || (state.task_id === receipt.task_id && state.source_state === 'written')) && receipt.deployment_token &&
+    (info.enabled || info.reason === 'worker_unavailable') && (!preview || receipt.preview_hashes);
   const target = preview ? '/' : info.preview_url;
   const message = !ws.project ? ''
     : local ? tr('上传脚本仅用于分析。请导出设计资料，在本机项目中实现并发布。', 'Uploads are for analysis only. Export the design and publish locally.')
-    : busy ? tr('正在部署…', 'Deploying…')
+    : busy ? tr('正在切换并安全收尾，请勿关闭页面。', 'Finishing deployment safely…')
+    : state?.source_state === 'restored' ? tr('已恢复源码，本次部署资格已撤销。','Source restored. Deployment revoked.')
+    : state?.source_state === 'unknown' ? tr('状态待核实，请重新打开项目。','Reopen to verify delivery state.')
     : done ? info.refreshing ? tr('部署完成，正在刷新预览', 'Deployed. Refreshing preview…')
       : target ? tr('部署完成，可打开预览。', 'Deployed. Open the preview.') : tr('部署完成，请在目标服务器打开项目验证。', 'Deployed. Verify on the target server.')
     : failed ? deploymentError(info.error)
@@ -967,7 +1050,7 @@ async function withImplementationProgress(message, action, operation = 'generate
           meter.value = state.completed;
         }
         const tally = tracked ? ` ${state.completed}/${state.total}` : '';
-        implementationText('implementationProgressText', tr(`正在写回源码${tally}`, `Writing source files${tally}`));
+        implementationText('implementationProgressText', tr(`正在写回源码${tally} · 正在安全收尾`, `Writing source files${tally}`));
       }
       return;
     }
@@ -980,7 +1063,14 @@ async function withImplementationProgress(message, action, operation = 'generate
       return;
     }
     if (state?.status === 'stopping') {
-      implementationText('implementationProgressText', tr('正在停止生成方案…', 'Stopping proposal generation…'));
+      implementationText('implementationProgressText', tr('正在停止并保留原版…', 'Stopping and keeping original…'));
+      updateImplementationPlanTask();
+      return;
+    }
+    if (state && ['rendering','comparing','repairing'].includes(state.stage)) {
+      meter.max = state.total || 1;
+      meter.value = state.completed || 0;
+      implementationText('implementationProgressText',renderSteps(state));
       updateImplementationPlanTask();
       return;
     }
@@ -1004,21 +1094,25 @@ async function withImplementationProgress(message, action, operation = 'generate
   meter.hidden = false;
   meter.removeAttribute('value');
   implementationText('implementationProgressText', message);
+  $('renderSteps').replaceChildren();
   const stop = $('stopImplementationPlan');
+  let cancellation;
   stop.hidden = operation !== 'generate';
   stop.disabled = false;
   stop.onclick = async () => {
-    if (stop.disabled || ws.project?.id !== id) return;
+    if (finished || stop.disabled || ws.project?.id !== id) return;
     stop.disabled = true;
-    implementationText('implementationProgressText', tr('正在停止生成方案…', 'Stopping proposal generation…'));
+    implementationText('implementationProgressText', tr('正在停止并保留原版…', 'Stopping and keeping original…'));
     try {
-      await api(`/implementation/${enc(id)}/jobs/cancel`, json('POST', {}));
+      cancellation = api(`/implementation/${enc(id)}/jobs/cancel`, json('POST', {}));
+      await cancellation;
       stopConfirmed = true;
       outcome = 'cancelled';
-      implementationText('implementationProgressText', tr('已中断；已完成内容已保留。', 'Interrupted; completed work was kept.'));
-    } catch (error) {
+      if (!finished && ws.project?.id === id) implementationText('implementationProgressText',tr('已停止并保留原版。','Stopped. Original kept.'));
+    } catch {
+      if (finished || ws.project?.id !== id) return;
       stop.disabled = false;
-      implementationText('implementationProgressText', tr(`停止失败：${userError(error)}`, `Could not stop: ${userError(error)}`));
+      implementationText('implementationProgressText', tr('未确认停止，请重试。','Stop not confirmed. Retry.'));
     }
   };
   renderHandoff();
@@ -1038,7 +1132,11 @@ async function withImplementationProgress(message, action, operation = 'generate
   let outcome = 'complete';
   let stopConfirmed = false;
   try {
-    return await action(update);
+    if (operation === 'generate' && document.body.dataset.workspaceStage === 'write') progress.scrollIntoView?.({block:'nearest'});
+    const result = await action(update);
+    if (cancellation) await cancellation.catch(() => {});
+    if (stopConfirmed) throw implementationJobError('cancelled');
+    return result;
   } catch (error) {
     if (error?.kind === 'cancelled') outcome = 'cancelled';
     else if (!stopConfirmed) outcome = error.writeOutcome === 'partial_failure' ? 'partial_failure' : 'failed';
@@ -1058,12 +1156,14 @@ async function withImplementationProgress(message, action, operation = 'generate
         : outcome === 'partial_failure' ? tr('部分写回失败，请检查受影响的文件。', 'Partial write failure: check the affected files.')
           : tr('写回未完成', 'Write did not complete'));
       ws.implementationRecoveryEnabled = outcome === 'partial_failure';
-    } else if (operation === 'generate' && outcome === 'cancelled') {
+    } else if (operation === 'generate' && outcome === 'cancelled' && ws.project?.id === id) {
       progress.classList.remove('hidden');
       meter.hidden = true;
       implementationText('implementationElapsed', '');
-      implementationText('implementationProgressText', tr('已中断；已完成内容已保留。', 'Interrupted; completed work was kept.'));
+      ws.implementation = undefined;
+      implementationText('implementationProgressText',tr('已停止并保留原版。','Stopped. Original kept.'));
     } else progress.classList.add('hidden');
+    $('renderSteps').replaceChildren();
     $('stopImplementationPlan').hidden = true;
     $('stopImplementationPlan').disabled = false;
     ws.implementationBusy = false;
@@ -1082,6 +1182,7 @@ $('restoreWriteBack').onclick = async () => {
     await api(`/implementation/${enc(owner.id)}/restore`, {method: 'POST'});
     if (owner !== ws.project) return;
     ws.implementationRecoveryEnabled = false;
+    void refreshDelivery(owner);
     ws.implementationWriteIssue = ws.implementationGenerationIssue = undefined;
     $('implementationProgress').classList.add('hidden');
     $('targetEditor').open = true;
@@ -1157,6 +1258,7 @@ async function restoreImplementation(id, manual = false) {
   if (views.workspace.projectSourceState(ws.project) !== 'readable') return;
   if (ws.implementationLookup || ws.implementationBusy || ws.project?.id !== id) return;
   const owner = ws.project;
+  if (ws.implementationReceipt || manual) void refreshDelivery(owner);
   const previous = ws.implementation;
   const lookup = ws.implementationLookup = {id};
   renderImplementationReview(updateImplementationControls());
@@ -1168,12 +1270,12 @@ async function restoreImplementation(id, manual = false) {
       return;
     }
     if (result?.status === 'partial_failure') {
-      const files = Object.keys(result.recovery_backups || {});
-      ws.implementationRecoveryEnabled = !!files.length;
-      ws.implementationWriteIssue = {id, message: tr('部分写回失败，请核对：', 'Partial write, inspect: ') + files.join('、')};
+      ws.implementationRecoveryEnabled = true;
+      ws.implementationWriteIssue = {id, message: tr('部分写回失败，请核对并恢复原文件。', 'Partial write. Check and restore the original files.')};
+      void refreshDelivery(owner);
       return;
     }
-    if (result?.stage === 'restored') {
+    if (result?.status === 'restored' || result?.stage === 'restored') {
       notice($('implementationFeedback'), tr('已恢复，请重新生成方案。', 'Restored. Regenerate the proposal.'));
       return;
     }
@@ -1226,13 +1328,55 @@ $('planCheckJob').onclick = () => {
   if (ws.implementationGenerationIssue?.kind === 'unknown' && ws.implementationGenerationIssue.id === ws.project?.id) restoreImplementation(ws.project.id, true);
 };
 
+async function keepOriginal(proposal) {
+  if (proposal !== ws.implementation || ws.implementationBusy || ws.deliveryOperation) return;
+  const owner = ws.project;
+  ws.deliveryOperation = 'discard';
+  renderHandoff();
+  try {
+    await api(`/implementation/${enc(owner.id)}/jobs/cancel`,json('POST',{}));
+    if (owner !== ws.project || proposal !== ws.implementation) return;
+    ws.implementation = ws.implementationWriteIssue = undefined;
+    ws.implementationGenerationIssue = {id:owner.id,kind:'cancelled'};
+    notice($('implementationFeedback'),tr('已保留原版，本次未写回或切换预览。','Original retained. No write or preview switch.'));
+  } catch {
+    if (owner === ws.project) notice($('implementationFeedback'),tr('未能确认取消，请重新查询任务。','Check job status again.'));
+  } finally { ws.deliveryOperation = undefined; renderHandoff(); }
+}
+
+async function repairPage(proposal,page) {
+  const owner = ws.project;
+  const scope = proposal.render_check.pages.map(pageTitle).join('、');
+  if (!await frontloomConfirm(tr(`只调整「${pageTitle(page)}」已授权的样式，可能消耗写码额度。将复查整批：${scope}。不重置整批两轮自动修复额度。`, `Repair approved styles for ${pageTitle(page)} using coding credits? Recheck ${scope}. The two-round limit is not reset.`))) return;
+  if (owner !== ws.project || proposal !== ws.implementation || proposal.invalid || implementationPlanFacts().working) return;
+  ws.implementationGenerationIssue = undefined;
+  try {
+    const result = await withImplementationProgress(tr('正在定向修复…','Repairing selected page…'), async update => {
+      await api(`/implementation/${enc(owner.id)}/repair-page`,json('POST',{token:proposal.token,page_id:page.page_id}),'text');
+      return waitForImplementation(owner,update);
+    });
+    if (owner !== ws.project || !result || proposal !== ws.implementation) return;
+    if (!result.token || result.token === proposal.token) throw implementationJobError('unknown');
+    ws.implementation = resolveRecoveredProposal(result,owner.id);
+    ws.implementationFile = 0;
+    $('implementationFeedback').classList.add('hidden');
+    $('planResult').scrollIntoView?.({block:'nearest'});
+  } catch (error) {
+    if (owner !== ws.project) return;
+    const kind = error.kind || 'unknown';
+    ws.implementationGenerationIssue = {id:owner.id,kind};
+    notice($('implementationFeedback'),implementationPlanError(kind));
+    $('targetEditor').open = true;
+  } finally { renderHandoff(); }
+}
+
 $('planGenerate').onclick = async () => {
   updateImplementationControls();
   const target = ws.project;
   if (views.workspace.projectSourceState(target) !== 'readable' || document.body.dataset.workspaceStage !== 'write' || $('planGenerate').getAttribute('aria-disabled') === 'true') return;
   const facts = implementationPlanFacts();
   const inputs = implementationInputs(facts.pages);
-  const options = {page_ids: facts.pages.map(p => p.id), shared_file_policy: facts.policy};
+  const options = {auto_repair: $('autoRepair').checked, page_ids: facts.pages.map(p => p.id), shared_file_policy: facts.policy};
   const summary = facts.pages.map(p => {
     const paths = facts.paths.filter(([, owners]) => !owners.length || owners.includes(p.id)).map(([name]) => name);
     return `${p.title} · ${targetDescription(p, facts)}\n${paths.join('、')}\n${tr('布局复核：列宽、留白与窄屏换行', 'Check widths, spacing and mobile wrapping')}`;
@@ -1241,7 +1385,8 @@ $('planGenerate').onclick = async () => {
   const impact = facts.policy === 'page_only' ? tr('仅目标页专属文件，可能无法完整还原。', 'Target-only files may limit fidelity.') : facts.impact.join('\n');
   const send = tr('将所选内容单元的确认稿、功能文档和相关源码片段发送给当前文本模型以生成差异？不会发送整个仓库或写入项目。服务商可能收费。', 'Send the selected content units’ approved designs, briefs, and relevant source excerpts to the current text model to generate a diff? This does not send the whole repository or write to the project. Provider charges may apply.');
   const replace = ws.implementation?.projectId === ws.project.id ? tr('生成成功后，新方案将替换当前审阅方案。', 'If generation succeeds, the new proposal will replace the one under review.') : '';
-  if (!await frontloomConfirm([send, summary, direction, impact, replace].filter(Boolean).join('\n\n'))) return;
+  const inspect = tr(`会将隔离副本的页面截图发给当前模型对照确认稿。${options.auto_repair ? '最多自动修复两轮，可能消耗写码额度。' : '仅检查，不自动修复。'}`, 'Screenshots will be compared by the current model. Repair may use coding credits.');
+  if (!await frontloomConfirm([send, inspect, summary, direction, impact, replace].filter(Boolean).join('\n\n'))) return;
   const current = implementationPlanFacts();
   if (target !== ws.project || current.next || facts.policy !== current.policy || JSON.stringify(inputs) !== JSON.stringify(implementationInputs(current.pages))) return;
   const owner = ws.project;
@@ -1291,16 +1436,18 @@ $('applyImplementation').onclick = () => {
   const dialog = $('implementationConfirm');
   if ($('applyImplementation').disabled || !proposal || dialog.open) return;
   ws.implementationConfirmation = proposal;
+  const gate = verdict(proposal.render_check);
+  ws.acceptMinorVersion = gate === 'minor' ? proposal.render_check.version : undefined;
   const paths = implementationWritePaths(proposal);
   const names = (proposal.inputs?.pages || proposalPages(proposal)).map(p => p.title || p.path);
   const impact = coverageImpact(proposal.coverage, proposal.validation?.skipped);
-  implementationText('implementationConfirmProject', [ws.project.name, ws.project.path, tr(`${names.length} 页：`, `${names.length} pages: `) + names.join('、'), impact, tr('服务器将在写入前核对文件版本。', 'File versions will be checked before writing.')].filter(Boolean).join(' · '));
+  implementationText('implementationConfirmProject', [ws.project.name, ws.project.path, labels()[gate], tr(`${names.length} 页：`, `${names.length} pages: `) + names.join('、'), impact, tr('服务器将在写入前核对文件版本。', 'File versions will be checked before writing.')].filter(Boolean).join(' · '));
   implementationText('implementationConfirmApply', tr(`写回 ${paths.length} 个文件`, `Write ${paths.length} files`));
   implementationList('implementationConfirmFiles', paths, true);
   dialog.showModal();
 };
 $('implementationConfirm').addEventListener('close', () => {
-  ws.implementationConfirmation = undefined;
+  ws.implementationConfirmation = ws.acceptMinorVersion = undefined;
   if (onImplementationReview() && !$('implementationConfirm').open && document.activeElement === document.body) {
     ($('applyImplementation').disabled ? $('implementationReview') : $('applyImplementation')).focus({preventScroll: true});
   }
@@ -1315,13 +1462,18 @@ $('implementationConfirmApply').onclick = async () => {
     return;
   }
   const {projectId, token} = proposal;
+  const payload = {token};
+  if (verdict(proposal.render_check) === 'minor') {
+    if (ws.acceptMinorVersion !== proposal.render_check.version) { dialog.close(); return; }
+    payload.accept_minor_version = ws.acceptMinorVersion;
+  }
   dialog.close();
   ws.implementationWriteIssue = undefined;
   try {
     const receipt = await withImplementationProgress(
-      tr('正在请求写回并复查方案…', 'Requesting write-back and rechecking the proposal…'),
+      tr('正在核对版本并安全收尾…', 'Verifying versions and finishing safely…'),
       async () => {
-        const result = await api(`/implementation/${enc(projectId)}/apply`, json('POST', {token}));
+        const result = await api(`/implementation/${enc(projectId)}/apply`, json('POST', payload));
         if (!Array.isArray(result?.files) && !Number.isFinite(Date.parse(result?.at))) {
           throw new UserError(tr('服务器未返回可识别的写回回执', 'The server did not return a recognizable write receipt'));
         }
@@ -1334,6 +1486,10 @@ $('implementationConfirmApply').onclick = async () => {
     $('implementationProgress').classList.add('hidden');
     $('implementationFeedback').classList.add('hidden');
     ws.implementationReceipt = ws.project.write_receipt = receipt;
+    ws.deliveryState = receipt;
+    ws.deliveryOwner = ws.project;
+    ws.restoreMessage = undefined;
+    void refreshDelivery(ws.project);
     ws.deploymentJob = undefined;
     if (ws.project.deployment) Object.assign(ws.project.deployment, {status: undefined, error: undefined, refreshing: false});
     if (ws.project.deployment?.target === '8795') {
@@ -1342,13 +1498,17 @@ $('implementationConfirmApply').onclick = async () => {
       ws.project.deployment.enabled = Boolean(ws.project.deployment.worker_ready && receipt.deployment_token);
       $('implementationDeployFeedback').classList.add('hidden');
     }
-    try { localStorage.setItem(`frontloom-write:${projectId}`, JSON.stringify(receipt)); }
+    try {
+      const {render_check, ...record} = receipt;
+      localStorage.setItem(`frontloom-write:${projectId}`, JSON.stringify(record));
+    }
     catch { /* The receipt stays available during this session. */ }
     renderHandoff();
   } catch (error) {
     if (ws.project?.id !== projectId) return;
     proposal.invalid = error.status === 409 ? 'conflict' : 'write-result';
-    ws.implementationWriteIssue = {id: projectId, message: userError(error)};
+    ws.implementationWriteIssue = {id: projectId, message: tr('请核对版本和体检记录','Check version and verification')};
+    void refreshDelivery(ws.project);
     renderHandoff();
   }
 };
@@ -1372,7 +1532,8 @@ $('openDeployment').onclick = () => {
 $('deployImplementation').onclick = async () => {
   const project = ws.project;
   const info = project?.deployment;
-  let receipt = ws.implementationReceipt;
+  const receipt = ws.implementationReceipt;
+  renderHandoff();
   if (!info || !receipt || ws.deploymentJob || $('deployImplementation').disabled) return;
   const request = ws.deploymentJob = {};
   const current = () => ws.deploymentJob === request && ws.project === project && ws.implementationReceipt === receipt;
@@ -1380,12 +1541,6 @@ $('deployImplementation').onclick = async () => {
   const path = `/implementation/${enc(project.id)}`;
   renderHandoff();
   try {
-    if (preview && info.review) {
-      const signed = await api(path + '/confirm-preview', json('POST', {fingerprint: info.review.fingerprint, confirmed: true}));
-      if (!current()) return;
-      receipt = ws.implementationReceipt = project.write_receipt = signed;
-      Object.assign(info, {enabled: true, reason: 'ready', review: undefined});
-    }
     const {job} = await api(path + '/deploy', json('POST', {token: receipt.deployment_token}));
     for (let attempt = 0; attempt < 300 && current(); attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
@@ -1408,6 +1563,7 @@ $('deployImplementation').onclick = async () => {
   } finally {
     if (current()) {
       ws.deploymentJob = undefined;
+      void refreshDelivery(project);
       renderHandoff();
       if (info.refreshing) {
         setTimeout(() => {
