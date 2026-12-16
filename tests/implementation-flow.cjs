@@ -27,7 +27,7 @@ async function exercise(browser,width,height) {
     if (name==='/' || name.startsWith('/static/')) return route.fulfill({path:path.join(__dirname,'../frontloom/static',name==='/'?'index.html':name.slice(8))});
     if(name.startsWith('/api/artifacts/')) return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'});
     let json = name==='/api/projects'?[]:{ai_configured:true};
-    if(name.endsWith('/eligibility')) json={pages:pages.map((p,i)=>({...p,page_id:p.id,can_generate:i<3,reasons:i<3?[]:[['design_not_approved','brief_missing_or_stale','source_unreadable'][i-3]]})),file_owners:{'global.css':[],'a.html':['p0'],'b.html':['p1'],'c.html':['p2']}};
+    if(name.endsWith('/eligibility')) json={pages:pages.map((p,i)=>({...p,page_id:p.id,can_generate:i<3,reasons:i<3?[]:[['design_not_approved','brief_missing_or_stale','source_unreadable'][i-3]]})),file_owners:{'global.css':name.includes('/global/')?[]:['p0','p1','p2'],'pair.css':['p0','p1'],'a.html':['p0'],'b.html':['p1'],'c.html':['p2']}};
     if(name.endsWith('/jobs')) {
       if(req.method()==='POST') {
         jobs.push(req.postDataJSON());
@@ -70,6 +70,25 @@ async function exercise(browser,width,height) {
     }
     await click('briefsContinue');
     await firstScreen(page, 'openDesignRevision');
+    if (width === 375) {
+      const layout = await page.evaluate(() => {
+        const route = $('designTargetPath'), title = $('designCurrentTitle');
+        const original = route.textContent, name = title.textContent;
+        title.textContent = 'Front Loom — 前端设计工作台';
+        route.textContent = '/';
+        const short = route.getBoundingClientRect(), heading = title.getBoundingClientRect();
+        const shortWidth = document.documentElement.scrollWidth;
+        route.textContent = '/' + 'x'.repeat(150);
+        const long = route.getBoundingClientRect(), longWidth = document.documentElement.scrollWidth;
+        route.textContent = original; title.textContent = name;
+        return {offset:Math.abs(short.top-heading.top), short:short.height, long:long.height, shortWidth, longWidth, viewport:innerWidth};
+      });
+      console.log('画布路径', layout);
+      assert(layout.short > 0 && layout.offset < layout.short);
+      assert(layout.long >= 2 * layout.short);
+      assert(layout.shortWidth <= layout.viewport && layout.longWidth <= layout.viewport);
+      await check();
+    }
     await click('designPendingLink');
     await page.waitForSelector('#reviewPrepare:enabled');
     await firstScreen(page, 'reviewPrepare');
@@ -84,6 +103,17 @@ async function exercise(browser,width,height) {
     assert.equal(await page.locator('#includeShared').isChecked(),true);
     await firstScreen(page, 'planGenerate');
     await check();
+    const checkImpact = async expected => {
+      assert.equal(await page.locator('#sharedDetails').evaluate(el=>el.open), false);
+      assert((await page.innerText('#sharedImpactSummary')).includes(`影响其他页面 ${expected.length} 页`));
+      await click('sharedDetails summary');
+      const detail = await page.innerText('#sharedPreview');
+      assert.deepEqual([...new Set(detail.match(/页面 \d+/g) || [])].sort(), expected);
+      if (!expected.length) assert.equal(detail.match(/目标内共享/g)?.length, 2);
+      await check();
+      await click('sharedDetails summary');
+    };
+    await checkImpact([]);
     await click('targetClear'); assert.equal(await checked(),0); assert(await page.isDisabled('#planGenerate'));
     await boxes.first().check(); await click('targetInvert'); assert.equal(await checked(),2);
     await click('pageOnly'); await click('planGenerate'); await click('interactionAccept');
@@ -94,8 +124,7 @@ async function exercise(browser,width,height) {
     await click('targetInvert'); assert.equal(await checked(),1);
     assert.match(await page.innerText('#targetSummary'),/1 个文件/);
     await click('includeShared');
-    await click('sharedDetails summary');
-    assert.match(await page.innerText('#sharedPreview'),/页面 1/);
+    await checkImpact(['页面 1','页面 2']);
     await click('specNav'); await click('implementationNav'); assert.equal(await checked(),1);
     await click('planGenerate'); await click('interactionAccept');
     await page.waitForSelector('#applyImplementation:enabled');
@@ -116,6 +145,10 @@ async function exercise(browser,width,height) {
     await page.reload();
     await page.evaluate(data=>openProject(data),{...fixture,write_receipt:receipt,deployment:{...fixture.deployment,enabled:true}});
     await page.waitForSelector('#writeOutcome'); await verify();
+    status='idle';
+    await page.evaluate(data=>openProject(data),{...fixture,id:'global'});
+    await page.waitForSelector('#planGenerate:enabled');
+    await checkImpact(['页面 3','页面 4','页面 5']);
     status='ready';
     await page.evaluate(data=>openProject(data),{...fixture,id:'readonly',writable:false});
     await page.waitForSelector('#exportDiff');
