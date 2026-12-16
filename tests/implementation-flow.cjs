@@ -63,9 +63,9 @@ async function exercise(browser,width,height) {
       },banner);
       console.log(width,banner,[board,list,shared,brief].map(r=>[r.x,r.y,r.width].map(Math.round)));
       assert(Math.abs(list.x-board.x)<3 && Math.abs(list.y-board.y)<3);
-      assert(Math.abs(shared.width-brief.width)<3 && Math.abs(shared.x-brief.x)<3 && brief.y-shared.bottom<48);
-      if(width>1000) assert(shared.width>board.width*.63 && Math.abs(shared.y-list.y)<3 && shared.x-list.right<28);
-      else assert(shared.width>board.width*.95 && shared.y-list.bottom<30);
+      assert(Math.abs(shared.width-brief.width)<3 && Math.abs(shared.x-brief.x)<3 && Math.abs(shared.y-brief.bottom)<48);
+      if(width>1000) assert(brief.width>board.width*.63 && Math.abs(brief.y-list.y)<3 && brief.x-list.right<28);
+      else assert(brief.width>board.width*.95 && brief.y-list.bottom<30);
       await check();
     }
     await click('briefsContinue');

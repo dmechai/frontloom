@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=117';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=117';
-import {installInteractionDialog} from './interaction-dialog.js?v=117';
+import {$} from './dom.js?v=118';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=118';
+import {installInteractionDialog} from './interaction-dialog.js?v=118';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {

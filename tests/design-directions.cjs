@@ -10,7 +10,7 @@ const path = require('node:path');
     page.setDefaultTimeout(5000);
     const project = {id: 'test', name: '书店', source: {readable: false}, artifacts: [],
       pages: [{id: 'home', title: '首页', selected: true, document: '预约阅读'}],
-      analysis: {design_brief: '自然风格'}};
+      analysis: {scope: 'full', inventory_confirmed: true, design_brief: '自然风格'}};
     const directions = [1, 2, 3].map(i => ({name: `方向${i}`, style: '自然', layout: '单列', suitable_for: '书店；阅读', prompt: `设计${i}`}));
     let requests = 0;
     const errors = [];
@@ -20,7 +20,7 @@ const path = require('node:path');
       if (file === '/' || file.startsWith('/static/')) return route.fulfill({path: path.join(__dirname, '../frontloom/static', file === '/' ? 'index.html' : file.slice(8))});
       if (file === '/api/config') return route.fulfill({json: {ai_configured: false, channel_configurable: true, image_configured: true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
-      if (file === '/api/projects/test') return route.fulfill({json: project});
+      if (file === '/api/projects/test/access') return route.fulfill({json: project});
       if (file === '/api/projects/test/design-directions') {
         const headers = route.request().headers();
         assert.equal(headers['x-frontloom-text-base-url'], 'https://relay.test');
@@ -47,7 +47,7 @@ const path = require('node:path');
     const status = dialog.locator('#designDirectionsStatus');
     const generate = dialog.locator('#generateBtn');
     await control.click();
-    await status.filter({hasText: '格式不完整'}).waitFor();
+    await status.filter({hasText: '设计方向生成失败：模型服务未能完成请求'}).waitFor();
     assert.doesNotMatch(await dialog.innerText(), /正在生成设计方向|生成中/);
     assert.match(await control.innerText(), /重试/);
     assert(await control.isEnabled());

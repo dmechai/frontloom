@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const controls = new Map();
 const noop = () => {};
-const node = () => ({value:'', textContent:'', dataset:{}, classList:{toggle:noop,add:noop,remove:noop,contains:()=>false},
+const node = () => ({childNodes:[], value:'', textContent:'', dataset:{}, classList:{toggle:noop,add:noop,remove:noop,contains:()=>false},
   contains:()=>false, closest:node, querySelectorAll:()=>[], addEventListener:noop, setAttribute:noop, append:noop, replaceChildren:noop, focus:noop});
 function $(id) {
   if (!controls.has(id)) controls.set(id, node());
@@ -19,7 +19,7 @@ const views = {workspace:{renderAvailability:noop, renderWorkspace:noop, openPro
   noSourceLabel:()=>'', updateBriefsNavigation:noop}, delivery:{implementationText:(id,t)=>$(id).textContent=t},
   design:{selectDesignTarget:id=>assert.equal(id,'a')}};
 const storage = new Map();
-const env = vm.createContext({$,ws,views,node,window:node(),document:{body:node()},location:{},
+const env = vm.createContext({$,ws,views,node,window:node(),document:{body:node(),createDocumentFragment:node},location:{},
   sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
   AbortController,requestAnimationFrame:fn=>fn(),
   crypto:require('node:crypto').webcrypto, notice:(el,msg)=>el.textContent=msg,

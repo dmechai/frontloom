@@ -1,8 +1,8 @@
-import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=117';
-import {briefKey, planActive} from './inventory.js?v=117';
+import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=118';
+import {briefKey, planActive} from './inventory.js?v=118';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=117';
+  generateDesign} from './design.js?v=118';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -77,7 +77,6 @@ function renderReviewChoices(context) {
     if (item === candidate) copy.append(node('small', tr('正在查看', 'Viewing'), 'review-viewing'));
     const metadata = reviewMetadata(item);
     if (metadata) copy.append(node('small', metadata));
-    if (item.brief_revision != null) copy.append(node('small', tr(`简报 ${reviewBriefVersion(item.brief_revision)}`, `Brief ${reviewBriefVersion(item.brief_revision)}`)));
     row.append(radio, thumbnail, copy);
     return row;
   }));
@@ -146,6 +145,7 @@ function renderVersionReview() {
   views.delivery.implementationText('reviewPageName', page?.title || '');
   views.delivery.implementationText('reviewPagePath', page?.path || '');
   $('reviewPagePath').hidden = !page?.path;
+  $('reviewCurrentVersion').closest('div').hidden = Boolean(approved && candidate === approved);
   views.delivery.implementationText('reviewCurrentVersion', version || '—');
   views.delivery.implementationText('reviewApprovedVersion', approved ? reviewVersionName(approved, versions) : tr('无', 'None'));
   const placeholder = $('reviewLoadState');
@@ -165,11 +165,10 @@ function renderVersionReview() {
   const comparing = ready && options.length > 0 && ws.reviewComparison?.key === key;
   const comparison = comparing ? options.find(item => item.id === ws.reviewComparison.id) || options[0] : undefined;
   const toggle = $('reviewCompareToggle');
-  toggle.hidden = !ready;
+  toggle.hidden = !ready || !options.length;
   toggle.disabled = ws.approvalBusy || !options.length;
   toggle.setAttribute('aria-pressed', String(Boolean(comparison)));
   views.delivery.implementationText(toggle.id, comparison ? tr('退出比较', 'Exit comparison') : tr('比较版本', 'Compare versions'));
-  views.delivery.implementationText('reviewCompareHint', ready && !options.length ? tr('至少需要两个同页版本。', 'Comparison requires two versions of the same page.') : '');
   setReviewFit($('reviewPreviews').dataset.fit === 'width');
   $('reviewCompareField').hidden = !comparison;
   const picker = $('reviewCompareVersion');
@@ -212,7 +211,7 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
   ]);
   $('reviewBasisNote').dataset.state = mismatch ? 'mismatch' : '';
   views.delivery.implementationText('reviewBasisNote', !comparable ? tr('无法核对简报版本。', 'Brief revisions could not be verified.')
-    : mismatch ? tr(`此稿依据 ${draftBasis}，当前简报为 ${currentBasis}。请先核对变化。`, `This draft used ${draftBasis}. Review the changes in the current brief, ${currentBasis}.`)
+    : mismatch ? tr('简报已变更，请在版本详情中核对依据。', 'Brief changed. Check the inputs in version details.')
       : tr('稿件依据与当前简报版本一致。', 'The draft and current brief revisions match.'));
   const uncertain = decision?.state === 'unknown';
   const submitting = ws.approvalBusy && decision?.state === 'busy';

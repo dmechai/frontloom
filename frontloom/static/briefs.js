@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=117';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=118';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=117';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=118';
 
 const inventoryBriefNotices = new Map();
 
@@ -63,7 +63,6 @@ function hasReadyImplementation() {
   return Boolean(ws.implementation && ws.implementation.projectId === ws.project?.id && !ws.implementation.invalid);
 }
 
-const inBriefsAlias = () => document.body.hasAttribute('data-briefs-alias');
 function directionShortcut(button, needed, pageId, batch = false) {
   button.hidden = !needed || sharedDirectionReady();
   button.textContent = ws.sharedBriefDrafts.has(ws.project?.id) ? tr('去保存修改', 'Save changes')
@@ -80,7 +79,7 @@ $('returnToDraft').onclick = () => {
   $('returnToDraft').hidden = true;
   if (pageId) chooseSpecPage(pageId);
   const target = pageId ? $('briefsEditor').querySelector('[data-draft-brief]') : $('draftMissingPageBriefs');
-  const fallback = inBriefsAlias() && !pageId ? $('briefsTaskStatus') : inBriefsAlias() ? $('briefs') : $('specHeading');
+  const fallback = $('specHeading');
   const focus = target?.getClientRects().length ? (target.disabled ? target.parentElement : target) : fallback;
   if (!focus) return;
   if (focus === target?.parentElement) focus.tabIndex = -1;
@@ -565,9 +564,6 @@ function renderPages() {
     const identity = node('div', '', 'inventory-identity');
     identity.append(title);
     if (page.path) identity.append(node('code', page.path, 'briefs-route'));
-    const choiceState = node('span', tr('✓ 已入选', '✓ Selected'), 'inventory-choice-state inventory-only');
-    choiceState.hidden = !page.selected;
-    identity.append(choiceState);
     renderPageIdentity(page, identity);
     type.append(identity);
     if (ws.project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考内容单元', 'Reference page'), 'briefs-page-role'));
@@ -624,7 +620,7 @@ function renderPages() {
     const files = inventorySourceEvidence(page);
     if (files.length) {
       const evidenceKey = JSON.stringify([id, page.id, page.path, page.title]);
-      const disclosure = node('button', tr('源码证据', 'Source evidence'), 'quiet workspace-control workspace-disclosure');
+      const disclosure = node('button', tr('查看来源', 'View source'), 'quiet workspace-control workspace-disclosure');
       disclosure.type = 'button';
       disclosure.dataset.briefControl = `evidence:${page.id || title.id}`;
       disclosure.setAttribute('aria-label', tr(`源码证据：${page.title}`, `Source evidence for ${page.title}`));
@@ -709,7 +705,6 @@ function renderPages() {
           liveChoice.checked = current.selected;
           const liveRow = liveChoice.closest('.inventory-type');
           liveRow.dataset.selected = String(current.selected);
-          liveRow.querySelector('.inventory-choice-state').hidden = !current.selected;
           const role = liveRow.querySelector('.briefs-page-role');
           if (role) role.textContent = current.selected ? tr('设计目标', 'Design target') : tr('参考内容单元', 'Reference page');
         }
@@ -728,7 +723,6 @@ function renderPages() {
           if (liveChoice) {
             liveChoice.checked = Boolean(previousSelection);
             liveChoice.closest('.inventory-type').dataset.selected = String(Boolean(previousSelection));
-            liveChoice.closest('.inventory-type').querySelector('.inventory-choice-state').hidden = !previousSelection;
           }
           updateBriefsSelection();
         }
@@ -759,6 +753,7 @@ function inventoryEvidenceList(page) {
   }
   return list;
 }
+const editingBriefs = new WeakSet();
 function briefEditor(page) {
   const id = ws.project.id;
   const key = briefKey(id, page.id);
@@ -797,13 +792,19 @@ function briefEditor(page) {
   preview.dataset.briefControl = `preview:${page.id}`;
   preview.setAttribute('aria-controls', previewArea.id);
   preview.setAttribute('aria-pressed', 'false');
-  preview.onclick = () => {
-    const open = previewArea.hidden;
+  const showPreview = open => {
     if (open) renderBriefsPreview(text.value, previewArea);
     previewArea.hidden = !open;
     tools.hidden = text.hidden = open;
     preview.setAttribute('aria-pressed', String(open));
-    preview.textContent = open ? tr('返回编辑', 'Back to editor') : tr('预览', 'Preview');
+    preview.textContent = open ? tr('编辑', 'Edit') : tr('预览', 'Preview');
+  };
+  preview.onclick = () => {
+    const open = previewArea.hidden;
+    if (open) editingBriefs.delete(page);
+    else editingBriefs.add(page);
+    showPreview(open);
+    if (!open) text.focus();
   };
   for (const [icon, name, prefix, suffix, line] of [
     ['B', tr('加粗', 'Bold'), '**', '**'], ['𝑰', tr('斜体', 'Italic'), '*', '*'], ['‹/›', tr('行内代码', 'Inline code'), '`', '`'],
@@ -847,6 +848,8 @@ function briefEditor(page) {
     const dirty = text.value !== (page.document || '');
     if (dirty && !await frontloomConfirm(tr('丢弃未保存修改并载入上一版？', 'Discard unsaved edits and load the previous version?'))) return;
     if (ws.project?.id !== id) return;
+    editingBriefs.add(page);
+    showPreview(false);
     text.value = page.previous_document;
     text.oninput();
     inventoryBriefNotices.set(key, tr('已载入上一版，请点击「保存本页简报」生效。', 'Previous version loaded. Click “Save this page brief” to apply.'));
@@ -1037,6 +1040,7 @@ function briefEditor(page) {
   }
   editor.append(help, frame, footer, receipt, error, draftHelp);
   update();
+  if (page.document?.trim() && !briefDrafts.has(key) && !editingBriefs.has(page)) showPreview(true);
   return editor;
 }
 function reviewLatestDesign(pageId) {
@@ -1198,7 +1202,7 @@ function renderSharedDesignBrief() {
   const stale = Boolean(ws.project?.analysis?.design_brief_stale);
   $('saveSharedDesignBrief').hidden = !ws.briefsSharedEditing && !dirty && !stale;
   $('briefsSharedPreview').hidden = !value.trim();
-  if (!ws.briefsSharedEditing) $('briefsSharedPreview').textContent = value.trim().slice(0, 180) + (value.trim().length > 180 ? '…' : '');
+  if (!ws.briefsSharedEditing) renderBriefsPreview(value);
   const affected = (ws.project?.pages || []).filter(page => ws.project.artifacts.some(item => item.page_id === page.id && (item.approved ? !views.design.isCurrentApproval(item) : item.brief_revision != null && item.brief_revision !== page.brief_revision)));
   $('briefsReviewNotice').classList.toggle('hidden', !affected.length);
   const review = tr(`${affected.length} 个内容单元需复审：共享总纲或逐个内容单元文档已更新，不必自动重新生成。`, `${affected.length} content units need review: the shared or content-unit brief changed. Regeneration is not required.`);

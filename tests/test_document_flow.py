@@ -16,6 +16,24 @@ def scratch(tmp_path, monkeypatch):
     return app.create_scratch_project(app.ScratchProjectInput(title='书店', purpose='展示书籍和购买记录'))['id']
 
 
+@pytest.mark.parametrize('category', ['dialog', 'state'])
+def test_manual_child_requires_project_parent_and_trigger(scratch, category):
+    parent = app.get_project(scratch)['pages'][0]
+    fields = dict(project_id=scratch, title='确认', category=category, parent_id=parent['id'], trigger='点击保存')
+    for invalid in ({'parent_id': 'missing'}, {'trigger': '  '}):
+        with pytest.raises(app.HTTPException) as failure:
+            app.add_page(app.PageInput(**(fields | invalid)))
+        assert failure.value.status_code == 422
+    child = app.add_page(app.PageInput(**fields))
+    saved = app.get_project(scratch)['pages']
+    assert len(saved) == 2
+    assert saved[1]['id'] == child['id'] != parent['id']
+    assert saved[1]['category'] == category and saved[1]['parent_id'] == parent['id']
+    assert saved[1]['trigger'] == '点击保存'
+    with pytest.raises(app.HTTPException):
+        app.add_page(app.PageInput(**(fields | {'parent_id': child['id']})))
+
+
 @pytest.mark.parametrize('count', [1, 2])
 def test_scratch_document_flow(scratch, count, monkeypatch):
     monkeypatch.setattr(app, 'checked_source', lambda *_: pytest.fail('无源码项目不应读取源码'))
@@ -103,7 +121,7 @@ def test_docs_controls_and_versions():
     versions = set()
     for file in resources:
         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
-    assert versions == {'117'}
+    assert versions == {'118'}
     assert html.count('id="batchDesign"') == 1 and 'id="arrangeImages"' not in html
     subprocess.run(['node', str(Path(__file__).with_name('design-batch-queue.cjs'))], check=True, timeout=10)
     assert '#designQueueTargets:empty { display: none; }' in (static / 'style.css').read_text()

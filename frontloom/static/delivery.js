@@ -1,11 +1,11 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=117';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=117';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=118';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=118';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=117';
-import {reviewBriefVersion} from './review.js?v=117';
+  renderArtifacts} from './design.js?v=118';
+import {reviewBriefVersion} from './review.js?v=118';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -364,7 +364,10 @@ function showWorkStage(proposal, facts, writeIssue) {
     implementationText('planContext', `${ws.project?.name || ''} · ${implementationStageLabel()}`);
   }
   const current = written ? 4 : proposal && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
-  $('implementationFlow').querySelectorAll('li').forEach((item, i) => item.setAttribute('aria-current', i === current ? 'step' : 'false'));
+  $('implementationFlow').querySelectorAll('li').forEach((item, i) => {
+    item.dataset.step = `${i + 1}/5`;
+    item.setAttribute('aria-current', i === current ? 'step' : 'false');
+  });
 }
 function updateImplementationControls() {
   const proposal = ws.project && ws.implementation?.projectId === ws.project.id ? ws.implementation : undefined;
@@ -822,7 +825,7 @@ function renderHandoff() {
   const deployReason = deployInfo?.reason || (ws.config?.deployment_enabled === false ? 'disabled' : deployEnabled ? 'ready' : 'unknown');
   const deployState = !ws.project ? 'neutral' : canDeploy ? 'ready' : deployEnabled ? 'pending' : 'disabled';
   const deployText = !ws.project ? ''
-    : deployReason === 'preview_owner_mismatch' ? tr('8795 尚未授权当前工作区或项目。请让运维核对工作区指纹和项目 ID，无需重新写回。', 'Ask operations to verify the workspace fingerprint and project ID for 8795. No rewrite needed.')
+    : deployReason === 'preview_owner_mismatch' ? tr('当前项目未获 8795 发布授权。请运维核对工作区指纹和项目 ID，无需重新写回。', 'Ask operations to verify the workspace fingerprint and project ID for 8795. No rewrite needed.')
     : selfDeploy && !deployInfo.worker_ready ? tr('8795 的持久发布目录尚未就绪，请联系运维。', '8795 release storage is unavailable.')
     : selfDeploy && deployReason === 'readonly' ? tr('当前项目只读，不能部署到 8795。', 'This project is read-only.')
     : selfDeploy && ws.implementationReceipt?.preview_unsupported ? tr('写回包含不支持的文件，8795 只能发布前端静态文件。', 'Only frontend assets can be published to 8795.')
@@ -849,7 +852,7 @@ function renderHandoff() {
   const files = Array.isArray(receiptFiles) ? receiptFiles.filter(path => typeof path === 'string') : [];
   const pages = Array.isArray(receiptPages) ? receiptPages.filter(page => page?.title) : [];
   const date = at && Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString(tr('zh-CN', 'en')) : '';
-  const parts = [tr('已收到写回回执', 'Write receipt received'), date, Array.isArray(receiptFiles) ? tr(`回执列出 ${files.length} 个已写入文件`, `${files.length} written file(s) listed`) : tr('回执未列出实际写入文件', 'No written files listed in the receipt')];
+  const parts = [Array.isArray(receiptFiles) ? tr(`已写入 ${files.length} 个文件`, `${files.length} files written`) : tr('回执未列出实际写入文件', 'No written files listed in the receipt'), date];
   implementationText('implementationReceipt', ws.implementationReceipt ? parts.filter(Boolean).join(' · ') : tr('暂无已确认的写回记录。', 'No confirmed write recorded.'));
   implementationText('implementationReceiptPages', pages.length ? tr(`内容单元：${pages.map(page => page.title).join('、')}`, `Content units: ${pages.map(page => page.title).join(', ')}`) : '');
   implementationText('receiptImpact', coverageImpact(pages, ws.implementationReceipt?.skipped));

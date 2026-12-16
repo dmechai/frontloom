@@ -16,10 +16,10 @@ const assert = require('node:assert/strict');
     const result = await page.request.post(process.argv[2] + endpoint + '/candidates');
     assert(result.ok());
     const data = await result.json();
-    assert.equal(data.archived_pages.length, 4);
+    assert.equal(data.archived_pages.length, 2);
     assert(data.archived_pages.every(p => p.selected === false));
-    const ids = data.pages.map(p => p.id).sort();
-    assert.deepEqual(ids, ['p0', 'p1', 'p2', 'p3', 'p4']);
+    const ids = data.pages.filter(p=>p.category==='page').map(p => p.id).sort();
+    assert.deepEqual(ids, ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6']);
     // 不给真实源码目录开放写权限，接入时直接返回只读盘点结果。
     await page.route('**' + endpoint + '/access', route => route.fulfill({json: data}));
     for (const [width, height] of [[1440, 900], [375, 812]]) {
@@ -31,10 +31,10 @@ const assert = require('node:assert/strict');
         await route.fulfill({json: project});
       });
       await page.goto(process.argv[2] + '/#inventory');
-      const tally = n => page.waitForFunction(n => document.querySelector('#scopeTally').textContent === `已选 ${n} / 5`, n);
-      await tally(5);
-      assert.equal(await page.locator('#pageList input:checked').count(), 5);
-      assert.equal(await page.locator('#pageList .inventory-type').count(), 5);
+      const tally = n => page.waitForFunction(([n,total]) => document.querySelector('#scopeTally').textContent === `已选 ${n} / ${total}`, [n,data.pages.length]);
+      await tally(7);
+      assert.equal(await page.locator('#pageList input:checked').count(), 7);
+      assert.equal(await page.locator('#pageList .inventory-type[data-category=page]').count(), 7);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
       for (const selected of [false, true]) {
         const button = page.locator('#selectAllPageTypes');
@@ -43,12 +43,12 @@ const assert = require('node:assert/strict');
         const payload = (await response).request().postDataJSON();
         assert.deepEqual(payload.page_ids.sort(), ids);
         assert.equal(payload.selected, selected);
-        await tally(selected ? 5 : 0);
-        if (!selected) assert.equal(await button.innerText(), '选择全部可用模板（5）');
+        await tally(selected ? 7 : 0);
+        if (!selected) assert.equal(await button.innerText(), '全选当前筛选（7）');
       }
     }
     assert.deepEqual(errors, []);
-    console.log('整仓历史 9 条：两种视口仅显示、全选和提交 5 页');
+    console.log('整仓历史 9 条：两种视口全选和提交 7 个独立页面');
   } finally {
     await browser.close();
   }

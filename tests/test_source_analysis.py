@@ -415,9 +415,9 @@ def test_source_root_is_static_mount(tmp_path):
         (root / name).touch()
     (root / 'generated.js').write_bytes(b'x' * 1001)
     (root / 'index.html').write_text(
-        '<link rel="stylesheet" href="/static/style.css?v=45">'
+        '<link rel="stylesheet" href="/static/style.css?v=118">'
         '<script src="/static/app.js"></script>'
-        '<script src="/static/vendor/design-canvas.js?v=4"></script>'
+        '<script src="/static/vendor/design-canvas.js?v=118"></script>'
         '<script src="./generated.js"></script>'
         '<script src="/static-old/app.js"></script>')
     info = Index.scan(root).files['index.html']
@@ -460,7 +460,7 @@ def test_nested_static_dependency_and_saved_evidence(tmp_path):
     canvas = static / 'scripts' / 'canvas.js'
     canvas.parent.mkdir(parents=True)
     canvas.write_text('function canvas() {}')
-    (static / 'index.html').write_text('<script src="/static/scripts/canvas.js?v=4"></script>')
+    (static / 'index.html').write_text('<script src="/static/scripts/canvas.js?v=118"></script>')
     index = Index.scan(tmp_path)
     assert index.files['frontend/static/index.html']['deps'] == ['frontend/static/scripts/canvas.js']
     evidence = ['`frontend/static/index.html`：入口；`data/projects.json` 是保存记录。',

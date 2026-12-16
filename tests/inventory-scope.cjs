@@ -41,7 +41,7 @@ const path = require('node:path');
         return route.fulfill({json: {selected_page_ids, scope_version: 1}});
       }
       if (file === '/css2') return route.fulfill({contentType: 'text/css', body: ''});
-      if (file === '/api/version' || file === '/api/implementation/scan/jobs') return route.fulfill({json: {}});
+      if (file === '/api/version' || file === '/api/implementation/scan/eligibility' || file === '/api/implementation/scan/jobs') return route.fulfill({json: {}});
       errors.push(file);
       return route.fulfill({json: {}});
     });
@@ -57,7 +57,7 @@ const path = require('node:path');
     async function checkLayout(state) {
       for (const [width, height] of [[1280,800],[1366,768],[1440,900],[1920,1080],[375,812]]) {
         await page.setViewportSize({width, height});
-        const fits = await page.evaluate(() => ['html', '#inventorySummaryPanel', '.inventory-summary-part', '.inventory-selection-note', '#inventoryHandoffHelp'].every(selector => {
+        const fits = await page.evaluate(() => ['html', '#inventorySummaryPanel', '.inventory-summary-part', '#inventoryCategories', '.inventory-handoff-actions'].every(selector => {
           const element = document.querySelector(selector);
           const rect = element.getBoundingClientRect();
           return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && element.scrollWidth <= element.clientWidth;
@@ -70,8 +70,9 @@ const path = require('node:path');
     }
     await open('待选范围');
     assert.equal(await mark.getAttribute('data-state'), 'neutral');
-    assert.match(await page.locator('#inventoryResultLine').innerText(), /已发现 7 个候选页.*勾选.*确认范围/);
-    assert.match(await help.innerText(), /请先勾选至少 1 个页面.*选择全部可用模板/);
+    assert.equal(await page.locator('#inventoryCategories button').first().innerText(), '独立页面 7');
+    assert.equal(await page.locator('#selectAllPageTypes').innerText(), '全选当前筛选（7）');
+    assert.match(await help.innerText(), /请先勾选页面/);
     assert(await confirm.isDisabled());
     await checkLayout('待选');
     await page.click('#selectAllPageTypes');

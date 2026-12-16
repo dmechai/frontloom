@@ -1,9 +1,9 @@
 import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=117';
+  button, run, views} from './core.js?v=118';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=117';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=117';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=118';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=118';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -464,7 +464,7 @@ $('designCompareWith').onchange = () => {
   renderArtifacts();
   views.workspace.renderAvailability();
 };
-$('designBriefLink').onclick = () => {
+$('completeDesignBrief').onclick = $('designBriefLink').onclick = () => {
   const pageId = $('designTarget').value;
   if (ws.project && pageId) {
     briefFocus.set(ws.project.id, pageId);
@@ -554,7 +554,7 @@ function renderDesignSidebar(pages, page, versions, selected) {
     open.onclick = () => { selectReviewVersion(latest); $('designPreviewBtn').focus({preventScroll: true}); };
     approval.append(open);
   }
-  views.delivery.implementationText('designCurrentTitle', page ? tr(`当前目标模板：${page.title}`, `Current template: ${page.title}`) : tr('尚未选择目标模板', 'No target template selected'));
+  views.delivery.implementationText('designCurrentTitle', page ? [page.title, selected && designVersionName(selected, versions)].filter(Boolean).join(' · ') : tr('请选择页面', 'Choose a page'));
   $('designTargetPath').hidden = !page?.path;
   views.delivery.implementationText('designTargetPath', page?.path || '');
   const savedInput = (available, dirty) => {
@@ -579,24 +579,33 @@ function renderDesignSidebar(pages, page, versions, selected) {
   }
 }
 const orphanLinks = new WeakSet();
+$('openArchive').onclick = () => $('archiveDrawer').showModal();
 function renderOrphanDesignArchive() {
   const orphans = ws.project.artifacts.filter(item => !ws.project.pages.some(page => page.id === item.page_id));
   const archive = $('orphanDesignArchive');
   archive.classList.toggle('hidden', !orphans.length);
-  $('orphanDesignTitle').textContent = tr(`未关联的历史设计稿（${orphans.length}）`, `Unlinked legacy designs (${orphans.length})`);
+  if (!orphans.length) $('archiveDrawer').close();
+  $('openArchive').textContent = tr(`待关联 ${orphans.length}`, `Unlinked (${orphans.length})`);
+  const selections = new Map([...archive.querySelectorAll('input:checked')].map(input => [input.name, input.value]));
   const targets = ws.project.pages.filter(page => page.selected && page.document?.trim());
-  $('orphanDesignList').replaceChildren(...orphans.map(item => {
+  $('orphanDesignList').replaceChildren(...orphans.map((item, index) => {
     const row = node('li', '', 'orphan-design-item');
-    const title = item.prompt?.match(/^Design a frontend visual for (.+?)\./m)?.[1] || tr(`旧内容单元稿件 ${item.id}`, `Legacy content-unit design ${item.id}`);
-    row.append(node('strong', `${title} · ${designVersionName(item)}`), node('span', tr('⊘ 未关联内容单元', '⊘ Unlinked'), 'design-draft-tag'));
-    row.append(button(tr('预览', 'Preview'), () => previewImage(item, `${title} · ${item.id}`, false, document.body.dataset.workspaceStage === 'review'), 'quiet workspace-control'));
+    const oldPage = ws.project.archived_pages?.find(page => page.id === item.page_id);
+    const title = oldPage?.title || item.page_title || tr(`历史稿 ${index + 1}`, `Legacy draft ${index + 1}`);
+    const thumb = node('img', '');
+    thumb.alt = title;
+    thumb.loading = 'lazy';
+    thumb.src = imageURL(item);
+    row.append(thumb, node('strong', title), node('time', item.created_at?.slice(0, 10) || ''));
+    row.append(button(tr('预览', 'Preview'), () => previewImage(item, title, false, document.body.dataset.workspaceStage === 'review'), 'quiet workspace-control'));
     const select = document.createElement('fieldset');
     select.className = 'orphan-design-targets';
     select.setAttribute('aria-label', tr(`将「${title}」关联到内容单元`, `Link “${title}” to a page`));
-    select.append(node('legend', tr('所属内容单元', 'Destination content unit')));
+    select.append(node('legend', tr('关联到页面', 'Destination page')));
     for (const page of targets) {
       const option = node('label', '', 'orphan-design-target');
       const radio = document.createElement('input'); radio.type = 'radio'; radio.name = `orphan-target-${item.id}`; radio.value = page.id;
+      radio.checked = selections.get(radio.name) === page.id;
       option.append(radio, node('span', page.title));
       if (page.path) option.append(node('code', page.path));
       select.append(option);
@@ -622,8 +631,9 @@ function renderOrphanDesignArchive() {
       try {
         const saved = await api(`/artifacts/${enc(owner.id)}/${enc(item.id)}/link`, json('POST', {page_id: target.id}));
         if (ws.project !== owner) return;
-        Object.assign(item, saved, {approved: false});
         const restore = document.activeElement === link || document.activeElement === document.body;
+        $('archiveDrawer').close();
+        Object.assign(item, saved, {approved: false});
         views.delivery.implementationText('designLinkFeedback', '');
         if (restore) selectDesignTarget(target.id);
         else renderArtifacts();
@@ -712,8 +722,8 @@ function renderArtifacts() {
   for (const id of ['canvasPan', 'canvasZoomOut', 'canvasZoomIn', 'canvasFit', 'canvasFitCurrent']) $(id).disabled = !onCanvas.length;
   $('canvasEmpty').classList.toggle('hidden', Boolean(onCanvas.length));
   if (pages.length) views.delivery.implementationText('canvasEmptyMessage', page
-    ? designApprovalHelp(undefined)
-    : tr('请在「设计范围」中选择要查看的模板。', 'Choose a template to view under Design scope.'));
+    ? !page.document?.trim() ? tr('尚无设计稿', 'No design yet') : designApprovalHelp(undefined)
+    : tr('请选择页面。', 'Choose a page.'));
   const count = onCanvas.filter(item => item.artifact).length;
   const hint = ws.overview ? tr(`多内容单元画布 · ${count}/${pages.length} 个内容单元有设计稿`, `Multi-unit canvas · ${count}/${pages.length} content units have designs`)
     : page ? (compare
@@ -848,11 +858,11 @@ function renderArtifacts() {
     const tile = node('div', '', 'artifact design-placeholder design-scope-tile');
     tile.dataset.canvasId = 'scope-link';
     const link = node('a', '', 'design-placeholder-control');
-    link.href = '#briefs';
+    link.href = '#inventory';
     link.dataset.designFocus = 'scope-link';
     const icon = node('span', '+', 'design-placeholder-icon');
     icon.setAttribute('aria-hidden', 'true');
-    link.append(icon, node('strong', tr('补选设计内容单元', 'Add content units to the design scope')), node('small', tr('选择更多内容单元', 'Select more content units')));
+    link.append(icon, node('strong', tr('调整设计范围', 'Adjust design scope')));
     link.onclick = () => $('briefs').focus({preventScroll: true});
     tile.append(link);
     cards.push(tile);

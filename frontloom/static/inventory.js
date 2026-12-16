@@ -1,4 +1,4 @@
-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=117';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=118';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -109,10 +109,14 @@ function inventoryAction(label, action, page, reviewId = '') {
 }
 
 function renderPageIdentity(page, identity) {
-  if (ws.project.source_mode === 'scratch') return;
-  const line = node('div', '', 'inventory-only');
+  const line = node('div', '', 'inventory-only page-actions');
   if (page.document_stale) line.append(node('p', tr('简报待复核', 'Brief needs review'), 'briefs-warning'));
-  if (page.parent_path) line.append(node('small', tr(`所属入口：${page.parent_path}`, `Parent: ${page.parent_path}`)));
+  const parent = ws.project.pages.find(item => item.id === page.parent_id)?.title || page.parent_path;
+  if (parent) line.append(node('small', [parent, page.trigger].filter(Boolean).join(' · ')));
+  if (ws.project.source_mode === 'scratch') {
+    identity.append(line);
+    return;
+  }
   if (page.suggested_title) line.append(node('p', tr(`建议名称：${page.suggested_title}`, `Suggested: ${page.suggested_title}`)),
     inventoryAction(tr('采用新名称', 'Adopt name'), 'adopt', page));
   if (page.path || page.route) line.append(inventoryAction(tr('只更新此页', 'Refresh only this page'), 'refresh', page));
@@ -140,18 +144,21 @@ function inventoryRecord(page, archived) {
 
 function renderCategories(pages) {
   const area = $('inventoryCategories');
-  const expanded = area.querySelector('details')?.open;
+  const expanded = area.querySelector('.pending-reviews')?.open;
+  const historyOpen = Boolean(area.querySelector('.inventory-history')?.open);
   area.replaceChildren();
   const project = ws.project;
-  if (!project || project.source_mode === 'scratch') return;
+  if (!project || !pages.length && !project.inventory_reviews?.length && !project.archived_pages?.length) return;
   const archived = project.archived_pages || [];
   const reviews = project.inventory_reviews || [];
   const labels = {page: tr('独立页面', 'Pages'), dialog: tr('弹窗 / 小窗', 'Dialogs'), state: tr('状态', 'States'), all: tr('全部', 'All')};
+  const currentCategory = $('inventorySearch').value.trim() ? 'all' : ws.inventoryCategory || 'page';
   for (const [key, label] of Object.entries(labels)) {
     const count = new Set(pages.filter(p => key === 'all' || (p.category || 'page') === key).map(p => p.id)).size;
     const tab = node('button', `${label} ${count}`, 'quiet workspace-control');
     tab.type = 'button';
-    tab.setAttribute('aria-pressed', String((ws.inventoryCategory || 'page') === key));
+    tab.dataset.category = key;
+    tab.setAttribute('aria-pressed', String(currentCategory === key));
     tab.onclick = () => {
       ws.inventoryCategory = key;
       $('inventorySearch').value = '';
@@ -160,7 +167,7 @@ function renderCategories(pages) {
     };
     area.append(tab);
   }
-  const pending = node('details', '');
+  const pending = node('details', '', 'pending-reviews');
   pending.append(node('summary', tr(`待核对 ${reviews.length}`, `Review ${reviews.length}`)));
   pending.open = expanded || reviews.some(r => r.target_id || r.lookup);
   for (const review of reviews) {
@@ -209,12 +216,15 @@ function renderCategories(pages) {
       proposed.append(inventoryAction(tr('新建独立档案', 'Create record'), 'new', null, review.id));
     }
     proposed.append(inventoryAction(tr('保留原档，忽略建议', 'Keep original'), 'dismiss', null, review.id));
+    previous.prepend(node('h4', tr('原档', 'Saved')));
+    proposed.prepend(node('h4', tr('本次发现', 'Discovered')));
     row.append(previous, proposed);
     pending.append(row);
   }
-  area.append(pending);
+  if (reviews.length) area.append(pending);
   if (archived.length) {
-    const history = node('details', '');
+    const history = node('details', '', 'inventory-history');
+    history.open = historyOpen;
     history.append(node('summary', tr(`历史档案 ${archived.length}`, `Archived ${archived.length}`)));
     for (const page of archived) {
       const record = inventoryRecord(page, true);
@@ -235,7 +245,7 @@ function renderInventoryOverview() {
   const picked = selected.length;
   const counts = {
     inventoryProjectName: ws.project?.name || '—', inventoryProjectPath: ws.project?.path || '',
-    inventoryConnection: $('headerProjectState').textContent,
+    inventoryConnection: views.workspace.projectSourceState(ws.project) === 'readable' ? tr('可读', 'Readable') : '',
     inventoryAccess: ws.project ? views.workspace.projectAccessLabel(ws.project.writable) : '—',
     inventoryFileCount: $('connectedProjectCount').textContent,
     inventoryTypeCount: ws.project ? String(pages.length) : '—',
@@ -262,16 +272,13 @@ function renderInventoryOverview() {
   const skipped = [...panels, ...routes];
   const skippedDetails = $('inventorySkippedPanels');
   skippedDetails.hidden = skipped.length === 0;
-  const nonPages = panels.filter(item => ['action', 'anchor'].includes(item.kind)).length;
-  const panelCount = panels.length - nonPages;
-  const skippedCounts = [
-    panelCount && tr(`已跳过 ${panelCount} 个页内面板`, `Skipped ${panelCount} in-page panels`),
-    nonPages && tr(`已排除 ${nonPages} 个操作或说明锚点`, `Excluded ${nonPages} actions or anchors`),
-    routes.length && tr(`已跳过 ${routes.length} 个冗余入口`, `Skipped ${routes.length} redundant entries`),
-  ].filter(Boolean);
-  views.delivery.implementationText('inventorySkippedSummary', skipped.length
-    ? skippedCounts.join(tr('，', ', ')) + tr('（展开查看原因）', ' (expand for details)')
-    : '');
+  const excluded = panels.filter(item => ['action', 'anchor'].includes(item.kind)).length;
+  const panelCount = panels.length - excluded;
+  views.delivery.implementationText('inventorySkippedSummary', [
+    panelCount && tr(`${panelCount} 个页内面板`, `${panelCount} in-page panels`),
+    excluded && tr(`${excluded} 个操作或锚点`, `${excluded} actions or anchors`),
+    routes.length && tr(`${routes.length} 个冗余入口`, `${routes.length} redundant entries`),
+  ].filter(Boolean).join(' · '));
   $('inventorySkippedList').replaceChildren(...skipped.map(item => {
     const row = node('li', '');
     row.append(node('span', `${item.title} · ${item.path}`), node('span', ` · ${item.reason}`));
@@ -331,8 +338,8 @@ function updateBriefsInventoryFilter() {
   const more = $('inventoryMore');
   more.hidden = matches <= inventoryInitialLimit;
   more.setAttribute('aria-expanded', String(ws.inventoryExpanded));
-  more.textContent = ws.inventoryExpanded ? tr('收起更多类型', 'Show fewer types')
-    : tr(`展开更多（${matches - inventoryInitialLimit} 种类型）`, `Show more (${matches - inventoryInitialLimit} types)`);
+  more.textContent = ws.inventoryExpanded ? tr('收起', 'Show fewer')
+    : tr(`再显示 ${matches - inventoryInitialLimit} 项`, `Show ${matches - inventoryInitialLimit} more`);
 }
 $('inventoryMore').onclick = () => {
   ws.inventoryExpanded = !ws.inventoryExpanded;
@@ -342,7 +349,13 @@ $('inventoryMore').onclick = () => {
     rows[inventoryInitialLimit]?.querySelector('input:not(:disabled),button:not(:disabled)')?.focus();
   }
 };
-$('inventorySearch').oninput = () => { updateBriefsInventoryFilter(); };
+$('inventorySearch').oninput = () => {
+  const category = $('inventorySearch').value.trim() ? 'all' : ws.inventoryCategory || 'page';
+  for (const tab of $('inventoryCategories').querySelectorAll('button[data-category]')) {
+    tab.setAttribute('aria-pressed', String(tab.dataset.category === category));
+  }
+  updateBriefsInventoryFilter();
+};
 $('inventoryClearFilter').onclick = () => {
   ws.inventoryCategory = 'all';
   renderCategories(ws.project?.pages || []);
@@ -401,14 +414,12 @@ function updateBriefsDocumentView(view = ws.briefsDocumentView, edit = ws.briefs
   $('briefsSharedPreview').classList.toggle('hidden', edit);
   $('briefsSharedEdit').classList.toggle('hidden', !edit);
 }
-for (const id of ['specPageToolsToggle', 'inventoryFaqCoverageToggle', 'inventoryFaqNextToggle']) {
-  const toggle = $(id);
-  toggle.onclick = () => {
-    const panel = $(toggle.getAttribute('aria-controls'));
-    panel.hidden = !panel.hidden;
-    toggle.setAttribute('aria-expanded', String(!panel.hidden));
-  };
-}
+$('specPageToolsToggle').onclick = event => {
+  const toggle = event.currentTarget;
+  const panel = $(toggle.getAttribute('aria-controls'));
+  panel.hidden = !panel.hidden;
+  toggle.setAttribute('aria-expanded', String(!panel.hidden));
+};
 $('briefsPreviewMode').onclick = () => { updateBriefsDocumentView('shared', false); views.briefs.renderSharedDesignBrief(); };
 $('briefsEditMode').onclick = () => { updateBriefsDocumentView('shared', true); views.briefs.renderSharedDesignBrief(); $('sharedDesignBrief').focus(); };
 function renderBriefsPreview(value, preview = $('briefsSharedPreview')) {
@@ -544,15 +555,17 @@ function renderInventoryNext() {
     : total ? tr(`共 ${total} 个候选，已选 ${selected} 个。`, `${selected} of ${total} candidates selected.`) : '';
   const noResults = analyzed && total === 0;
   const help = busy ? tr('请等待盘点或选择更新完成。', 'Wait for the scan or selection update to finish.')
-    : selected ? tr('确认后将自动进入文档页并启动所选页面的源码分析。', 'Confirm to open Docs automatically and start source analysis for the selected pages.')
+    : selected ? tr('确认后将自动进入文档页。', 'Opens Docs after confirmation.')
       : noResults ? tr('本次分析没有返回可用候选。', 'This analysis returned no usable candidates.')
         : total ? (currentAnalysisScope() === 'single'
           ? tr('请勾选 1 个页面以启用确认。', 'Select one page to enable confirmation.')
-          : tr('请先勾选至少 1 个页面，或点击「选择全部可用模板」以启用确认。', 'Select at least one page or choose “Select all available templates” to enable confirmation.'))
+          : tr('请先勾选页面。', 'Select a page first.'))
           : tr('请先发现候选页面。', 'Discover candidate pages first.');
   $('rangeAddPage').hidden = !views.workspace.scratchProject();
   $('rangeAddPage').disabled = busy || ws.analysisAdding;
-  $('confirmInventoryScope').textContent = tr('确认范围并启动源码分析', 'Confirm scope and start source analysis');
+  $('confirmInventoryScope').textContent = views.workspace.scratchProject() ? tr('确认范围', 'Confirm scope')
+    : tr(`分析所选页面（${selected}）`, `Analyze selection (${selected})`);
+  $('confirmInventoryScope').title = views.workspace.scratchProject() ? '' : tr('确认范围并启动源码分析', 'Confirm scope and start source analysis');
   $('confirmInventoryScope').disabled = Boolean(busy || !selected || (currentAnalysisScope() === 'single' && selected !== 1));
   const count = $('inventoryCandidateTally');
   count.hidden = !total;
@@ -631,6 +644,10 @@ window.addEventListener('beforeunload', event => {
   event.preventDefault();
   event.returnValue = '';
 });
+$('toggleSpecPages').onclick = event => {
+  const control = event.currentTarget;
+  control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
+};
 function renderSpecPages() {
   const pages = ws.project?.pages.filter(page => page.id && page.selected) || [];
   const reading = ws.projectConnecting || (!ws.project && ws.specStartup === 'loading');
@@ -642,9 +659,10 @@ function renderSpecPages() {
   views.delivery.implementationText('specHeaderWrite', ws.project && !views.workspace.scratchProject() ? tr('写权限：', 'Write permission: ') + (typeof ws.project.writable === 'boolean' ? views.workspace.projectAccessLabel(ws.project.writable) : tr('尚未核实', 'Unverified')) : '');
   const loaded = Boolean(ws.project && !reading && (pages.length || !inventoryBusy()));
   const missing = pages.filter(page => !page.document?.trim()).length;
-  $('specPageCount').hidden = $('specMissingCount').hidden = !loaded;
+  $('specPageCount').hidden = !loaded;
+  $('specMissingCount').hidden = !loaded || !missing;
   $('briefsPagePanel').hidden = !ws.project?.analysis?.design_brief?.trim() || !loaded || !pages.some(page => page.id === current);
-  views.delivery.implementationText('specPageCount', loaded ? tr(`已入选 ${pages.length} 个页面`, `${pages.length} selected`) : '');
+  views.delivery.implementationText('specPageCount', loaded ? tr(`已保存 ${pages.length - missing}/${pages.length}`, `${pages.length - missing}/${pages.length} saved`) : '');
   views.delivery.implementationText('specMissingCount', loaded ? tr(`缺稿 ${missing} 个页面`, `${missing} without a saved brief`) : '');
   views.delivery.implementationText('specPageMessage', reading ? tr('正在读取入选页面…', 'Loading selected pages…')
     : pages.length ? '' : failed ? tr('无法读取项目，请返回接入后重试。', 'Could not load the project. Return to Setup to retry.')
@@ -653,8 +671,10 @@ function renderSpecPages() {
           : analysisFailed ? tr('盘点未完成，请返回盘点查看错误并重试。', 'Inventory did not finish. Return to Inventory to see the error and retry.')
             : tr('尚未选择页面。', 'No pages selected yet.'));
   const recovery = $('specPageRecovery');
+  const needsScope = ws.project?.analysis?.inventory_confirmed === false;
+  recovery.dataset.required = String(needsScope);
   recovery.hidden = reading || !ws.project;
-  views.delivery.implementationText('specPageRecovery', pages.length ? tr('返回盘点调整范围', 'Return to Inventory to adjust scope') : tr('返回盘点选择页面', 'Return to Inventory to select pages'));
+  views.delivery.implementationText('specPageRecovery', needsScope ? tr('返回盘点确认范围', 'Confirm scope in Inventory') : pages.length ? tr('调整范围', 'Adjust scope') : tr('返回盘点选择页面', 'Return to Inventory to select pages'));
   const choices = $('specPageChoices');
   const rows = reading ? [] : pages.map(page => [page.id, page.title, page.path || '', specPageState(page)]);
   const signature = JSON.stringify([ws.project?.id, ws.language, current, rows]);
@@ -698,9 +718,7 @@ function renderBriefsNext() {
   const sharedSaved = Boolean(ws.project?.analysis?.design_brief?.trim());
   const pageDirty = Boolean(current && briefDrafts.has(briefKey(ws.project.id, current.id)));
   const sharedDirty = ws.sharedBriefDrafts.has(ws.project?.id);
-  const savedCount = selected.filter(page => page.document?.trim()).length;
-  const step = sharedDirty ? tr('未保存', 'Unsaved') : sharedSaved ? tr('✓ 已保存', '✓ Saved') : tr('待填写', 'Needed');
-  $('specSteps').textContent = tr(`① 项目级共享设计方向 · ${step}　② 页面简报 · 已保存 ${savedCount}/${selected.length}`, `① Shared direction · ${step}　② Page briefs · ${savedCount}/${selected.length} saved`);
+  $('specSteps').textContent = sharedDirty ? tr('共享方向未保存', 'Unsaved shared direction') : '';
   renderSourceTask();
   const otherBusy = ws.projectConnecting || ws.pageSelectionBusy || Boolean(ws.briefWrite)
     || ws.sharedBriefBusy || ws.pageBriefBatchBusy || ws.analysisAdding;
@@ -716,7 +734,7 @@ function renderBriefsNext() {
     : current.document_stale ? tr('源码已变化，请复核本页简报。','Review this brief after source changes.')
     : !pageSaved || pageDirty ? tr('请先保存当前页简报。', 'Save this page brief first.')
     : busy ? tr('请等待当前操作完成或核对源码状态。', 'Wait or check source status.')
-    : tr('当前页简报和共享方向已保存，可进入当前页设计。其余页面可稍后补齐。', 'This page is ready for Design. Other briefs can wait.');
+    : '';
   views.delivery.implementationText('briefsNextHelp', handoffHelp);
   $('specFixBrief').hidden = Boolean(busy || !sharedSaved || !current || pageSaved);
   $('specFixBrief').onclick = () => $('briefsMarkdown')?.focus();
@@ -756,7 +774,7 @@ function updateAnalysisScope() {
   else $('analysisNotes').closest('details').open = false;
   $('scopeFull').setAttribute('aria-pressed', String(!single));
   $('scopeSingle').setAttribute('aria-pressed', String(single));
-  $('analysisNotesHelp').textContent = single ? tr('写明这一个内容单元的专属目标、要改的组件或状态；AI 会以此作为修改要求，并参考其他内容单元保持整体一致。', 'Describe the goals, components, or states specific to this content unit. AI will treat this as the requested change and use other units only for consistency.') : tr('描述希望 AI 在查找代表性内容单元时考虑的用户目标或流程。', 'Describe a user goal or journey for AI to consider when finding representative content units.');
+  $('analysisNotesHelp').textContent = single ? tr('写明本页要改的组件或状态。', 'Describe components or states to change on this page.') : tr('写明要关注的用户目标或流程。', 'Describe the user goal or flow to focus on.');
   $('analysisNotes').placeholder = single ? tr('例如：只调整商品详情页；突出价格和规格选择，把加入购物车按钮固定在移动端底部。', 'Example: Change only product details; emphasize price and options, and pin Add to cart to the bottom on mobile.') : tr('例如：检查用户能否跨内容单元完成查找商品、加入购物车，并从错误状态恢复。', 'For example: Check whether users can find a product, add it to a cart, and recover from errors across multiple content units.');
 }
 $('analysisScope').onchange = () => setAnalysisScope(currentAnalysisScope());
@@ -784,7 +802,7 @@ function discoveryMessage(project) {
   const count = project.pages?.filter(page => (page.category || 'page') === 'page').length || 0;
   const date = project.last_analysis_at && new Date(project.last_analysis_at);
   const time = date && Number.isFinite(date.getTime()) ? date.toLocaleString() : tr('时间未记录', 'Time not recorded');
-  const next = count ? tr('请在本页勾选页面，点击「确认范围并启动源码分析」。确认后将自动进入文档页，分析成功后将更新时间。', 'Select pages and confirm the scope here to start source analysis. Docs opens automatically after confirmation, and the success time updates when analysis succeeds.')
+  const next = count ? ''
     : tr('请检查分析范围后重新发现候选。', 'Check the scope and retry discovery.');
   return tr(`已发现 ${count} 个独立页面（${time}）。`, `Found ${count} pages (${time}). `) + next;
 }
@@ -852,6 +870,7 @@ function renderInventoryStatus() {
     : state === 'error' ? [task.error, tr('现有编辑内容仍保留。', 'Existing edits are still available.')].join(' ')
     : task?.stopError ? tr(`停止请求失败：${task.stopError}`, `Stop request failed: ${task.stopError}`)
     : briefFailed ? tr('分析已完成，设计总纲未更新。', 'Analysis complete; the shared design brief was not updated.') : '';
+  if (error || !$('inventoryPageChangeNotice').hidden || ['running', 'stopping', 'incomplete'].includes(state)) $('scanSettings').open = true;
   renderSourceTask(message);
   if ($('analysisProgressText').textContent !== message) $('analysisProgressText').textContent = message;
   if ($('briefsAnalysisError').textContent !== error) $('briefsAnalysisError').textContent = error;
@@ -945,22 +964,22 @@ function renderInventoryStatus() {
   $('inventorySummaryPanel').hidden = !ws.project;
   const analyzedScope = analysis?.scope === 'single' && analysis.target_page
     ? tr(`目标页面：${analysis.target_page}。`, `Target page: ${analysis.target_page}.`)
-    : analysis?.scope === 'full' ? tr('分析范围：整个前端。', 'Analysis scope: full frontend.') : '';
+    : analysis?.scope === 'full' ? tr('全站', 'Whole site') : '';
   const lead = [analyzedScope, legacyNotice || '',
-    Number.isInteger(coverage) && coverage >= 0 ? tr(`覆盖 ${coverage} 个文件片段。`, `Covered ${coverage} file excerpts.`) : tr('覆盖量未报告。', 'Coverage count unavailable.'),
-    missing ? tr(`${missing} 个候选缺少可核查的源码证据。`, `${missing} candidate(s) lack verifiable source evidence.`) : '',
-    provisional && !awaitingScope ? tr('候选仍待源码核查。', 'Candidate evidence still needs verification.') : ''
-  ].filter(Boolean).join(' ');
+    Number.isInteger(coverage) && coverage >= 0 ? tr(`覆盖 ${coverage} 个文件片段。`, `Covered ${coverage} file excerpts.`) : tr('未报告覆盖量', 'Coverage count unavailable'),
+    missing ? tr(`${missing} 项缺少源码证据`, `${missing} missing source evidence`) : '',
+    provisional && !awaitingScope ? tr('源码待核查', 'Source check pending') : ''
+  ].filter(Boolean).join(' · ');
   const coverageAvailable = state === 'ready' || state === 'incomplete' || Boolean(analyzedScope || Number.isInteger(coverage));
   const priorCoverage = coverageAvailable && (state === 'running' || state === 'error');
   views.delivery.implementationText('inventorySummaryLead', coverageAvailable
     ? `${priorCoverage ? tr('以下为已保存的分析覆盖信息。', 'Showing previously saved coverage. ') : ''}${lead}`
     : tr('分析返回结果后显示覆盖范围。', 'Coverage appears after analysis returns results.'));
   const resultLine = $('inventoryResultLine');
-  resultLine.hidden = !pages.length;
+  resultLine.hidden = !pages.length || awaitingScope || !provisional && !['running', 'error'].includes(state);
   resultLine.dataset.state = ready ? 'ready' : 'neutral';
   views.delivery.implementationText(resultLine.id, awaitingScope
-    ? tr(`已发现 ${pages.filter(p => (p.category || 'page') === 'page').length} 个独立页面。请勾选要设计的页面、弹窗或状态并确认范围，确认后将自动进入文档并启动所选项的源码分析。`, `Found ${pages.length} items. Select pages, dialogs or states and confirm the scope to open Docs and start source analysis.`)
+    ? tr('待确认范围', 'Awaiting scope confirmation')
     : pages.length ? (provisional ? tr(`已发现 ${pages.length} 个候选，源码核查尚未完成。`, `Found ${pages.length} candidates. Source verification is pending.`)
     : state === 'running' || state === 'error' ? tr(`当前显示已有的 ${pages.length} 个候选，不代表本次分析已完成。`, `Showing ${pages.length} existing candidates; this does not indicate that the current scan finished.`)
       : tr(`共 ${pages.length} 个可选项。${missing ? `其中 ${missing} 个缺少可核查的源码证据。` : ''}`, `${pages.length} representative template candidates.${missing ? ` ${missing} lack verifiable source evidence.` : ''}`)) : '');
@@ -1025,7 +1044,7 @@ $('selectAllPageTypes').onclick = async () => {
   }
 };
 
-$('manualCandidate').onclick = () => $('pageDialog').showModal();
+$('manualCandidate').onclick = openPageDialog;
 $('analyzeBtn').onclick = async () => {
   if (!ws.project || $('analyzeBtn').disabled || ws.analysisRun || ws.briefWrite || ws.analysisAdding) return;
   const scope = currentAnalysisScope();
@@ -1089,16 +1108,16 @@ function renderSourceTask(message) {
   const completed = selected.filter(p => p.analysis_status === 'ready').length;
   const partial = pending && selected.length ? tr(`已核查 ${completed}/${selected.length} 页。`, `${completed}/${selected.length} pages checked. `) : '';
   const detail = message || $('analysisProgressText').textContent;
-  $('specTask').dataset.state = reading || task ? 'busy' : disconnected || pending || failed ? 'warning' : 'ready';
+  $('specTask').dataset.state = reading || task ? 'busy' : disconnected || failed || (pending && project?.analysis?.inventory_confirmed !== false) ? 'warning' : 'ready';
   $('sourcePreparation').textContent = reading ? tr('正在读取项目和已保存的文档，读取完成后即可操作。', 'Loading project and saved briefs…')
     : !project ? tr('请先接入项目。', 'Connect a project first.')
     : scratch ? tr('根据项目描述设计，无需核查源码。', 'No source check required. ') + (project.analysis?.inventory_confirmed === false ? tr('请先确认页面范围。', 'Confirm scope first.') : next)
     : task ? [tr('正在核查源码', 'Checking source'), detail, task.stopError, tr('完成后解锁文档操作。', 'Editing unlocks when complete.')].filter(Boolean).join(' · ')
     : disconnected ? outcome.error
     : project.analysis?.inventory_confirmed === false ? tr('请返回盘点确认页面范围。', 'Confirm page scope in Inventory.')
-    : pending || failed ? [partial, outcome?.error, tr('源码核查未完成，请重试或返回盘点调整范围。', 'Source check incomplete. Retry or adjust scope.')].filter(Boolean).join(' ')
+    : pending || failed ? [partial, outcome?.error, tr('核查未完成，请重试或调整范围。', 'Source check incomplete. Retry or adjust scope.')].filter(Boolean).join(' ')
     : !project.analysis?.inventory_confirmed ? tr('请返回盘点确认范围。', 'Confirm scope in Inventory.')
-    : tr('✓ 源码核查完成。', '✓ Source checked. ') + next;
+    : '';
   if (reading && !loadingClock) {
     const start = Date.now();
     loadingClock = setInterval(() => {
@@ -1110,7 +1129,7 @@ function renderSourceTask(message) {
     loadingClock = undefined;
     if (!task) $('specElapsed').textContent = '';
   }
-  $('refreshSource').hidden = !task && !disconnected && !failed && !pending;
+  $('refreshSource').hidden = !task && !disconnected && !failed && (!pending || project?.analysis?.inventory_confirmed === false);
   $('refreshSource').textContent = disconnected ? tr('重连', 'Reconnect') : tr('刷新状态', 'Refresh status');
   $('reconnectInventory').hidden = !disconnected;
   $('cancelSource').hidden = !task && !disconnected;
@@ -1211,7 +1230,24 @@ async function watchInventory(task, previousPages = task.previousPages || []) {
     if (!$('analyzeBtn').disabled && ws.project?.id === id && document.body.dataset.workspaceStage === 'inventory' && document.activeElement === document.body) $('analyzeBtn').focus({preventScroll: true});
   }
 }
-$('rangeAddPage').onclick = $('addPageBtn').onclick = () => $('pageDialog').showModal();
+function syncPageFields() {
+  const child = $('pageCategory').value !== 'page';
+  for (const field of [$('pageParent'), $('pageTrigger')]) {
+    field.required = child;
+    field.closest('label').hidden = !child;
+  }
+}
+function openPageDialog() {
+  $('addPageForm').reset();
+  $('pageError').textContent = '';
+  const parents = ws.project.pages.filter(p => p.id && (!p.category || p.category === 'page'));
+  $('pageParent').replaceChildren(...parents.map(p => new Option([p.title, p.path].filter(Boolean).join(' · '), p.id)));
+  for (const option of $('pageCategory').options) option.disabled = option.value !== 'page' && !parents.length;
+  syncPageFields();
+  $('pageDialog').showModal();
+}
+$('pageCategory').onchange = syncPageFields;
+$('rangeAddPage').onclick = $('addPageBtn').onclick = openPageDialog;
 $('pageDialog').addEventListener('close', () => {
   if (!$('addPageBtn').disabled && document.activeElement === document.body) $('addPageBtn').focus();
 });
@@ -1223,10 +1259,18 @@ $('addPageForm').onsubmit = event => {
   views.workspace.renderAvailability();
   run(event.submitter, async () => {
     try {
-      const page = await api('/pages', json('POST', {project_id: owner.id, title: $('pageTitle').value.trim(), path: $('pagePath').value, description: $('pagePurpose').value}));
+      const category = $('pageCategory').value;
+      const page = await api('/pages', json('POST', {
+        project_id: owner.id, title: $('pageTitle').value.trim(), path: $('pagePath').value, description: $('pagePurpose').value,
+        category, ...(category === 'page' ? {} : {parent_id: $('pageParent').value, trigger: $('pageTrigger').value.trim()}),
+      }));
       if (ws.project?.id !== owner.id) return;
       if (ws.project.analysis) ws.project.analysis.scope_version = page.scope_version;
       ws.project.pages.push(page);
+      ws.inventoryCategory = category;
+      $('inventorySearch').value = '';
+      ws.inventoryExpanded = true;
+      if (ws.project.analysis) ws.project.analysis.inventory_confirmed = false;
       if (views.workspace.scratchProject()) {
         ws.project.analysis.inventory_confirmed = false;
         ws.project.plan_run = null;

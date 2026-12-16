@@ -277,6 +277,9 @@ class PageInput(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     path: str = ""
     description: str = ""
+    category: Literal['page', 'dialog', 'state'] = 'page'
+    parent_id: str = ''
+    trigger: str = Field(default='', max_length=200)
 
 
 class InventoryScopeInput(BaseModel):
@@ -1601,11 +1604,18 @@ def add_page(payload: PageInput) -> dict[str, Any]:
     project = project_record(payload.project_id)
     pages = project.get("pages", [])
     page = {"id": uuid4().hex[:10], "title": payload.title, "path": payload.path, "purpose": payload.description, "features": [], "interactions": [], "states": [], "priority": "manual", "confidence": "user-defined", "selected": True, "document": ""}
+    if payload.category != 'page':
+        parent = next((p for p in pages if p.get('id') == payload.parent_id and (p.get('category') or 'page') == 'page'), None)
+        if not parent or not payload.trigger.strip():
+            raise HTTPException(422, '请选择所属页面并填写触发方式。')
+        page.update(category=payload.category, parent_id=parent['id'], parent_path=parent.get('path') or '',
+                    trigger=payload.trigger.strip(), interactions=[payload.trigger.strip()])
     analysis = project.get('analysis') or {}
     if job_key(payload.project_id) in plan_jobs:
         raise HTTPException(409, '请先停止批量出图。')
     if analysis.get('on_demand'):
-        if any(p['path'] == page['path'] and p['title'] == page['title'] for p in pages):
+        if any(p['path'] == page['path'] and p['title'] == page['title']
+               and (p.get('category') or 'page') == payload.category and p.get('parent_id') == page.get('parent_id') for p in pages):
             raise HTTPException(409, '该页面已存在，请在候选中勾选。')
         page.update(stable_key=digest(['manual', page['id']])[:24], analysis_status='pending', discovery='manual')
     pages.append(page)
