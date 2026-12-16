@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
@@ -130,18 +131,30 @@ def _auth(authorization: str | None):
         raise HTTPException(401, "渲染体检服务鉴权失败。")
 
 
+def _probe_directories():
+    for directory in (WORK_ROOT, Path(os.getenv("TMPDIR") or "/tmp")):
+        with tempfile.NamedTemporaryFile(dir=directory) as probe:
+            probe.write(b"ok")
+            probe.flush()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
+    _probe_directories()
     yield
-    shutil.rmtree(WORK_ROOT, ignore_errors=True)
 
 
 app = FastAPI(title="Front Loom isolated render check", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
+@app.get("/health")
 @app.get("/healthz")
 async def healthz():
+    try:
+        _probe_directories()
+    except OSError as exc:
+        raise HTTPException(503, "渲染工作目录或临时目录不可写。") from exc
     return {"status": "ok", "capacity": 1, "browser": "chromium"}
 
 
@@ -173,7 +186,10 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
             runner, port = await _serve(directory)
             results = []
             async with async_playwright() as playwright:
-                browser = await playwright.chromium.launch(headless=True, args=["--disable-background-networking", "--disable-extensions", "--disable-sync"])
+                browser = await playwright.chromium.launch(
+                    headless=True, chromium_sandbox=True,
+                    args=["--disable-background-networking", "--disable-extensions", "--disable-sync"],
+                )
                 try:
                     for entry in entries:
                         for width, height in VIEWPORTS:

@@ -6,9 +6,38 @@
 
 - 基础镜像：`mcr.microsoft.com/playwright/python:v1.52.0-noble`，内含对应版本 Chromium、Python Playwright 与系统浏览器依赖。
 - Python 包锁定在 `frontloom/render_service/requirements.txt`：FastAPI、aiohttp、Playwright、Uvicorn。运行时不安装依赖、不执行上传项目的安装或构建脚本。
-- Docker Compose 为服务设置只读根文件系统、非 root `pwuser`、`cap_drop: ALL`、`no-new-privileges`、内部网络、单 worker、单浏览器并发、768 MiB 内存、0.75 CPU、128 PID、128 MiB `/dev/shm`、96 MiB 临时目录。每任务最长 75 秒、单页面最长 15 秒；异常时关闭浏览器并清除任务副本。Compose 中的限制应由运维在目标 Docker 版本确认实际生效。
+- Docker Compose 为服务设置只读根文件系统、非 root `pwuser`（构建校验并固定为 `1001:1001`）、`cap_drop: ALL`、`no-new-privileges`、内部网络、单 worker、单浏览器并发、1024 MiB 内存、0.75 CPU、128 PID、128 MiB `/dev/shm`、96 MiB 临时目录。每任务最长 75 秒、单页面最长 15 秒;异常时关闭浏览器并清除任务副本。Compose 中的限制应由运维在目标 Docker 版本确认实际生效。
 - Chromium 页面请求由 Playwright 路由拦截，仅允许该请求对应的本地临时静态服务；外部网址、内网和云元数据请求一律中止。运行容器所在 Docker 网络使用 `internal`，自身没有外网路由。
 - 首批检测入口为候选中的静态 HTML，依序按 1440×900、390×844、1023×900、1024×900、1025×900 检查空白、横向溢出、主内容 35% 以下的左侧窄栏/相邻空置、可见控件遮挡及页面脚本错误。缺 HTML、服务不可用、超过资源上限、框架需构建或检查失败均硬拦截；居中窄表单不按窄栏事故误判。设计图对照与自动修复在第二期，不应把本服务结果描述成视觉相似度验收。
+
+## 安装专属策略（dmemain，Linux x86_64）
+
+在部署主机使用同一版仓库，从仓库根目录执行。只安装与渲染容器同名的独立规则，不替换 `docker-default`，不修改全局 sysctl。首次部署先加载，再创建容器。升级时先在隔离环境验收，避免替换运行中容器的同名策略。
+
+```sh
+set -eu
+test "$(uname -m)" = x86_64
+test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+sudo install -m 0644 security/render-check/frontloom-render-check /etc/apparmor.d/frontloom-render-check
+sudo apparmor_parser -r /etc/apparmor.d/frontloom-render-check
+sudo grep -Fx 'frontloom-render-check (enforce)' /sys/kernel/security/apparmor/profiles
+docker compose config -q
+```
+
+策略改编自 `github.com/moby/profiles` 的 `apparmor/template.go` 和 `seccomp/default.json`（Apache-2.0，见 `security/render-check/LICENSE`）。AppArmor 以 Docker 默认模板为基础，限定同名进程互通，增加 `userns`，保留挂载拒绝规则。seccomp 保持默认拒绝，删去需要额外 capability 的许可，按本机审计和跟踪仅增加以下调用。
+
+- `clone` 参数严格等于 `0x10000011`、`0x70000011` 或 `0x20000011`，分别用于探测、创建隔离的浏览器子进程和渲染进程。三者都包含 `SIGCHLD`。
+- `unshare` 仅允许 `CLONE_NEWUSER`。允许 `chroot` 系统调用供 Chromium 在子用户命名空间内使用，未给容器增加任何能力。未开放 `setns`、`mount`、`pivot_root`、`clone3` 或 `io_uring`。
+
+Playwright 显式配置 `chromium_sandbox=True`，启动失败则本次体检返回 503，不重试无沙箱模式。更新浏览器、内核、Docker 或策略后重新验证。四请求串行压测的历史峰值为 672 MiB，主机可用约 2.4 GiB，内存上限提高到 1024 MiB 后相对该峰值预留 352 MiB，保持并发 1。
+
+仅做隔离验收时可用独立 Compose 项目，不启动主应用。确认项目名未占用，测试结束后移除该项目。
+
+```sh
+docker compose -p render-qa up -d --build --no-deps --wait render-check
+docker compose -p render-qa exec -T render-check python - < scripts/check-render-sandbox.py
+docker compose -p render-qa down
+```
 
 ## 8795 独立容器部署
 
@@ -29,13 +58,17 @@ docker network connect frontloom-render-8795 frontloom-preview-8795-<短SHA>
 使用由运维密钥管理器生成的随机内部令牌，并将同一个值注入主应用容器和渲染容器的 `RENDER_SERVICE_TOKEN`。不要把令牌写入 shell 历史、提交到仓库或日志。渲染容器启动示例（容器名需唯一）：
 
 ```sh
+: "${RENDER_SERVICE_TOKEN:?请先注入内部令牌}"
+export RENDER_SERVICE_TOKEN
 docker run -d --name frontloom-render-check-8795 --restart unless-stopped \
   --network frontloom-render-8795 --read-only --init \
-  --cap-drop ALL --security-opt no-new-privileges \
-  --memory 768m --cpus 0.75 --pids-limit 128 --shm-size 128m \
+  --user 1001:1001 --cap-drop ALL --security-opt no-new-privileges \
+  --security-opt apparmor=frontloom-render-check \
+  --security-opt seccomp="$PWD/security/render-check/seccomp.json" \
+  --memory 1024m --cpus 0.75 --pids-limit 128 --shm-size 128m \
   --tmpfs /tmp:rw,noexec,nosuid,size=96m,mode=1777 \
-  --tmpfs /var/lib/frontloom-render:rw,noexec,nosuid,size=96m,uid=1000,gid=1000,mode=0700 \
-  -e RENDER_SERVICE_TOKEN="$RENDER_SERVICE_TOKEN" \
+  --tmpfs /var/lib/frontloom-render:rw,noexec,nosuid,size=96m,uid=1001,gid=1001,mode=0700 \
+  -e RENDER_SERVICE_TOKEN \
   -e RENDER_WORK_ROOT=/var/lib/frontloom-render \
   frontloom-render-check:1.52.0
 ```
@@ -44,7 +77,11 @@ docker run -d --name frontloom-render-check-8795 --restart unless-stopped \
 
 ```sh
 docker exec frontloom-render-check-8795 python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8090/healthz', timeout=3).read().decode())"
+docker exec -i frontloom-render-check-8795 python - < scripts/check-render-sandbox.py
+docker exec frontloom-render-check-8795 sh -c 'id; grep . /proc/self/attr/current; grep -E "CapEff|NoNewPrivs|Seccomp" /proc/1/status'
 ```
+
+启动和 `/health`（兼容 `/healthz`）均在工作目录及临时目录 `/tmp`（若设置则使用 `TMPDIR`）创建、写入并删除探针文件，失败时拒绝启动或返回 503。健康检查不启动浏览器。请在空闲候选容器内运行上述脚本，确认主进程与渲染进程均未禁用沙箱，渲染进程有嵌套 PID 命名空间和额外 seccomp 过滤器，正常页五视口通过，16% 窄栏返回 `blocked` 和 `narrow_primary`。主应用将该结果转为 HTTP 422。任一检查失败不得切换。
 
 ## 压测与资源验证
 

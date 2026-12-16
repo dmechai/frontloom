@@ -1,0 +1,59 @@
+"""在空闲的独立渲染容器内执行，验证双层沙箱及真实页面体检。"""
+import hashlib
+import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+URL = 'http://127.0.0.1:8090'
+
+
+def check(width):
+    files = {'index.html': f'<main style="width:{width}%">Render check</main>'}
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    payload = dict(files=files, entries=list(files), candidate_sha256=digest)
+    headers = {'Content-Type': 'application/json'}
+    if token := os.getenv('RENDER_SERVICE_TOKEN'):
+        headers['Authorization'] = f'Bearer {token}'
+    request = Request(URL + '/v1/check', json.dumps(payload).encode(), headers)
+    with urlopen(request, timeout=90) as response:
+        return json.load(response)
+
+
+def processes():
+    for path in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            args = path.read_bytes().replace(b'\0', b' ').split()
+            if not args or not args[0].endswith(b'/headless_shell'):
+                continue
+            status = dict(line.split(':', 1) for line in (path.parent / 'status').read_text().splitlines())
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        assert b'--no-sandbox' not in args and b'--disable-seccomp-filter-sandbox' not in args
+        if b'--remote-debugging-pipe' in args and not any(a.startswith(b'--type=') for a in args):
+            yield 'browser', int(status['Seccomp_filters'])
+        if b'--type=renderer' in args and len(status['NSpid'].split()) > 1:
+            yield 'renderer', int(status['Seccomp_filters'])
+
+
+if not __debug__:
+    raise RuntimeError('验收脚本需要启用 Python 断言')
+assert (os.getuid(), os.getgid()) == (1001, 1001)
+for path in ('/health', '/healthz'):
+    with urlopen(URL + path, timeout=3) as response:
+        assert json.load(response)['status'] == 'ok'
+with ThreadPoolExecutor(1) as pool:
+    task = pool.submit(check, 100)
+    observed = {}
+    while not task.done():
+        for role, count in processes():
+            observed[role] = max(observed.get(role, 0), count)
+        time.sleep(0.1)
+    normal = task.result()
+assert normal['status'] == 'passed' and len(normal['checked']) == 5, normal
+assert observed['renderer'] > observed['browser'] >= 1, observed
+narrow = check(16)
+assert narrow['status'] == 'blocked' and any(i['kind'] == 'narrow_primary' for i in narrow['issues']), narrow
+print('正常页通过，16% 窄栏拦截，进程 seccomp 过滤器数', observed)

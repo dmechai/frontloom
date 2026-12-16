@@ -54,14 +54,23 @@ services:
     read_only: true
     init: true
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    # 先按 docs/render-check-service.md 安装策略并验证，再单独启动此服务。
+    # apparmor_parser -r security/render-check/frontloom-render-check
+    user: "1001:1001"
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=frontloom-render-check
+      - seccomp=./security/render-check/seccomp.json
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/health', timeout=3).close()"]
+      timeout: 5s
     pids_limit: 128
-    mem_limit: 768m
+    mem_limit: 1024m
     cpus: 0.75
     shm_size: 128m
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=96m,mode=1777
-      - /var/lib/frontloom-render:rw,noexec,nosuid,size=96m,uid=1000,gid=1000,mode=0700
+      - /var/lib/frontloom-render:rw,noexec,nosuid,size=96m,uid=1001,gid=1001,mode=0700
     environment:
       RENDER_SERVICE_TOKEN: ${RENDER_SERVICE_TOKEN:-}
       RENDER_WORK_ROOT: /var/lib/frontloom-render
