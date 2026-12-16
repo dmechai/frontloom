@@ -52,7 +52,7 @@ from .design_helpers import (
 from .implementation_excerpt import ExcerptParseCache, MAX_JS_CONTEXT_CHARS
 from .implementation_sources import (
     EditMatchError, MergeConflictError, UnsafePresentation, UnsafeEdit,
-    implementation_file, validate_implementation, apply_model_edits, apply_page_model_edits,
+    implementation_file, validate_implementation, prompt_dom_anchors, apply_model_edits, apply_page_model_edits,
     resolve_model_edits, resolve_page_model_edits,
     page_evidence_paths, implementation_file_hash, implementation_source_hash,
     apply_implementation_source_edit, merge_page_edits_transactionally,
@@ -3596,6 +3596,8 @@ async def logged_implementation_plan(
                 "Keep functionality and data-flow contracts, not obsolete presentation: existing page markup may be restructured and styles may be comprehensively revised to match the approved design. Do not treat current colors, spacing, card surfaces, typography, or decorative hierarchy as protected merely because they exist; apply approved visual tokens on the target page, scope shared tokens safely, and preserve real DOM anchors only when existing JS/CSS behavior depends on them. "
                 "Approved design fidelity is required: translate the reference's palette, typography, spacing, card hierarchy, density, alignment, and responsive composition into concrete edits. Do not stop at generic token/global-theme changes. Preserve actual interactions and state; when image content depicts an unsupported feature or state, adapt the visual treatment to the nearest real control/state instead of adding a fake feature. For each CSS grid/flex region, ensure every track has real content and can shrink/wrap; avoid narrow fixed tracks that force labels or cards into vertical text. Before accepting shared-file edits, check all selected pages and previously staged edits for selector/markup interactions; isolate page styles under a page-specific root where feasible. "
                 "Do not introduce broad descendant selectors, :has(), display: contents, zero-width/empty grid columns, or spacer/placeholder elements to position content. Build with explicit semantic containers and real content; use responsive grid/flex rules that collapse cleanly at narrow widths. Keep every column tied to visible content and avoid fixed empty tracks. "
+                "编辑 HTML 前核对 protected_dom_anchors：保留现有功能节点及其 id、事件绑定、data-* 属性和选择器/业务依赖的原值。"
+                "尤其保留提示节点及其 data-en、data-placeholder-en 等翻译属性、非空译文和语言切换结构；不要用 SVG 或新文案替换、移动或删除这些节点。装饰插图放在翻译节点外。"
                 "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。直接从页面唯一根节点定位具体子元素。"
                 "主列和副列均不要混用百分比、rem、clamp 与弹性网格轨道，尤其不要使用 minmax(0, 1fr) minmax(220px, 25%)。优先保留安全的现有分栏，需调整时用 min-width: 0、可换行 flex 或 minmax(0, 1fr) 单列，窄屏堆叠，隐藏侧栏不留占位。"
                 "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
@@ -3626,6 +3628,7 @@ async def logged_implementation_plan(
                     "available_source_files": sorted(page_source),
                     "all_selected_pages_for_context": shared_context,
                     "approved_design_order": [{"id": item["id"], "page_id": item["page_id"]} for item in designs],
+                    "protected_dom_anchors": prompt_dom_anchors(prompt_source),
                     "current_source_after_previous_page_stages": prompt_source,
                 }, ensure_ascii=False)},
             ]
@@ -3983,15 +3986,17 @@ async def logged_implementation_plan(
         ),
         key=lambda name: (file_first_touch.get(name, (len(pages), 0)), name),
     )
+    # 合并后仍要看未修改文件中的选择器和脚本引用，不能只看发生编辑的文件。
+    anchor_context = {**source, **full_originals}
     validation = validate_implementation(
         {name: {"before": full_originals[name], "after": full_sources[name]} for name in ordered_changed_names},
         parse_cache=parse_cache,
-        source_context=full_originals,
+        source_context=anchor_context,
     )
     files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
     def validate_candidate(candidate):
         return validate_implementation({n: {'before': full_originals[n], 'after': f['after']} for n, f in candidate.items()},
-                                       source_context=full_originals)
+                                       source_context=anchor_context)
 
     files, report = await visual_repair.check(project_id, key, root, project, designs, page_images, files,
                                              coverage_report, text_channel, implementation_progress[key],

@@ -622,6 +622,31 @@ def test_rebase_crossing_append_boundary_returns_409(tmp_path, monkeypatch):
     assert (root / 'style.css').read_text() == texts['style.css']
 
 
+def test_translation_node_loss_stops_generation_without_retry(tmp_path, monkeypatch):
+    project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
+    node = '<p class="setup-intro-label" data-en="Private translation">提示</p>'
+    texts['index.html'] = texts['index.html'].replace('Page 0', node)
+    texts['app.js'] += "document.querySelectorAll('[data-en]'); el.textContent = tr(el.dataset.zh, el.dataset.en);"
+    for path, text in texts.items():
+        (root / path).write_text(text)
+    calls = []
+
+    async def respond(messages, channel, *, images=()):
+        calls.append(messages)
+        assert 'data-en' in messages[0]['content']
+        anchors = json.loads(messages[1]['content'])['protected_dom_anchors']['index.html']
+        assert 'page0' in anchors['ids'] and 'data-en' in anchors['data_attributes']
+        assert 'Private translation' not in str(anchors)
+        return _proposal('p0', {'path': 'index.html', 'old': node, 'new': '<svg></svg>'})
+
+    monkeypatch.setattr(module, 'chat_with_channel', respond)
+    result = asyncio.run(module.run_implementation_job(project_id, ('https://relay.example', 'key', 'model', 'responses')))
+    assert result['status'] == 'failed' and result['reason'] == 'unsafe_presentation'
+    assert len(calls) == 1 and 'Private translation' not in str(result)
+    assert not module.implementation_plan_file(project_id).exists()
+    assert (root / 'index.html').read_text() == texts['index.html']
+
+
 def test_seven_page_job_with_scoped_hide_and_ordinary_match_retry(tmp_path, monkeypatch):
     project_id, root, texts, pages, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 7)
     title = '#workspace #project .setup-columns .setup-result:has(#projectNext:enabled) #projectChecksTitle { display:none; }'

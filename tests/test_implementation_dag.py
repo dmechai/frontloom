@@ -1,9 +1,11 @@
 import hashlib
 import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
+from frontloom import run_logs
 from frontloom import implementation_excerpt as excerpt
 from frontloom import implementation_html as html
 from frontloom import implementation_sources as sources
@@ -169,6 +171,76 @@ def test_layout_validator_protects_script_referenced_dom_anchors():
     context = {"index.html": before, "app.js": "document.querySelector('[data-action=save]').click();"}
     with pytest.raises(Exception, match="DOM 锚点"):
         sources.validate_implementation({"index.html": {"before": before, "after": after}}, source_context=context)
+
+
+def test_setup_translation_contract_with_real_source_and_reader():
+    static = Path(__file__).parents[1] / 'frontloom' / 'static'
+    context = {p.name: p.read_text() for p in static.iterdir() if p.suffix in {'.html', '.js', '.css'}}
+    html = context['index.html']
+    value = 'Choose a source directory or start without code.'
+    attr = f'data-en="{value}"'
+    node = f'<p class="setup-intro-label" {attr}>选择源码目录，或从零设计。</p>'
+    assert html.count(node) == 1
+
+    def check(replacement, **other):
+        return sources.validate_implementation({
+            'index.html': {'before': html, 'after': html.replace(node, replacement)}, **other,
+        }, source_context=context)
+
+    translated = node.replace(value, 'Select a source folder or start from scratch.')
+    assert check(translated)['checked'] == ['index.html']
+    assert check('<svg></svg>' + node)['checked'] == ['index.html']
+    for replacement, reason in [
+        (node.replace(attr, ''), 'attribute_removed'), ('', 'node_missing_or_changed'),
+        (node.replace(value, ' '), 'attribute_invalid'),
+        ('<template>' + translated + '</template>', 'node_missing_or_changed'),
+        (node.replace(attr, '') + '<span data-en="new">new</span>', 'attribute_removed'),
+    ]:
+        with pytest.raises(sources.UnsafePresentation, match=reason) as error:
+            check(replacement)
+        assert value not in error.value.detail and '选择源码' not in error.value.detail
+    with pytest.raises(sources.UnsafePresentation, match='value_changed'):
+        check(translated, **{'extra.css': {'before': '', 'after': f'[data-en="{value}"] {{color:red}}'}})
+
+
+@pytest.mark.parametrize('dependency', [
+    '[data-en="private translation"] {color:red}', '[data-en^="private"] {color:red}',
+    'if (el.dataset.en === token) run()', 'use(el.dataset["en"])', 'use(el.getAttribute("data-en"))',
+    'const {en} = el.dataset;', 'run(el.dataset[key]);',
+])
+def test_translation_value_dependencies_stay_protected(dependency):
+    html = '<p data-en="private translation">提示</p>'
+    context = {'app.js': 'el.textContent = tr(el.dataset.zh, el.dataset.en);\n' + dependency}
+    with pytest.raises(sources.UnsafePresentation, match='value_changed') as error:
+        sources.validate_implementation({'index.html': {'before': html, 'after': html.replace('private translation', 'new')}},
+                                        source_context=context)
+    assert 'private translation' not in error.value.detail
+
+
+def test_translation_diagnostic_records_only_change_category(tmp_path):
+    html = '<p data-en="private translation">私有内容</p>'
+    context = {'app.js': 'el.textContent = tr(el.dataset.zh, el.dataset.en);'}
+    with run_logs.span(tmp_path, '代码生成', 'project', 'workspace', 'page_attempt'):
+        sources.validate_implementation({'index.html': {'before': html, 'after': html.replace('private translation', 'new')}},
+                                        source_context=context)
+    with pytest.raises(sources.UnsafePresentation):
+        with run_logs.span(tmp_path, '代码生成', 'project', 'workspace', 'page_attempt'):
+            sources.validate_implementation({'index.html': {'before': html, 'after': '<p>私有内容</p>'}}, source_context=context)
+    records = [json.loads(line) for path in sorted(tmp_path.glob('*.jsonl')) for line in path.read_text().splitlines()]
+    assert [row['anchor_diffs'][0]['change'] for row in records if row['event'] == 'finished'] == [
+        'translation_only', 'attribute_removed']
+    assert 'private translation' not in str(records) and '私有内容' not in str(records)
+
+
+def test_duplicate_translation_and_business_anchor_are_not_waived():
+    node = '<p data-en="same">提示</p>'
+    html = node * 2 + '<button data-action="secret-action">Go</button>'
+    context = {'app.js': 'el.textContent = tr(el.dataset.zh, el.dataset.en); run(el.dataset.action);'}
+    for after in [html.replace(node, '', 1), html.replace('data-en="same"', '', 1),
+                  html.replace('same', 'updated').replace('secret-action', 'other')]:
+        with pytest.raises(sources.UnsafePresentation) as error:
+            sources.validate_implementation({'index.html': {'before': html, 'after': after}}, source_context=context)
+        assert 'secret-action' not in error.value.detail
 
 
 def test_layout_validator_rejects_new_narrow_generic_container_and_global_layout_rules():

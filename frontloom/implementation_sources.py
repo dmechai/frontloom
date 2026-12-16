@@ -5,10 +5,13 @@ import shutil
 import subprocess
 import json
 import re
+from collections import Counter, defaultdict
 from hashlib import sha256
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from fastapi import HTTPException
+from . import run_logs
 from .implementation_excerpt import (
     CSS_CONTEXT_THRESHOLD,
     ExcerptParseCache,
@@ -103,20 +106,105 @@ def implementation_file(root: Path, relative: str) -> Path:
     return path
 
 
-def _html_anchor_values(text: str) -> tuple[set[str], dict[str, set[str]]]:
+def _html_anchor_values(text: str) -> tuple[set[str], dict[str, Counter[str]]]:
     ids: set[str] = set()
-    data: dict[str, set[str]] = {}
+    data: dict[str, Counter[str]] = defaultdict(Counter)
     for tag in re.findall(r"<[^>]+>", text, re.S):
         for name, _, raw in re.findall(r"([\w:-]+)\s*=\s*([\"'])(.*?)\2", tag, re.S):
             value = raw.strip()
             if name.lower() == "id" and value:
                 ids.add(value)
             elif name.lower().startswith("data-") and value:
-                data.setdefault(name.lower(), set()).add(value)
+                data[name.lower()][value] += 1
     return ids, data
 
 
-def _validate_html_anchor_contract(path: str, before: str, after: str, source_context: dict[str, str] | None) -> None:
+def prompt_dom_anchors(excerpts: dict[str, str]) -> dict[str, dict[str, list[str]]]:
+    """只列出本页摘录已有的名称，不重复发送文案或属性值。"""
+    result = {}
+    for path, text in excerpts.items():
+        if Path(path).suffix.lower() in {'.html', '.vue', '.svelte'}:
+            ids, data = _html_anchor_values(text)
+            if ids or data:
+                result[path] = {'ids': sorted(ids), 'data_attributes': sorted(data)}
+    return result
+
+
+_EN_REFERENCE = re.compile(
+    r'''\[\s*data-en\b|\bdataset\s*(?:\?\.\s*|\.\s*)?en\b|\bdataset\s*(?:\?\.)?\s*\[|'''
+    r'''\[['"]en['"]\]|\b(?:get|has)Attribute\s*\(\s*['"`]data-en['"`]''', re.I)
+_TRANSLATION_READ = re.compile(
+    r'\b(\w+)\.textContent\s*=\s*tr\(\s*\1\.dataset\.zh\s*,\s*\1\.dataset\.en\s*\)\s*;')
+
+
+class _TranslationNodes(HTMLParser):
+    """按标签及其余属性对齐节点，保留重复项；不把注释或脚本字符串当成节点。"""
+    def __init__(self, text: str):
+        super().__init__()
+        self.nodes = defaultdict(list)
+        self.reads = []
+        self.parents = []
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        signature = (tag, tuple(sorted((k, v or '') for k, v in attrs if k != 'data-en')))
+        values = tuple((v or '').strip() for k, v in attrs if k == 'data-en')
+        self.nodes[(tuple(self.parents), signature)].append(values)
+        self.reads.extend(v for k, v in attrs if k.startswith('on') and v)
+        if tag not in {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}:
+            if len(self.parents) >= 128:
+                raise ValueError('ambiguous nesting')
+            self.parents.append(signature)
+
+    def handle_endtag(self, tag):
+        if self.parents and self.parents[-1][0] == tag:
+            self.parents.pop()
+
+    def handle_data(self, data):
+        if self.cdata_elem in {'script', 'style'}:
+            self.reads.append(data)
+
+
+def _translation_change(before: str, after: str, context: str, candidate_scripts: str) -> str | None:
+    """只认已知的纯文本翻译读取；值选择器、逻辑读取和无法对齐的节点仍拦截。"""
+    try:
+        old, new = _TranslationNodes(before), _TranslationNodes(after)
+    except (AssertionError, ValueError):
+        return 'node_unconfirmed'
+    changed = False
+    for key, entries in old.nodes.items():
+        if not any(entries):
+            continue
+        current = new.nodes.get(key, [])
+        if entries == current:
+            continue
+        if len(current) < len(entries):
+            return 'node_missing_or_changed'
+        if len(current) != len(entries):
+            return 'node_unconfirmed'
+        for prev, now in zip(entries, current):
+            if not prev or prev == now:
+                continue
+            if not now:
+                return 'attribute_removed'
+            if len(prev) != 1 or len(now) != 1 or not now[0]:
+                return 'attribute_invalid'
+            changed = True
+    if not changed:
+        return 'node_unconfirmed'
+    original = '\n'.join([context, *old.reads])
+    reads = '\n'.join([original, candidate_scripts, *new.reads])
+    # 只消去属性存在性和直接用于翻译的读取；候选新增的读取不能作为原值无依赖的证据。
+    remaining = _TRANSLATION_READ.sub('', re.sub(r'\[\s*data-en\s*\]', '', reads, flags=re.I))
+    if (not _TRANSLATION_READ.search(original) or _EN_REFERENCE.search(remaining)
+            or re.search(r'\bdata-en\b|\bdataset\b(?!\s*\.)', remaining, re.I)):
+        return 'value_changed'
+    return None
+
+
+def _validate_html_anchor_contract(path: str, before: str, after: str, source_context: dict[str, str] | None,
+                                   *, candidate_scripts: str = '') -> None:
     before_ids, before_data = _html_anchor_values(before)
     after_ids, after_data = _html_anchor_values(after)
     context = "\n".join((source_context or {}).values())
@@ -129,23 +217,30 @@ def _validate_html_anchor_contract(path: str, before: str, after: str, source_co
         structural = re.search(r"(?:^|[-_])(root|app|main|page|workspace|content|inventory|setup)(?:$|[-_])", anchor, re.I)
         if js_ref or structural:
             missing_ids.add(anchor)
-    missing_data = []
+    missing_data = Counter()
     for name, values in before_data.items():
-        for value in values - after_data.get(name, set()):
+        if (name == 'data-en' and values - after_data[name]
+                and _EN_REFERENCE.search(context + '\n' + candidate_scripts)):
+            scripts = '\n'.join(text for file, text in (source_context or {}).items() if file != path)
+            change = _translation_change(before, after, scripts, candidate_scripts)
+            if (row := run_logs.active.get()) is not None:
+                # 仅标记本次检查的首个差异类型，不记录节点内容、译文或候选源码。
+                row.setdefault('anchor_diffs', []).append({'attribute': 'data-en', 'change': change or 'translation_only'})
+            if change:
+                missing_data['data-en:' + change] += 1
+            continue
+        if values.keys() - after_data[name].keys():
             attr = name[5:].replace("-", "_")
             camel = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), attr)
             referenced = (re.search(rf"\[\s*{re.escape(name)}(?:\s*=|\s*\])", context, re.I)
                           or re.search(rf"\bdataset\s*\.\s*{re.escape(camel)}\b", context)
                           or re.search(rf"\[['\"]{re.escape(attr)}['\"]\]", context))
             if referenced:
-                missing_data.append(f"{name}={value}")
+                missing_data['data:value_changed_or_missing'] += len(values.keys() - after_data[name].keys())
     if missing_ids or missing_data:
-        details = []
-        if missing_ids:
-            details.append("id=" + ", ".join(sorted(missing_ids)))
-        if missing_data:
-            details.append("data 属性=" + ", ".join(sorted(missing_data)))
-        raise UnsafePresentation(422, f"{path}: 检测到移除了仍被现有脚本/页面结构依赖的 DOM 锚点（{'；'.join(details)}）；请保留锚点或同步更新所有依赖后重试。")
+        details = [f'id_missing={len(missing_ids)}'] if missing_ids else []
+        details.extend(f'{kind}={n}' for kind, n in sorted(missing_data.items()))
+        raise UnsafePresentation(422, f"{path}: 依赖的 DOM 锚点检查未通过（{'；'.join(details)}）；请保留功能节点、属性和依赖值。")
 
 
 # 只识别单一后代链：工作区、页面、具体条件和末端 ID。不能用页面标记豁免整个规则组。
@@ -261,7 +356,8 @@ def validate_implementation(
                 raise HTTPException(422, f"{name}: {exc}. Generate a new proposal.") from exc
         elif suffix in {".html", ".vue", ".svelte"}:
             if before is not None:
-                _validate_html_anchor_contract(name, before, text, source_context)
+                _validate_html_anchor_contract(name, before, text, source_context, candidate_scripts='\n'.join(
+                    edit['after'] for file, edit in files.items() if is_js_file(file) or is_css_file(file)))
             if suffix != ".html":
                 skipped.append(name)
                 continue
