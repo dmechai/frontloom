@@ -1,11 +1,11 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=119';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=119';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=120';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=120';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=119';
-import {reviewBriefVersion} from './review.js?v=119';
+  renderArtifacts} from './design.js?v=120';
+import {reviewBriefVersion} from './review.js?v=120';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -54,7 +54,10 @@ function targetDescription(page, facts) {
   const record = facts.records.get(page.id);
   const reasons = {brief_missing_or_stale: tr('简报缺失或过期', 'Missing or stale brief'), brief_expired: tr('简报已更新，需重新确认', 'Reapprove after brief changes'), design_not_approved: tr('未批准，先确认设计稿', 'Design not approved'), source_unreadable: tr('源码不可读', 'Unreadable source'), no_source_files: tr('无可用源码文件', 'No source files'), read_only: tr('只读，不能写回', 'Read only')};
   const version = handoffApproval(page);
-  return [version ? designVersionName(version) : '', tr('简报 ', 'Brief ') + reviewBriefVersion(page.brief_revision), ...(record?.reasons || []).map(key => reasons[key]), !record && tr('资格未核实', 'Not verified')].filter(Boolean).join(' · ');
+  const issues = record?.reasons || [];
+  const brief = issues.some(key => key === 'brief_missing_or_stale' || key === 'brief_expired') ? ''
+    : !page.document?.trim() ? tr('缺少简报', 'No brief') : page.document_stale ? tr('简报已过期', 'Stale brief') : tr('简报有效', 'Current brief');
+  return [version ? designVersionName(version) : '', brief, ...issues.map(key => reasons[key]), !record && tr('资格未核实', 'Not verified')].filter(Boolean).join(' · ');
 }
 function renderTargets(facts) {
   const {inventory, allowed, pages, paths, shared, policy, impact, working, loaded} = facts;
@@ -72,6 +75,9 @@ function renderTargets(facts) {
     const description = [targetDescription(page, facts), sharedCount && records.has(page.id) && tr(`${sharedCount} 个共享文件`, `${sharedCount} shared files`)].filter(Boolean).join(' · ');
     return [page.id, page.title, page.path, description, allowed.includes(page), pages.includes(page)];
   });
+  const revisions = inventory.filter(page => page.brief_revision != null).map(page => `${page.title} · ${reviewBriefVersion(page.brief_revision)}`);
+  $('targetRevisions').hidden = !revisions.length;
+  implementationList('targetRevisionList', revisions);
   const signature = JSON.stringify([rows, working]);
   if (list.dataset.signature !== signature) {
     list.dataset.signature = signature;
@@ -82,8 +88,20 @@ function renderTargets(facts) {
       const input = node('input', '');
       input.type = 'checkbox'; input.value = id; input.checked = checked; input.disabled = !eligible || !!working;
       input.onchange = () => changeTargets(p => p.id === id ? input.checked : !selection().excluded.has(p.id));
-      const copy = node('span', '');
-      copy.append(node('strong', title), node('code', path || ''), node('small', description));
+  const copy = node('span', '');
+      const briefLabel = tr('简报', 'Brief');
+      copy.append(node('strong', title), node('code', path || ''));
+      if (description) {
+        const [fingerprint, ...rest] = description.split(/(?<=^| · )/);
+        const isFingerprint = /^[a-f0-9]{64}$/i.test(fingerprint.trim());
+        if (isFingerprint) {
+          copy.append(node('small', rest.join('')));
+          const details = node('details', '', 'workspace-evidence');
+          details.append(node('summary', tr('技术详情', 'Technical details')),
+            node('code', `${briefLabel} SHA-256 · ${fingerprint.trim()}`));
+          copy.append(details);
+        } else copy.append(node('small', description));
+      }
       label.append(input, copy); row.append(label);
       return row;
     }));
@@ -263,16 +281,16 @@ function renderImplementationPlan(proposal, facts) {
   const basis = proposal.inputs?.pages;
   const resultFacts = basis ? basis.map((page, index) => {
     const version = proposal.inputs.approved[index]?.[1];
-    return [page.title, page.path, version && tr(`批准稿第 ${version} 版`, `Approved design version ${version}`), tr(`页面简报 ${reviewBriefVersion(page.revision)}`, `Page brief ${reviewBriefVersion(page.revision)}`)].filter(Boolean).join(' · ');
+    return [page.title, page.path, version && tr(`批准稿第 ${version} 版`, `Approved design version ${version}`)].filter(Boolean).join(' · ');
   }).concat(tr('生成输入包含当时可读的相关源码。', 'Generation included relevant source readable at submission.'))
-    : [tr('后台恢复记录未提供可核实的目标与材料版本。', 'The recovered record does not identify a verifiable target and input revisions.')];
+    : [];
   const basisList = $('planResultBasis');
   const signature = JSON.stringify(resultFacts);
   if (basisList.dataset.signature !== signature) {
     basisList.dataset.signature = signature;
     implementationList(basisList.id, resultFacts);
   }
-  implementationText('planResultNote', issue ? tr('当前显示先前取得的方案。', 'Showing the previously retrieved proposal.') : proposal.invalid ? $('implementationFreshness').textContent : '');
+  implementationText('planResultNote', issue && !proposal.invalid ? tr('当前显示先前取得的方案。', 'Showing the previously retrieved proposal.') : '');
 }
 
 function updateImplementationPlanTask(proposal) {
@@ -429,7 +447,7 @@ function updateImplementationControls() {
         : proposal?.invalid === 'designs' || (proposal && remaining.length) ? tr('功能文档或确认稿已变更，请核对后重新生成。', 'Briefs or approved designs changed. Review them and regenerate.')
           : ['conflict', 'write-result'].includes(proposal?.invalid) ? tr('此次写回未获完整确认。请先核对目标项目中的源码，再重新生成方案。', 'This write was not fully confirmed. Inspect the target source before generating a new proposal.')
             : tr('写入前由服务器复查源文件及方案是否仍有效。', 'The server rechecks the source and proposal before writing.');
-  implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', fresh);
+  implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', stale ? fresh : '');
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
   $('applyImplementation').disabled = planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
   implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : tr('写入项目源码…', 'Write to project source…'));

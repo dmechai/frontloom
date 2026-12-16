@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=119';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=120';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=119';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=120';
 
 const inventoryBriefNotices = new Map();
 
@@ -563,7 +563,8 @@ function renderPages() {
     }
     const identity = node('div', '', 'inventory-identity');
     identity.append(title);
-    if (page.path) identity.append(node('code', page.path, 'briefs-route'));
+    const child = ['dialog', 'state'].includes(page.category);
+    if (!child && page.path) identity.append(node('code', page.path, 'briefs-route'));
     renderPageIdentity(page, identity);
     type.append(identity);
     if (ws.project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考内容单元', 'Reference page'), 'briefs-page-role'));
@@ -574,7 +575,7 @@ function renderPages() {
     if (page.document_stale) type.append(node('small', tr('源码已更新。可重新生成文档，或手动检查并更新内容。', 'Source updated. Regenerate the brief or manually review and update it.'), 'briefs-warning'));
     if (page.purpose) type.append(node('small', page.purpose, 'docs-only'));
     const flows = Array.isArray(page.flows) ? page.flows.filter(flow => typeof flow === 'string') : [];
-    if (flows.length) type.append(node('small', tr(`主要功能：${flows.join(' · ')}`, `Key functions: ${flows.join(' · ')}`)));
+    if (!child && flows.length) type.append(node('small', tr(`主要功能：${flows.join(' · ')}`, `Key functions: ${flows.join(' · ')}`)));
     const actions = node('div', '', 'inventory-type-actions');
     const hasBrief = Boolean(page.document?.trim());
     const versions = views.design.pageDesigns(page.id);
@@ -618,13 +619,14 @@ function renderPages() {
     }
     const evidence = node('div', '', 'inventory-evidence-cell');
     const files = inventorySourceEvidence(page);
-    if (files.length) {
+    if (files.length || (child && page.path)) {
       const evidenceKey = JSON.stringify([id, page.id, page.path, page.title]);
       const disclosure = node('button', tr('查看来源', 'View source'), 'quiet workspace-control workspace-disclosure');
       disclosure.type = 'button';
       disclosure.dataset.briefControl = `evidence:${page.id || title.id}`;
       disclosure.setAttribute('aria-label', tr(`源码证据：${page.title}`, `Source evidence for ${page.title}`));
       const list = inventoryEvidenceList(page);
+      if (child && page.path) list.prepend(node('li', page.path));
       list.id = `${title.id}-evidence`;
       const updateDisclosure = open => {
         list.hidden = !open;

@@ -1,8 +1,8 @@
-import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=119';
-import {briefKey, planActive} from './inventory.js?v=119';
+import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=120';
+import {briefKey, planActive} from './inventory.js?v=120';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=119';
+  generateDesign} from './design.js?v=120';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -74,7 +74,7 @@ function renderReviewChoices(context) {
     const status = node('span', reviewStatus(item), 'workspace-badge');
     if (isCurrentApproval(item)) status.dataset.state = 'ready';
     copy.append(node('code', version), status);
-    if (item === candidate) copy.append(node('small', tr('正在查看', 'Viewing'), 'review-viewing'));
+    if (versions.length > 1 && item === candidate) row.setAttribute('aria-current', 'true');
     const metadata = reviewMetadata(item);
     if (metadata) copy.append(node('small', metadata));
     row.append(radio, thumbnail, copy);
@@ -146,8 +146,8 @@ function renderVersionReview() {
   views.delivery.implementationText('reviewPagePath', page?.path || '');
   $('reviewPagePath').hidden = !page?.path;
   $('reviewBack').hidden = !ready;
-  $('reviewCurrentVersion').closest('div').hidden = !ready || Boolean(approved && candidate === approved);
-  $('reviewApprovedVersion').closest('div').hidden = !ready && !approved;
+  $('reviewCurrentVersion').closest('div').hidden = versions.length < 2 || !ready || Boolean(approved && candidate === approved);
+  $('reviewApprovedVersion').closest('div').hidden = versions.length < 2 || (!ready && !approved);
   views.delivery.implementationText('reviewCurrentVersion', version || '—');
   views.delivery.implementationText('reviewApprovedVersion', approved ? reviewVersionName(approved, versions) : tr('无', 'None'));
   const placeholder = $('reviewLoadState');
@@ -203,7 +203,7 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
   const mismatch = comparable && candidate.brief_revision !== page.brief_revision;
   const currentApproval = isCurrentApproval(candidate);
   const latest = versions.at(-1);
-  views.delivery.implementationText('reviewDecisionTitle', `${page.title} · ${version}`);
+  views.delivery.implementationText('reviewDecisionTitle', versions.length === 1 ? reviewStatus(candidate) : `${page.title} · ${version}`);
   renderReviewFacts('reviewBasis', [[tr('稿件依据', 'Draft brief'), draftBasis, true], [tr('当前简报', 'Current brief'), currentBasis, true]]);
   const metadata = reviewMetadata(candidate);
   renderReviewFacts('reviewVersionFacts', [
@@ -240,7 +240,8 @@ function renderReviewDecision({page, candidate, approved, versions, key}, versio
   views.delivery.implementationText(approve.id, submitting ? tr(`正在批准 ${decision.version}…`, `Approving ${decision.version}…`)
     : uncertain ? tr('重新核对批准记录', 'Recheck approval record')
       : decision?.state === 'failed' && decision.itemId === candidate.id ? tr(`重试批准 ${version}`, `Retry approving ${version}`)
-        : tr(`批准 ${version} 作为实现依据`, `Approve ${version} for implementation`));
+        : versions.length === 1 ? tr('批准此稿作为实现依据', 'Approve for implementation')
+          : tr(`批准 ${version} 作为实现依据`, `Approve ${version} for implementation`));
   const exportOnly = !sourceReadable && currentApproval;
   const nextPage = remaining[0];
   $('reviewContinue').hidden = !currentApproval || !nextPage || uncertain;

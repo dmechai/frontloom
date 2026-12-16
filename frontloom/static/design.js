@@ -1,9 +1,9 @@
 import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=119';
+  button, run, views} from './core.js?v=120';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=119';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=119';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=120';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=120';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -482,15 +482,15 @@ function renderDesignSidebar(pages, page, versions, selected) {
   for (const entry of pages) {
     const items = pageDesigns(entry.id);
     const hasBrief = Boolean(entry.document?.trim());
-    const state = !hasBrief ? tr('缺少简报', 'Brief needed') : items.length ? designVersionState(items.at(-1)) : tr('无设计稿', 'No designs');
+    const state = entry === page || ws.overview ? '' : !hasBrief ? tr('缺少简报', 'Brief needed') : items.length ? designVersionState(items.at(-1)) : tr('无设计稿', 'No designs');
     const icon = node('span', '▤', 'design-page-icon');
     icon.setAttribute('aria-hidden', 'true');
-    const label = entry === page ? tr(`${entry.title} · 当前目标`, `${entry.title} · Current target`) : entry.title;
+    const label = entry === page && !ws.overview ? tr('当前目标', 'Current target') : entry.title;
     list.append(designChoice(label, state, () => selectDesignTarget(entry.id), `page:${entry.id}`, entry === page, icon));
   }
   const choices = $('designVersionList');
   choices.replaceChildren();
-  if (!versions.length) choices.append(node('li', page ? tr('当前页暂无设计稿。', 'No designs for this page.') : tr('请先选择页面。', 'Choose a page first.'), 'design-help'));
+  $('designPageReview').hidden = versions.length < 2;
   for (const item of [...versions].reverse()) {
     const name = designVersionName(item, versions);
     const thumb = node('img', '');
@@ -500,11 +500,10 @@ function renderDesignSidebar(pages, page, versions, selected) {
     const row = node('li', '', 'design-version-row');
     row.dataset.preview = String(item === selected);
     const copy = node('div', '', 'design-version-copy');
-    copy.append(node('strong', name, 'design-version-number'), node('p', page.title, 'design-help'));
+    copy.append(node('strong', name, 'design-version-number'));
     const metadata = views.review.reviewMetadata(item);
     if (metadata) copy.append(node('small', metadata, 'design-version-meta'));
-    copy.append(designReviewBadge(item));
-    if (item === selected) copy.append(node('span', tr('◎ 当前预览', '◎ Current preview'), 'workspace-badge'));
+    if (item !== selected) copy.append(designReviewBadge(item));
     const open = node('button', tr('预览', 'Preview'), 'quiet workspace-control');
     open.type = 'button';
     open.dataset.designFocus = `version:${item.id}`;
@@ -544,7 +543,7 @@ function renderDesignSidebar(pages, page, versions, selected) {
   }));
   $('designBaseField').hidden = !versions.length;
   const approval = $('designApprovalSummary');
-  approval.replaceChildren(node('span', selected ? `${designVersionName(selected, versions)} · ${selected === latest ? tr('当前内容单元最新版', 'Latest for this content unit') : tr('历史版本', 'Earlier version')}` : tr('暂无版本', 'No version yet')));
+  approval.replaceChildren(node('span', tr('历史版本', 'Earlier version')));
   approval.hidden = !latest || selected === latest;
   approval.dataset.approved = String(Boolean(selected && isCurrentApproval(selected)));
   if (latest && selected !== latest) {
@@ -554,7 +553,7 @@ function renderDesignSidebar(pages, page, versions, selected) {
     open.onclick = () => { selectReviewVersion(latest); $('designPreviewBtn').focus({preventScroll: true}); };
     approval.append(open);
   }
-  views.delivery.implementationText('designCurrentTitle', page ? [page.title, selected && designVersionName(selected, versions)].filter(Boolean).join(' · ') : tr('请选择页面', 'Choose a page'));
+  views.delivery.implementationText('designCurrentTitle', page ? page.title : tr('请选择页面', 'Choose a page'));
   $('designTargetPath').hidden = !page?.path;
   views.delivery.implementationText('designTargetPath', page?.path || '');
   const savedInput = (available, dirty) => {
@@ -564,16 +563,6 @@ function renderDesignSidebar(pages, page, versions, selected) {
   views.delivery.implementationText('designPageInput', page ? `${tr('内容单元文档：', 'Content-unit brief: ')}${savedInput(page.document?.trim(), briefDrafts.has(briefKey(ws.project.id, page.id)))}` : tr('尚未选入设计内容单元，请先调整设计范围。', 'No content units selected for design. Adjust the design scope first.'));
   views.delivery.implementationText('designSharedInput', `${tr('共享设计方向：', 'Shared design direction: ')}${savedInput(ws.project.analysis?.design_brief?.trim(), ws.sharedBriefDrafts.has(ws.project.id))}`);
   $('designBriefLink').hidden = !page;
-  const details = $('designVersionDetails');
-  details.replaceChildren(...[
-    [tr('内容单元归属', 'Content unit'), page?.title || '—'],
-    [tr('版本', 'Version'), selected ? designVersionName(selected, versions) : '—'],
-    [tr('审阅状态', 'Review status'), selected ? designVersionState(selected) : tr('○ 无稿件', '○ No draft')],
-  ].map(([label, value]) => {
-    const row = node('div', '');
-    row.append(node('dt', label), node('dd', value));
-    return row;
-  }));
   if (page?.document_stale) {
     $('designPageInput').append(tr(' · 请对照源码复核', ' · Check against the source'));
   }
@@ -728,20 +717,15 @@ function renderArtifacts() {
     : tr('请选择页面。', 'Choose a page.'));
   const count = onCanvas.filter(item => item.artifact).length;
   const hint = ws.overview ? tr(`已有设计稿 ${count}/${pages.length}`, `${count}/${pages.length} with designs`)
-    : page ? (compare
-      ? tr(`${page.title} · ${designVersionName(selected)}（当前预览）与 ${designVersionName(compared)}`, `${page.title} · ${designVersionName(selected)} (current preview) vs ${designVersionName(compared)}`)
-      : selected ? tr(`当前预览：${page.title} · ${designVersionName(selected)}`, `Current preview: ${page.title} · ${designVersionName(selected)}`)
-        : page.title)
-      : tr('请先选择已保存功能文档的内容单元。', 'Choose a content unit with a saved brief first.');
+    : page ? '' : tr('请先选择已保存功能文档的内容单元。', 'Choose a content unit with a saved brief first.');
   if ($('designHint').textContent !== hint) $('designHint').textContent = hint;
   const checkStatus = page?.self_check_status || (selected ? 'pending_review' : '');
   const statusLabel = checkStatus === 'passed' ? tr('自检通过', 'Self-check passed') : checkStatus === 'conflict' ? tr('有冲突待裁决', 'Conflict needs a decision') : selected ? tr('待验收', 'Awaiting review') : '';
   $('designSelection').dataset.acceptance = checkStatus;
-  const selection = selected && designNeedsReview(selected)
-    ? tr(`${designVersionName(selected, versions)} · 基于旧文档，需复核后再确认。`, `${designVersionName(selected, versions)} · Based on older briefs; review before approving.`)
-    : designApprovalHelp(selected);
+  const selection = page?.document_stale || !page?.document?.trim() ? designApprovalHelp(selected)
+    : selected && designNeedsReview(selected) ? tr('基于旧文档，需复核后再确认。', 'Based on older briefs; review before approving.') : '';
   if ($('designSelection').textContent !== selection) $('designSelection').textContent = selection;
-  if (statusLabel) $('designSelection').prepend(node('strong', `${statusLabel} · `, 'acceptance-status'));
+  if (statusLabel && page?.self_check_status) $('designSelection').prepend(node('strong', selection ? `${statusLabel} · ` : statusLabel, 'acceptance-status'));
   const reviewStatus = selected ? selected.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : selected.self_check_status === 'conflict' ? tr('有冲突待裁决', 'Conflict needs a decision') : tr('待验收', 'Awaiting review') : '';
   if (page) page.acceptance_status = reviewStatus;
   renderDesignSidebar(pages, page, versions, selected);
@@ -770,10 +754,10 @@ function renderArtifacts() {
     status.tabIndex = 0;
     status.setAttribute('role', 'group');
     status.setAttribute('aria-label', tr(`移动 ${title}，使用方向键`, `Move ${title} with arrow keys`));
-    const cardTitle = node('strong', title, ws.overview || !artifact ? 'design-card-title' : undefined);
+    const cardTitle = node('strong', ws.overview || !artifact ? title : name, ws.overview || !artifact ? 'design-card-title' : undefined);
     if (active) {
       status.setAttribute('aria-current', 'true');
-      if (artifact) status.append(node('span', tr('◎ 当前预览', '◎ Current preview'), 'design-preview-tag'));
+      if (compare) status.append(node('span', tr('当前预览', 'Current preview'), 'design-preview-tag'));
     }
     status.append(cardTitle);
     const taskState = node('span', '', 'design-working');

@@ -771,7 +771,7 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
 
 
 class InventoryDecision(BaseModel):
-    action: Literal['refresh', 'adopt', 'match', 'new', 'dismiss', 'restore', 'apply', 'promote', 'replace']
+    action: Literal['refresh', 'adopt', 'keep_name', 'match', 'new', 'dismiss', 'restore', 'apply', 'promote', 'replace']
     page_id: str = ''
     review_id: str = ''
     scope_version: str | None
@@ -804,10 +804,13 @@ def save_inventory_decision(pid, payload, *, snapshot=None, proposals=None):
         store(pid, {'inventory_reviews': reviews})
         return
     check_brief_write_conflicts(pid, check_page_briefs=True)
-    if action == 'adopt':
+    if action in ('adopt', 'keep_name'):
         if not page or not payload.suggested_title or page.get('suggested_title') != payload.suggested_title:
             raise HTTPException(409, '建议名称已变化。')
-        remember_title(page, payload.suggested_title)
+        if action == 'keep_name':
+            page['ignored_title'] = page.pop('suggested_title')
+        else:
+            remember_title(page, payload.suggested_title)
     elif action in ('restore', 'replace'):
         page = next((p for p in archive if p['id'] == payload.page_id), None)
         if not page:

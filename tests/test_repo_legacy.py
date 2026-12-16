@@ -1,16 +1,18 @@
 import asyncio
+import json
 import os
 import shutil
 import socket
 import subprocess
 import threading
+import tempfile
 import time
 from pathlib import Path
 
 import pytest
 import uvicorn
 
-from frontloom import app as service
+from frontloom import app as service, page_analysis
 from frontloom.source_index import Index
 
 
@@ -78,8 +80,39 @@ def test_repo_legacy_inventory(tmp_path, monkeypatch):
     before = index.stat().st_mtime_ns, index.read_bytes()
     service.get_project(pid)
     assert before == (index.stat().st_mtime_ns, index.read_bytes())
+    records = service.load_projects()
+    historical = [dict(page, title=title, sources=['frontloom/static/index.html']) for page, title in zip(
+        pages, ['项目接入', '源码盘点', '文档与设计简报', '设计画布', '实现与交付', '首页', '设计审阅', '交付', '接入说明'])]
+    historical[0]['title'] = '项目接入'
+    historical[0]['category'] = 'page'
+    for page in historical:
+        page['category'] = 'page'
+    import frontloom.inventory_identity as identity_rules
+    import frontloom.page_analysis as page_analysis
+    scan_root = Path(tempfile.mkdtemp(dir=tmp_path))
+    shutil.copytree(Path(__file__).resolve().parents[1] / 'frontloom', scan_root / 'frontloom',
+                    ignore=shutil.ignore_patterns('data', '__pycache__'))
+    source_page = scan_root / 'frontloom' / 'static' / 'index.html'
+    source_page.write_text(source_page.read_text().replace('项目接入', '更新项目接入'))
+    candidates = page_analysis.reconcile(Index.scan(scan_root), [], Index.scan(scan_root).entries())
+    reviews = []
+    rescanned = identity_rules.discovered_pages(candidates, historical[:-1], [historical[-1]], reviews)
+    for page in rescanned:
+        if page['path'] == '/#setup':
+            page.pop('category', None)
+            page['requires_review'] = True
+    reviews.append({'id': 'ambiguous-home', 'candidate': {'title': '工作台首页', 'path': '/'},
+                    'matches': ['legacy-home', 'old-home'], 'reason': '存在两份同路径历史档案'})
+    conflict = dict(name='历史副本', path=str(root), source={'readable': True}, source_mode='git', writable=False,
+                    pages=rescanned + [dict(historical[8], selected=True),
+                          dict(id='legacy-home', title='工作台首页', path='/', category='page', selected=False)], artifacts=[], analysis={
+                        'scope': 'full', 'inventory_confirmed': True, 'scope_version': 'fixture'},
+                    archived_pages=[dict(id='old-root', title='工作台首页', path='/', document='旧简报')],
+                    inventory_reviews=reviews, inventory_job={'status': 'ready'})
+    records['legacy-conflict'] = conflict
+    service.save_projects(records)
     if os.getenv('CHROME_BIN') and shutil.which('node'):
-        run_chrome()
+        run_chrome(conflict)
     saved = service.load_projects()[pid]
     originals = [p for p in saved['pages'] if p.get('document_file')]
     assert len(originals) == 7 and len(saved['archived_pages']) == 2
@@ -87,7 +120,7 @@ def test_repo_legacy_inventory(tmp_path, monkeypatch):
         assert page['document'] == Path(page['document_file']).read_text() == f"旧简报 {page['path']}"
 
 
-def run_chrome():
+def run_chrome(history_project):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         server = uvicorn.Server(uvicorn.Config(service.app, log_level='error', lifespan='off'))
@@ -100,7 +133,7 @@ def run_chrome():
                 time.sleep(.025)
             assert server.started
             subprocess.run(['node', Path(__file__).with_name('legacy-inventory.cjs'),
-                            f'http://127.0.0.1:{sock.getsockname()[1]}'], check=True, timeout=45)
+                            f'http://127.0.0.1:{sock.getsockname()[1]}', json.dumps(history_project)], check=True, timeout=45)
         finally:
             server.should_exit = True
             thread.join(5)

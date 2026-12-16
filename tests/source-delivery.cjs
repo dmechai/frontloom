@@ -46,7 +46,7 @@ assert(base);
           assert.equal(await page.textContent('#scratchFeedback'), '');
           assert.equal(await page.textContent('#scratchUploadFeedback'), '');
           assert.equal(await page.locator('#scratchDesignForm').isHidden(), true);
-          await page.click('#switchProject');
+          assert(await page.isVisible('#sourceStart'));
           await page.click('#scratchStart');
           await page.click('details:has(#scratchFile) > summary');
           await page.setInputFiles('#scratchFile', {name:'new-account.html', mimeType:'text/html', buffer:Buffer.from('<title>新上传账户</title><main>查看账户余额</main>')});

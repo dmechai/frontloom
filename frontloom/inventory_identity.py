@@ -92,7 +92,7 @@ def consistent(old, new):
 
 def suggested(page, title):
     title = (title or '').strip()
-    if page.get('title') and title and title != page['title']:
+    if page.get('title') and title and title not in (page['title'], page.get('ignored_title')):
         return {'suggested_title': title}
     return {}
 
@@ -133,7 +133,7 @@ def discovered_pages(candidates, previous, archived=(), reviews=None, *, stage_n
                             'confidence': old.get('confidence') or 'discovered'}
         if old:
             item.update(suggested(old, title))
-            for field in ('title', 'priority', 'document', 'design_notes', 'name_history', 'suggested_title'):
+            for field in ('title', 'priority', 'document', 'design_notes', 'name_history', 'ignored_title', 'suggested_title'):
                 if field in old and (field != 'suggested_title' or field not in item):
                     item[field] = old[field]
             if old.get('priority') == 'manual':

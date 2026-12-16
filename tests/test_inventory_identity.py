@@ -36,6 +36,24 @@ def decision(action, version='v', **params):
     return api.InventoryDecision(action=action, scope_version=version, **params)
 
 
+def test_keep_name_ignores_only_the_reviewed_suggestion(site):
+    root, before = site
+    index = Index.scan(root)
+    candidates = page_analysis.reconcile(index, [], index.entries())
+    api.publish_candidates('p', candidates, [], 'v', deep=True)
+    version = api.project_record('p')['analysis']['scope_version']
+    with pytest.raises(HTTPException, match='建议名称'):
+        api.save_inventory_decision('p', decision('keep_name', version, page_id='c', suggested_title='4'))
+    api.save_inventory_decision('p', decision('keep_name', version, page_id='c', suggested_title='3'))
+    version = api.project_record('p')['analysis']['scope_version']
+    api.publish_candidates('p', candidates, [], version, deep=True)
+    saved = api.project_record('p')
+    page = saved['pages'][2]
+    assert page['title'] == 'c' and 'suggested_title' not in page
+    assert page['document'] == 'brief-c' and saved['artifacts'] == before['artifacts']
+    assert api.identity_rules.suggested(page, '新标题') == {'suggested_title': '新标题'}
+
+
 def test_deep_rename_and_adopt_keeps_id_history_and_approvals(site):
     root, before = site
     index = Index.scan(root)

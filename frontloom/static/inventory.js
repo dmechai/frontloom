@@ -1,4 +1,4 @@
-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=119';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=120';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -108,17 +108,30 @@ function inventoryAction(label, action, page, reviewId = '') {
   return control;
 }
 
+function legacyInventory(pages = []) {
+  const scanned = (pages || []).filter(p => activeCandidate(p) && p.priority !== 'manual');
+  return !views.workspace.scratchProject() && scanned.length > 0 && !scanned.some(p => p.category);
+}
+
 function renderPageIdentity(page, identity) {
   const line = node('div', '', 'inventory-only page-actions');
   if (page.document_stale) line.append(node('p', tr('简报待复核', 'Brief needs review'), 'briefs-warning'));
-  const parent = ws.project.pages.find(item => (page.parent_id && item.id === page.parent_id) || (page.parent_path && item.path === page.parent_path))?.title || page.parent_path;
-  if (parent) line.append(node('small', [parent, page.trigger].filter(Boolean).join(' · ')));
+  const child = ['dialog', 'state'].includes(page.category);
+  const parent = ws.project.pages.find(item => (page.parent_id && item.id === page.parent_id) || (page.parent_path && item.path === page.parent_path));
+  if (child) {
+    const owner = parent && inventoryTitle(parent);
+    line.append(node('small', [owner && !owner.startsWith('/#') ? owner : tr('所属页面待核对', 'Page unknown'), page.trigger].filter(Boolean).join(' · ')));
+  }
+  if (ws.project.inventory_reviews?.some(review => !review.facts && review.matches?.includes(page.id))) {
+    line.append(node('span', tr('待核对', 'Check record'), 'workspace-badge'));
+  }
   if (ws.project.source_mode === 'scratch') {
     identity.append(line);
     return;
   }
   if (page.suggested_title) line.append(node('p', tr(`建议名称：${page.suggested_title}`, `Suggested: ${page.suggested_title}`)),
-    inventoryAction(tr('采用新名称', 'Adopt name'), 'adopt', page));
+    inventoryAction(tr('采用新名称', 'Adopt name'), 'adopt', page),
+    inventoryAction(tr('保留原名', 'Keep name'), 'keep_name', page));
   if (page.path || page.route) line.append(inventoryAction(tr('只更新此页', 'Refresh only this page'), 'refresh', page));
   identity.append(line);
 }
@@ -175,8 +188,7 @@ function renderCategories(pages) {
   const archived = project.archived_pages || [];
   const reviews = project.inventory_reviews || [];
   const labels = categoryLabels();
-  const legacy = !views.workspace.scratchProject() && pages.some(p => !p.category && p.priority !== 'manual');
-  if (legacy) {
+  if (legacyInventory(pages)) {
     area.append(node('small', tr('上次盘点结果，重新盘点后将按页面/弹窗/状态分类', 'Previous results. Rescan to classify pages, dialogs and states.')));
     labels.page = tr('上次结果', 'Previous results');
   }
@@ -231,21 +243,27 @@ function renderCategories(pages) {
       previous.append(choose);
     }
     const proposed = node('div', '', 'inventory-record');
-    const differences = review.facts && original ? ['features', 'interactions', 'states', 'flows'].filter(k =>
-      JSON.stringify(original[k] || []) !== JSON.stringify(review.facts[k] || [])) : [];
-    proposed.append(node('strong', `${inventoryTitle({...candidate, title:candidate.model_title || candidate.title})} · ${candidate.path}`),
-      node('small', review.reason), node('code', (candidate.sources || []).join(', ')));
+    const duplicate = options.length === 2 && options[0].path && options[0].path === options[1].path;
     if (review.facts && original) {
-      const changed = review.facts.source_fingerprint !== original.source_fingerprint;
-      previous.append(node('p', original.purpose || '—'));
-      for (const key of differences) {
-        previous.append(node('p', (original[key] || []).join(' · ') || '—'));
-        proposed.append(node('p', (review.facts[key] || []).join(' · ') || '—'));
+      const labels = {purpose: tr('用途', 'Purpose'), features: tr('功能', 'Features'), interactions: tr('交互', 'Interactions'), states: tr('状态', 'States'), flows: tr('流程', 'Flows')};
+      const changes = {...review.facts, title: candidate.model_title || candidate.title, path: candidate.path};
+      for (const [key, label] of Object.entries({title: tr('名称', 'Name'), path: tr('路径', 'Path'), ...labels})) {
+        if (!(key in changes)) continue;
+        const text = value => Array.isArray(value) ? value.join(' · ') : value || '';
+        const before = text(original[key]), after = text(changes[key]);
+        if (before === after) continue;
+        if (before && key in labels) previous.append(node('p', `${label}：${before}`));
+        proposed.append(node('p', `${label}：${after || tr('移除', 'Removed')}`));
       }
-      proposed.append(node('p', review.facts.purpose || '—'), node('small', changed
-        ? tr('源码已变化，原简报与稿件需复核。', 'Source changed. Review existing briefs and drafts.')
-        : tr('源码指纹未变。', 'No source change.')), inventoryAction(tr('应用到此页', 'Apply to this page'), 'apply', original, review.id));
-    } else if (review.lookup && !options.length) {
+      if (review.facts.source_fingerprint !== original.source_fingerprint) proposed.append(node('small', tr('源码已变化，原简报与稿件需复核。', 'Source changed. Review existing briefs and drafts.')));
+      if (!proposed.childElementCount) proposed.append(node('small', tr('未发现变化', 'No changes')));
+      proposed.append(inventoryAction(tr('应用到此页', 'Apply to this page'), 'apply', original, review.id));
+    } else {
+      proposed.append(node('strong', `${inventoryTitle({...candidate, title:candidate.model_title || candidate.title})} · ${candidate.path}`),
+        node('small', duplicate ? tr('存在两份同路径历史档案，请确认保留哪一份', 'Two records share this path. Choose which one to keep.') : review.reason),
+        node('code', (candidate.sources || []).join(', ')));
+    }
+    if (review.lookup && !options.length) {
       proposed.append(node('small', tr('如需新增，请使用全站发现或手工补页。', 'To add a page, use site discovery or add it manually.')));
     } else if (!review.target_id && !options.length) {
       proposed.append(inventoryAction(tr('新建独立档案', 'Create record'), 'new', null, review.id));
@@ -837,7 +855,7 @@ function inventoryEmptyMessage() {
   return tr('尚无盘点结果。请发现候选页面或手动添加。', 'Discover pages or add one manually.');
 }
 function discoveryMessage(project) {
-  if (project.pages?.some(p => !p.category && p.priority !== 'manual')) return tr('上次盘点结果，重新盘点后将按页面/弹窗/状态分类', 'Previous results. Rescan to classify pages, dialogs and states.');
+  if (legacyInventory(project.pages)) return tr('上次盘点结果，重新盘点后将按页面/弹窗/状态分类', 'Previous results. Rescan to classify pages, dialogs and states.');
   const count = project.pages?.filter(page => (page.category || 'page') === 'page').length || 0;
   const date = project.last_analysis_at && new Date(project.last_analysis_at);
   const time = date && Number.isFinite(date.getTime()) ? date.toLocaleString() : tr('时间未记录', 'Time not recorded');
@@ -1042,7 +1060,7 @@ function renderPageSelectionActions() {
   const selectable = filteredInventoryPages();
   const selectAll = selectable.some(page => !page.selected);
   const group = $('inventorySearch').value.trim() ? tr('搜索结果', 'search results')
-    : (ws.inventoryCategory || 'page') === 'page' && selectable.some(p => !p.category && p.priority !== 'manual')
+    : (ws.inventoryCategory || 'page') === 'page' && legacyInventory(ws.project?.pages)
       ? tr('上次结果', 'previous results') : categoryLabels()[ws.inventoryCategory || 'page'];
   button.textContent = ws.pageSelectionBusy ? tr('正在更新选择…', 'Updating selection…')
     : selectAll ? tr(`全选${group}（${selectable.length}）`, `Select ${group} (${selectable.length})`)

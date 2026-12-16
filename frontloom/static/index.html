@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=119">
-<link rel="stylesheet" href="/static/workspace-layout.css?v=119">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=120">
+<link rel="stylesheet" href="/static/workspace-layout.css?v=120">
 </head>
 <body data-inventory-home="工作台首页" data-inventory-home-region="#setup" data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -44,7 +44,6 @@
   </div>
   <div class="setup-columns">
     <div class="setup-main">
-    <button type="button" id="switchProject" class="quiet workspace-control" aria-expanded="false" aria-controls="connectPanel scratchDesignForm" data-en="Connect another project">接入新项目</button>
     <div class="entry-options">
       <button id="sourceStart" class="quiet workspace-control" type="button" aria-pressed="true" aria-controls="connectPanel" data-en="Connect source">接入源码</button>
       <button id="scratchStart" class="quiet workspace-control" type="button" aria-expanded="false" aria-controls="scratchDesignForm" data-en="Start from scratch">从零设计</button>
@@ -75,7 +74,10 @@
     <section class="panel setup-panel setup-result" aria-labelledby="projectChecksTitle">
         <h2 id="projectChecksTitle" class="setup-heading" data-en="Connection checks">接入检查</h2>
         <p id="projectFeedback" class="setup-feedback" role="status" aria-atomic="true"></p>
-        <h3 id="projectCurrentTitle" class="setup-identity"><span id="repositoryStatusMark" aria-hidden="true">○</span><span id="projectConnectionLabel">尚未连接项目</span><strong id="connectedProjectName" hidden></strong></h3>
+        <div class="setup-current-head">
+          <h3 id="projectCurrentTitle" class="setup-identity"><span id="repositoryStatusMark" aria-hidden="true">○</span><span id="projectConnectionLabel">尚未连接项目</span><strong id="connectedProjectName" hidden></strong></h3>
+          <button type="button" id="switchProject" class="quiet workspace-control" aria-expanded="false" aria-controls="connectPanel scratchDesignForm" data-en="Connect another project">接入新项目</button>
+        </div>
         <span id="connectedProjectCount" hidden>—</span>
         <div class="setup-next">
           <button id="projectNext" class="primary workspace-control" type="button" disabled aria-describedby="projectNextHelp projectInventoryHelp"><span aria-hidden="true">→</span> <span data-en="Open Inventory">进入盘点</span></button>
@@ -581,7 +583,7 @@
             </div>
             <p id="designHint" class="design-canvas-context" role="status" aria-atomic="true" tabindex="-1"></p>
           </div>
-          <div id="designCompareField" class="design-compare-field" hidden><span data-en="Compare current preview with">将当前预览与此版本比较</span><div id="designCompareOptions" role="group" aria-label="选择对比版本"></div><select id="designCompareWith" hidden aria-hidden="true" tabindex="-1" aria-controls="artifactGrid"></select></div>
+          <div id="designCompareField" class="design-compare-field" hidden><span data-en="Compare with">对照版本</span><div id="designCompareOptions" role="group" aria-label="选择对比版本"></div><select id="designCompareWith" hidden aria-hidden="true" tabindex="-1" aria-controls="artifactGrid"></select></div>
           <div id="canvasViewport" tabindex="0" role="region" aria-labelledby="designCanvasHeading" aria-describedby="designCanvasHelp"><div id="artifactGrid"></div><div id="canvasEmpty" class="canvas-empty"><div><svg class="design-canvas-illustration" viewBox="0 0 160 110" aria-hidden="true" focusable="false"><rect class="design-illustration-wash" x="7" y="7" width="132" height="94" rx="10"/><path class="design-illustration-tint" d="M17 7h112a10 10 0 0 1 10 10v6H7v-6A10 10 0 0 1 17 7Z"/><g class="design-illustration-paper"><circle cx="18" cy="15" r="2"/><circle cx="25" cy="15" r="2"/><circle cx="32" cy="15" r="2"/></g><circle class="design-illustration-tint" cx="51" cy="46" r="8"/><path class="design-illustration-tint" d="M25 86l19-20a6 6 0 0 1 8-1l13 9 17-21a7 7 0 0 1 11 0l27 33Z"/></svg><p id="canvasEmptyMessage"></p></div></div></div>
           <details class="design-canvas-help"><summary data-en="Canvas controls">画布操作说明</summary><p id="designCanvasHelp" data-en="Pan by dragging the background, or focus the canvas and use the arrow keys to see more of a tall image or reach the next column. Use + or − to zoom and 0 to fit all. Move a draft by dragging its title or using arrow keys while the title is focused.">拖动空白处，或聚焦画布后用方向键平移，可查看长图下半部分或下一列。按 + 或 − 缩放，按 0 适合全部。拖动稿件标题，或聚焦标题后用方向键移动稿件。</p></details>
         </section>
@@ -609,7 +611,6 @@
     <section class="design-surface design-decision" aria-labelledby="designDecisionTitle">
       <div class="design-decision-copy">
         <h3 id="designDecisionTitle" class="briefs-sr" data-en="Review decision">版本审阅决定</h3>
-        <dl id="designVersionDetails"></dl>
         <div id="designApprovalSummary" class="design-approved" hidden></div>
         <p id="designSelection" class="design-help" role="status" aria-atomic="true"></p>
         <p id="designApprovalFeedback" class="design-help" role="status" aria-atomic="true"></p>
@@ -721,6 +722,7 @@
         <div id="planTargetOption" hidden>
           <div class="button-row"><button id="targetAll" class="quiet" data-en="All approved">全部已确认页</button><button id="targetClear" class="quiet" data-en="Clear">清空</button><button id="targetInvert" class="quiet" data-en="Invert">反选</button></div>
           <ul id="planTargetPages" class="plan-target-pages"></ul>
+          <details id="targetRevisions" class="workspace-evidence" hidden><summary data-en="Technical details: brief revisions">技术详情：简报版本</summary><ul id="targetRevisionList"></ul></details>
         </div>
         <button class="quiet" id="retryEligibility" hidden data-en="Retry">重试核对</button>
         <a id="planDesignLink" class="workspace-text-control plan-link" href="#design" data-en="Confirm designs">去确认设计稿</a>
@@ -959,6 +961,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" aria-label="操作确认" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=119"></script>
+<script type="module" src="/static/app.js?v=120"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

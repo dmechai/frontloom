@@ -1,25 +1,25 @@
 import {$, ws, UserError, userError, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=119';
+  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=120';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, filterInventoryHistory, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=119';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=119';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=120';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=120';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=119';
-import {renderVersionReview, setReviewFit} from './review.js?v=119';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=120';
+import {renderVersionReview, setReviewFit} from './review.js?v=120';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, loadEligibility} from './delivery.js?v=119';
-import * as briefsView from './briefs.js?v=119';
-import * as designView from './design.js?v=119';
-import * as reviewView from './review.js?v=119';
-import * as deliveryView from './delivery.js?v=119';
-import {publishTestBridge} from './test-bridge.js?v=119';
+  restoreImplementation, loadEligibility} from './delivery.js?v=120';
+import * as briefsView from './briefs.js?v=120';
+import * as designView from './design.js?v=120';
+import * as reviewView from './review.js?v=120';
+import * as deliveryView from './delivery.js?v=120';
+import {publishTestBridge} from './test-bridge.js?v=120';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -532,7 +532,7 @@ function renderProjectHistory() {
     const path = current?.path || item.path;
     const name = item.name || path || tr('保存的项目', 'Saved project');
     details.append(node('strong', name));
-    if (path) details.append(node('code', path));
+    if (path && !current && path !== name) details.append(node('code', path));
     details.append(node('small', savedProjectSummary(current || item)));
     const action = node('div', '', 'setup-saved-action');
     if (current) action.append(node('span', tr('当前项目', 'Current project'), 'workspace-badge'));
@@ -599,7 +599,7 @@ function renderProjectForm() {
   $('homeProjectName').hidden = !currentName;
   implementationText('connectedProjectName', currentName);
   $('connectedProjectName').hidden = !ws.project;
-  $('projectConnectedPathLine').hidden = !ws.project?.path;
+  $('projectConnectedPathLine').hidden = !ws.project?.path || currentName === ws.project.path;
   implementationText('connectedProjectPath', ws.project?.path || '');
   $('projectCurrentTitle').dataset.state = ws.project ? 'connected' : 'idle';
   $('repositoryStatusMark').textContent = ws.project ? '✓' : '○';
@@ -999,7 +999,7 @@ async function initializeWorkspace() {
   try { lastId = localStorage.getItem(lastInventoryProjectKey); } catch { /* Storage is optional. */ }
   const last = projectListState === 'ready' && ws.savedProjects?.find(item => String(item.id) === lastId);
   const restoringDesign = designRoutes.has(location.hash);
-  if (!ws.project && !ws.projectConnecting && last && (restoringDesign || ['', '#workspace', '#briefs', '#inventory', '#spec', '#implementation', '#implementationReview', '#handoff'].includes(location.hash))) {
+  if (!ws.project && !ws.projectConnecting && last && (restoringDesign || ['', '#workspace', '#setup', '#briefs', '#inventory', '#spec', '#implementation', '#implementationReview', '#handoff'].includes(location.hash))) {
     await connectProject({saved: last, restoringDesign});
   }
   renderVersionReview();
