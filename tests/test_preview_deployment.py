@@ -23,6 +23,9 @@ def site(monkeypatch, tmp_path):
                            preview_project_id=project_id, preview_workspace_sha256=sha256(workspace.encode()).hexdigest(),
                            deployment_projects=f'{root}=frontloom-8795', deployment_queue=tmp_path / 'never').items():
         monkeypatch.setattr(app.settings, key, value)
+    monkeypatch.setattr(app.render_gate, 'check_files', lambda files, entries: {
+        'candidate_sha256': app.render_gate._canonical_digest(files), 'status': 'passed',
+        'checked': [{'entry': entry} for entry in entries], 'issues': []})
     project = {'name': 'self', 'writable': True, 'path': str(root), 'pages': [], 'artifacts': []}
     index = app.settings.data_dir / workspace / 'projects.json'
     index.parent.mkdir(parents=True)

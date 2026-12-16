@@ -172,10 +172,19 @@ def publish(root, project_id, project):
                 subprocess.run(['node', '--input-type=module', '--check'], input=text.encode(), check=True,
                                timeout=5, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             (output / name).write_text(text, encoding='utf-8')
+        from . import render_gate
+        render_gate.check_files({name: (output / name).read_text(encoding='utf-8') for name in ASSETS}, ['index.html'])
         completed = dict(record, active=job, previous=prior.get('active'), status='succeeded')
         if receipt.get('preview_review'):
             completed['consumed_review'] = receipt['preview_review']
         atomic_text(pointer, json.dumps(completed))
+    except HTTPException:
+        shutil.rmtree(output, ignore_errors=True)
+        record['error'] = 'render'
+        try:
+            atomic_text(pointer, json.dumps(record))
+        except OSError:
+            pass
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         shutil.rmtree(output, ignore_errors=True)
         record['error'] = ('syntax' if isinstance(exc, subprocess.SubprocessError) else

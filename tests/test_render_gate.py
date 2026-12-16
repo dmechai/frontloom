@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from frontloom import app, render_gate, implementation_sources
+
+
+def test_geometry_gate_is_fail_closed_when_service_is_missing(monkeypatch):
+    monkeypatch.delenv("RENDER_CHECK_URL", raising=False)
+    with pytest.raises(HTTPException) as failed:
+        render_gate.check_files({"index.html": "<main>Ready</main>"}, ["index.html"])
+    assert failed.value.status_code == 503
+    assert "未放行" in failed.value.detail
+
+
+def test_geometry_gate_rejects_a_blocked_render_and_candidate_hash_mismatch(monkeypatch):
+    class Reply:
+        status_code = 200
+        def json(self):
+            return {"candidate_sha256": render_gate._canonical_digest({"index.html": "<main>Ready</main>"}),
+                    "status": "blocked", "issues": [{"kind": "narrow_primary"}]}
+
+    monkeypatch.setenv("RENDER_CHECK_URL", "http://render-check:8090")
+    monkeypatch.setattr(render_gate.httpx, "post", lambda *args, **kwargs: Reply())
+    with pytest.raises(HTTPException) as failed:
+        render_gate.check_files({"index.html": "<main>Ready</main>"}, ["index.html"])
+    assert failed.value.status_code == 422
+
+
+def test_candidate_uses_staged_files_and_rejects_unsafe_paths(tmp_path):
+    (tmp_path / "index.html").write_text("<main>before</main>")
+    (tmp_path / "style.css").write_text("main { color: black; }")
+    files, entries = render_gate.encode_project(
+        tmp_path, ["index.html", "style.css"],
+        {"style.css": {"before": "main { color: black; }", "after": "main { color: blue; }"}},
+    )
+    assert files["style.css"] == "main { color: blue; }"
+    assert entries == ["index.html"]
+    with pytest.raises(HTTPException):
+        render_gate.encode_project(tmp_path, ["../outside.html"], {})
+
+
+def test_framework_projects_are_not_reported_as_render_verified(tmp_path):
+    (tmp_path / "index.html").write_text("<main>Ready</main>")
+    with pytest.raises(HTTPException, match="框架项目"):
+        render_gate.encode_project(tmp_path, ["index.html"],
+                                   {"src/App.vue": {"before": "<template />", "after": "<template><main /></template>"}})
+
+
+def test_css_guard_rejects_new_global_layout_rules_but_allows_page_scope():
+    with pytest.raises(HTTPException, match="全局/通用容器"):
+        implementation_sources.validate_implementation({
+            "style.css": {"before": ".card { color: black; }",
+                          "after": ".card { color: black; display: grid; }"}
+        })
+    result = implementation_sources.validate_implementation({
+        "style.css": {"before": ".inventory-page .card { color: black; }",
+                      "after": ".inventory-page .card { color: black; display: grid; }"}
+    })
+    assert result["checked"] == ["style.css"]
+
+
+def test_16_percent_hidden_sidebar_regression_is_static_blocked():
+    before = "#pagesPanel { display: block; } .briefs-sidebar { display: block; }"
+    incident = "#pagesPanel { display: grid; grid-template-columns: 16% minmax(0, 1fr); } .briefs-sidebar { display: none; }"
+    with pytest.raises(HTTPException, match="窄|响应式|全局/通用容器"):
+        implementation_sources.validate_implementation({"workspace-layout.css": {"before": before, "after": incident}})
+
+
+def test_public_uploaded_source_is_only_inspected_as_text(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("uploaded code must never reach the browser renderer")
+    monkeypatch.setattr(render_gate, "check_files", forbidden)
+    payload = b"<title>sample</title><script>document.title='executed'; fetch('http://127.0.0.1:8080/private')</script>"
+    with TestClient(app.app) as client:
+        response = client.post("/api/projects/inspect-upload", content=payload,
+                               headers={"x-frontloom-filename": "sample.html"})
+    assert response.status_code == 200
+    assert response.json()["processed"] is True
+    assert response.json()["title"] == "sample"

@@ -27,7 +27,7 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from . import deployment, jobs, project_storage, job_history
+from . import deployment, jobs, project_storage, job_history, render_gate
 from .deployment import ApplyImplementationInput, deployment_recipe, deployment_status, request_deployment
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -4210,6 +4210,27 @@ def logged_apply(project_id, payload, row):
         return implementation_project(project_id, **({"page_ids": requested_ids} if requested_ids is not None else {}))
     initial, source_root, _ = load_implementation_scope()
     checked = checked_source(project_id, source_root)
+    render_result = None
+    plan_digest = None
+    if not plan_path.is_file():
+        raise HTTPException(409, "Generate and review a code proposal first.")
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if plan.get('token') != payload.token:
+        raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
+    if plan.get('source_version') and checked[1] != plan['source_version']:
+        raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
+    frontend_changes = {
+        name: change for name, change in stored_plan.get("files", {}).items()
+        if Path(name).suffix.lower() in {
+            ".html", ".css", ".scss", ".less", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte"
+        }
+    }
+    if frontend_changes and stored_plan.get("token") == payload.token:
+        if initial.get("source_mode", "server") != "server":
+            raise HTTPException(422, "公网或临时上传模式只允许静态风险检查，禁止执行用户代码；真实渲染未验证，已拦截写回。")
+        plan_digest = sha256(plan_path.read_bytes()).hexdigest()
+        source_names, _ = inventory(source_root)
+        render_result = render_gate.check_project(source_root, source_names, frontend_changes)
     with implementation_lock, project_storage.write_lock():
         project, root, designs = load_implementation_scope()
         if project != initial or source_metadata(root, strong=True)[0] != checked[0]:
@@ -4218,6 +4239,8 @@ def logged_apply(project_id, payload, row):
         if not plan_path.is_file():
             raise HTTPException(409, "Generate and review a code proposal first.")
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        if plan_digest is not None and sha256(plan_path.read_bytes()).hexdigest() != plan_digest:
+            raise HTTPException(409, '体检期间方案发生变化，请重新生成并检查。')
         if (plan.get('basis') != proposal_basis(project, designs) or plan['token'] != payload.token
                 or plan['designs'] != [item['id'] for item in designs]):
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
@@ -4310,6 +4333,9 @@ def logged_apply(project_id, payload, row):
                         temporary.unlink(missing_ok=True)
         files = list(plan["files"])
         receipt = {"files": files, "pages": plan.get("coverage") or [], "skipped": (plan.get('validation') or {}).get('skipped', []), "at": datetime.now(timezone.utc).isoformat()}
+        if render_result is not None:
+            receipt["render_check"] = {"status": "passed", "candidate_sha256": render_result["candidate_sha256"],
+                                       "checked": len(render_result.get("checked", [])), "viewports": render_gate.RENDERED_VIEWPORTS}
         deployment.issue_token(root, receipt, project_id, project, plan['files'])
         store(project_id, {"write_receipt": receipt})
         # 仅保留逐页范围和文件摘要，不复制源码、模型原文或部署凭据。

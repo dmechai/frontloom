@@ -161,6 +161,26 @@ def _layout_risk_rules(css: str) -> list[tuple[str, str]]:
     return risks
 
 
+def _validate_css_page_isolation(before: str, after: str) -> None:
+    """Reject newly changed global layout/visibility rules in shared stylesheets."""
+    rule = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
+    prior: dict[str, str] = {}
+    for selector, body in rule.findall(before):
+        for item in selector.split(","):
+            prior[item.strip()] = body.strip()
+    sensitive = re.compile(r"\b(?:display|visibility|position|width|min-width|max-width|height|min-height|max-height|grid-template(?:-columns|-rows)?|grid-column|grid-row|flex(?:-basis)?|overflow|float|margin(?:-left|-right)?|padding(?:-left|-right)?)\s*:", re.I)
+    generic = re.compile(r"^(?:html|body|main|section|article|header|footer|nav|aside|#(?:app|root|pagesPanel)|\.(?:container|content|layout|workspace|sidebar|side-nav|card|button|btn))(?:$|[\s.#:[>+~])", re.I)
+    page_scope = re.compile(r"(?:^|[\s>+~])(?:\.[\w-]*(?:page|screen|view|inventory|brief|design|dashboard|workspace|delivery|review|canvas)[\w-]*|#(?:inventory|briefs|design|dashboard|workspace)[\w-]*|\[data-page)", re.I)
+    for selector, body in rule.findall(after):
+        for item in (part.strip() for part in selector.split(",")):
+            if prior.get(item) == body.strip() or not sensitive.search(body):
+                continue
+            # `body .inventory-page ...` is scoped; `body ...` alone is not.
+            if generic.match(item) and not page_scope.search(item):
+                raise HTTPException(422, "共享样式包含未限定到页面的全局/通用容器布局或显隐规则；请为具体页面根节点加作用域，避免串改其他页面。")
+
+
+
 def validate_implementation(
     files: dict[str, Any],
     *,
@@ -239,6 +259,7 @@ def validate_implementation(
             prior_tracks = narrow_content_tracks(before or "")
             if any(track not in prior_tracks for track in introduced_tracks):
                 raise HTTPException(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
+            _validate_css_page_isolation(before or "", text)
             if not is_within_parse_limit(text):
                 skipped.append(name)
                 continue

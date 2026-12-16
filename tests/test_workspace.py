@@ -28,6 +28,14 @@ def inventory_reply(messages, inventory, features):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.render_gate = patch.object(module.render_gate, "check_project", side_effect=lambda root, names, changes: {
+            "candidate_sha256": module.render_gate._canonical_digest({"ok": "test"}),
+            "status": "passed", "checked": [{"entry": "index.html"}], "issues": []
+        })
+        self.render_gate.start()
+        self.addCleanup(self.render_gate.stop)
+
     def test_workspace_module_graph(self):
         from frontloom.source_index import source_paths
         admitted = set(source_paths(Path(module.__file__).parents[1]))

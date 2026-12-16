@@ -3,10 +3,14 @@ services:
     profiles: [internal]
     build: .
     restart: unless-stopped
+    networks: [default, render-check]
     env_file:
       - path: .env
         required: false
     environment:
+      RENDER_CHECK_URL: ${RENDER_CHECK_URL:-http://render-check:8090}
+      RENDER_SERVICE_TOKEN: ${RENDER_SERVICE_TOKEN:-}
+      RENDER_CHECK_TIMEOUT_SECONDS: ${RENDER_CHECK_TIMEOUT_SECONDS:-90}
       WRITABLE_PROJECT_ROOTS: ${FRONTLOOM_WRITABLE_ROOTS:-/workspace/projects:/workspace/web3alpha}
     ports:
       - "127.0.0.1:${FRONTLOOM_PORT:-8793}:8080"
@@ -21,8 +25,12 @@ services:
       target: public-workspace
     read_only: true
     restart: unless-stopped
+    networks: [default, render-check]
     environment:
       ALLOWED_PROJECT_ROOTS: /host
+      RENDER_CHECK_URL: ${RENDER_CHECK_URL:-http://render-check:8090}
+      RENDER_SERVICE_TOKEN: ${RENDER_SERVICE_TOKEN:-}
+      RENDER_CHECK_TIMEOUT_SECONDS: ${RENDER_CHECK_TIMEOUT_SECONDS:-90}
       WRITABLE_PROJECT_ROOTS: /host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host/root/code/web3alpha:/host/root/code/frontloom
       DEPLOYMENT_PROJECTS: ${FRONTLOOM_DEPLOYMENT_PROJECTS:-}
       ISOLATE_BROWSER_WORKSPACES: "true"
@@ -39,3 +47,26 @@ services:
       - /root/code/web3alpha:/host/root/code/web3alpha
       - /root/code/frontloom:/host/root/code/frontloom
       - ${FRONTLOOM_DEPLOYMENT_QUEUE:-./data/deploy}:/app/deploy
+  render-check:
+    build:
+      context: ./frontloom/render_service
+    restart: unless-stopped
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: 0.75
+    shm_size: 128m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=96m,mode=1777
+      - /var/lib/frontloom-render:rw,noexec,nosuid,size=96m,uid=1000,gid=1000,mode=0700
+    environment:
+      RENDER_SERVICE_TOKEN: ${RENDER_SERVICE_TOKEN:-}
+      RENDER_WORK_ROOT: /var/lib/frontloom-render
+    expose: [8090]
+    networks: [render-check]
+networks:
+  render-check:
+    internal: true
