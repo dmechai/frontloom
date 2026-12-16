@@ -485,6 +485,18 @@ SOURCE_SYSTEM = (
 )
 
 
+RATE_LIMIT_COOLDOWN_SECONDS = 5
+_rate_limit_until = 0.0
+
+
+async def wait_for_rate_limit_cooldown():
+    while True:
+        remaining = _rate_limit_until - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(remaining)
+
+
 class SourceCache:
     """按源码片段和任务复用事实分析；不同候选共享同一份源码请求。"""
     MAX_TIMEOUT_SPLIT_DEPTH = 3
@@ -529,8 +541,9 @@ class SourceCache:
             self.stats["failed"] = len(self._failed)
 
     def _key(self, chunk, task):
+        # Cache only page-independent source facts; task semantics stay page-scoped.
         return digest([VERSION, self.strategy, self.identity, digest(SOURCE_SYSTEM),
-                       chunk["path"], chunk["range"], chunk["content"], task])
+                       chunk["path"], chunk["range"], digest(chunk["content"])])
 
     def _file(self, key):
         return self.directory / (key + ".json")
@@ -661,7 +674,7 @@ class SourceCache:
         # futures rather than starting duplicate requests.
         if to_schedule:
             def fits(group):
-                message = messages(SOURCE_SYSTEM, {"task": task, "chunks": group})
+                message = messages(SOURCE_SYSTEM, {"chunks": group})
                 return size(messages("", group)) <= BODY_LIMIT and size(message) <= SOURCE_LIMIT
             for group in self._pack_groups(list(to_schedule.values()), fits):
                 keys = [self._key(chunk, task) for chunk in group]
@@ -704,6 +717,10 @@ class SourceCache:
             except HTTPException as exc:
                 status, detail = exc.status_code, exc.detail
                 reason = getattr(exc, "reason", "request_failed")
+                if status == 429:
+                    global _rate_limit_until
+                    _rate_limit_until = loop.time() + RATE_LIMIT_COOLDOWN_SECONDS
+
             partial, missing = self._cached_subchunks(chunk, task)
             if not missing:
                 self._mark_success(item_key)
@@ -734,14 +751,19 @@ class SourceCache:
     async def _run_batch(self, run, chunks, task, limiter):
         # 共享批任务使用独立的共享总时限，不绑定单个候选的等待 deadline，防止误杀共享任务。
         deadline = asyncio.get_running_loop().time() + SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS
-        msg = messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
+        msg = messages(SOURCE_SYSTEM, {"chunks": chunks})
         try:
             async with asyncio.timeout_at(deadline):
                 async with limiter:
+                    await wait_for_rate_limit_cooldown()
                     facts_by_ref = await read_source_batch(run, msg, chunks[0]["path"], chunks, deadline=deadline)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            global _rate_limit_until
+            if getattr(exc, 'status_code', None) == 429:
+                _rate_limit_until = asyncio.get_running_loop().time() + RATE_LIMIT_COOLDOWN_SECONDS
+                return {chunk['ref']: exc for chunk in chunks}
             # Batch validation/error must not poison unrelated chunks; retry each
             # independently, retaining the existing split/timeout protections.
             self.stats["requests"] += len(chunks)
@@ -789,8 +811,9 @@ class SourceCache:
             facts = await self._read_children(run, children, task, limiter, depth, deadline)
         else:
             try:
-                single = messages(SOURCE_SYSTEM, {"task": task, "chunks": [chunk]})
+                single = messages(SOURCE_SYSTEM, {"chunks": [chunk]})
                 async with limiter:
+                    await wait_for_rate_limit_cooldown()
                     options = {"split_on_timeout": True} if depth == 0 and len(chunk["content"]) >= SOURCE_TIMEOUT_SPLIT_CHARS else {}
                     observed = await read_source_batch(run, single, chunk["path"], [chunk], deadline=deadline, **options)
                 facts = observed[chunk["ref"]]
@@ -978,7 +1001,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
                     started_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"))
             raise HTTPException(422, "必需源码有缺口：" + gap_detail(gaps))
         limiter = request_limiter or asyncio.Semaphore(1)
-        render = lambda chunks: messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
+        render = lambda chunks: messages(SOURCE_SYSTEM, {"chunks": chunks})
         fits = lambda chunks: size(messages("", chunks)) <= BODY_LIMIT and size(render(chunks)) <= SOURCE_LIMIT
         chunks = list(chunks_for(index, root, reasons, fits))
         chunk_ids = [f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}" for chunk in chunks]

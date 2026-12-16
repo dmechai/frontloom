@@ -1,25 +1,25 @@
 import {$, ws, UserError, userError, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=123';
+  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=124';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, filterInventoryHistory, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=123';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=123';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=124';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=124';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=123';
-import {renderVersionReview, setReviewFit} from './review.js?v=123';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=124';
+import {renderVersionReview, setReviewFit} from './review.js?v=124';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, loadEligibility} from './delivery.js?v=123';
-import * as briefsView from './briefs.js?v=123';
-import * as designView from './design.js?v=123';
-import * as reviewView from './review.js?v=123';
-import * as deliveryView from './delivery.js?v=123';
-import {publishTestBridge} from './test-bridge.js?v=123';
+  restoreImplementation, loadEligibility} from './delivery.js?v=124';
+import * as briefsView from './briefs.js?v=124';
+import * as designView from './design.js?v=124';
+import * as reviewView from './review.js?v=124';
+import * as deliveryView from './delivery.js?v=124';
+import {publishTestBridge} from './test-bridge.js?v=124';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -250,7 +250,7 @@ function renderAvailability() {
     implementationText(`${check.id}Help`, ready ? model : !ws.config ? tr('等待读取工作区模型配置。', 'Waiting for workspace model configuration.') : kind === 'text'
       ? tr(`${state}。自动盘点需要文本模型。`, `${state}. Automated inventory requires a text model.`)
       : tr(`${state}。生成设计稿需要图片模型。`, `${state}. Generating designs requires an image model.`));
-    $(`project${kind === 'text' ? 'Text' : 'Image'}Settings`).hidden = !ws.config || ready;
+    $(`project${kind === 'text' ? 'Text' : 'Image'}Settings`).hidden = kind === 'image' || !ws.config || (textOk && imageOk);
     if (header.textContent !== headerText) header.textContent = headerText;
     if ($(`${kind}State`).textContent !== state) $(`${kind}State`).textContent = state;
     if (pill.textContent !== model) pill.textContent = model;

@@ -52,7 +52,20 @@ def page_preservation_rules(project: dict[str, Any], page: dict[str, Any]) -> li
 
 def page_view(page: dict[str, Any], design_brief: str = "", preservation_rules: list[str] | None = None) -> dict[str, Any]:
     rules = preservation_rules if preservation_rules is not None else page.get("preservation_rules", [])
-    return page | {"preservation_rules": rules, "brief_revision": brief_revision(page, design_brief)}
+    view = page | {"preservation_rules": rules, "brief_revision": brief_revision(page, design_brief)}
+    coverage = page.get('source_coverage')
+    if isinstance(coverage, dict) and isinstance(coverage.get('failed_dependencies'), list):
+        categories = {401: 'auth_or_provider_config', 403: 'auth_or_provider_config',
+                      409: 'source_changed', 429: 'rate_limited', 502: 'upstream_unavailable',
+                      503: 'upstream_unavailable', 504: 'timeout', 524: 'timeout'}
+        safe_coverage = dict(coverage)
+        safe_coverage['failed_dependencies'] = [
+            {key: item[key] for key in ('path', 'ref', 'range') if key in item} |
+            {'reason_category': categories.get(item.get('status'), 'unknown')}
+            for item in coverage['failed_dependencies'] if isinstance(item, dict)
+        ]
+        view['source_coverage'] = safe_coverage
+    return view
 
 
 def artifact_view(item):

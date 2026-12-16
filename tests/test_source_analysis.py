@@ -1166,6 +1166,36 @@ def test_source_cache_closes_batched_read_on_task_shutdown(tmp_path):
     asyncio.run(exercise())
 
 
+def test_source_cache_reuses_page_independent_facts_across_tasks(tmp_path):
+    chunk = {'ref': 'chunk', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+    cache = analysis.SourceCache(tmp_path, identity='same-source-version')
+    assert cache._key(chunk, {'language': '中文', 'page_id': 'a'}) == cache._key(
+        chunk, {'language': 'English', 'page_id': 'b'})
+
+
+def test_source_cache_rate_limit_sets_cooldown_without_fanout(tmp_path, monkeypatch):
+    cache = analysis.SourceCache(tmp_path)
+    chunk = {'ref': 'limited', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+    calls = 0
+
+    async def read(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise HTTPException(429, 'not exposed')
+
+    monkeypatch.setattr(analysis, 'read_source_batch', read)
+    monkeypatch.setattr(analysis, '_rate_limit_until', 0.0)
+
+    async def exercise():
+        with pytest.raises(HTTPException) as caught:
+            await cache.analyze(ModelRun('p', 'test', None), [chunk], {}, asyncio.Semaphore(1))
+        assert caught.value.status_code == 429
+        assert calls == 1
+        assert analysis._rate_limit_until > asyncio.get_running_loop().time()
+
+    asyncio.run(exercise())
+
+
 def test_source_cache_key_isolated_by_model_identity_and_prompt_version(tmp_path, monkeypatch):
     chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
     task = {'language': '中文'}

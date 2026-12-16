@@ -253,7 +253,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         throw new Error('Failed pages were not shown.');
       }
       routes.forEach(([path, title], index) => {
-        const expected = `第 ${index + 1} 页『${title}』（${path}）源码分析失败，可能影响该页面的流程梳理和出图覆盖。`;
+        const expected = `第 ${index + 1} 页『${title}』：本轮未能完成，暂时无法确认具体原因。`;
         if (list.children[index].textContent !== expected) throw new Error(`Missing row: ${expected}`);
       });
     };

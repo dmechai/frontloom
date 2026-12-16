@@ -138,7 +138,7 @@ def test_only_refresh_c_preview_and_apply(site, monkeypatch):
     async def chat(messages, request):
         body = json.loads(messages[1]['content'])
         requests.append(body)
-        assert body['task']['target'] == '/c'
+        assert 'task' not in body  # Cached source facts must not inherit page-specific semantics.
         assert {chunk['path'] for chunk in body['chunks']} == {'c/index.html'}
         return json.dumps({'observations': [{'ref': chunk['ref'], 'purpose': 'new c'} for chunk in body['chunks']]})
 

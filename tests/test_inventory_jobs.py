@@ -18,6 +18,52 @@ def test_inventory_budget_reserves_time_for_persistence_and_status_polling():
     assert service.INVENTORY_SUMMARY_RESERVE_SECONDS == 600
 
 
+def test_retry_job_accepts_only_unfinished_confirmed_page_ids(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    pid = 'incremental-retry'
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'index.html').write_text('<main>source</main>')
+    monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    service.save_projects({pid: {
+        'path': str(root), 'pages': [
+            {'id': 'done', 'selected': True, 'analysis_status': 'ready', 'sources': ['index.html']},
+            {'id': 'todo', 'selected': True, 'analysis_status': 'incomplete', 'sources': ['index.html']},
+        ],
+        'analysis': {'scope_version': 'scope-v1', 'inventory_confirmed': True,
+                     'confirmed_page_ids': ['done', 'todo'], 'on_demand': True},
+    }})
+    calls = []
+
+    async def fake_job(payload, request, version, *, selected=False):
+        calls.append((payload.retry_page_ids, selected, version))
+        return {'status': 'ready'}
+
+    monkeypatch.setattr(service, 'run_analysis_job', fake_job)
+
+    async def exercise():
+        payload = service.AnalyzeInput(project_id=pid, scope_version='scope-v1', retry_page_ids=['todo'])
+        await service.start_analysis_job(payload, SimpleNamespace(headers={}))
+        task = service.analysis_jobs[service.workspace_data(), pid]
+        await task
+        assert calls == [(['todo'], True, 'scope-v1')]
+        with pytest.raises(HTTPException) as caught:
+            await service.start_analysis_job(service.AnalyzeInput(
+                project_id=pid, scope_version='scope-v1', retry_page_ids=['done']), SimpleNamespace(headers={}))
+        assert caught.value.status_code == 409
+        pages = service.project_record(pid)['pages']
+        next(page for page in pages if page['id'] == 'todo').update(
+            retry_reason_category='auth_or_provider_config', retry_attempts=2)
+        service.store(pid, {'pages': pages})
+        with pytest.raises(HTTPException) as blocked:
+            await service.start_analysis_job(service.AnalyzeInput(
+                project_id=pid, scope_version='scope-v1', retry_page_ids=['todo']), SimpleNamespace(headers={}))
+        assert blocked.value.status_code == 409
+
+    asyncio.run(exercise())
+
+
 def test_rediscovery_deselects_legacy_aliases_and_local_panels_without_losing_briefs(tmp_path, monkeypatch):
     pid = "legacy-pages"
     root = tmp_path / "source"

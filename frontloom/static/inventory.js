@@ -1,4 +1,4 @@
-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=123';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=124';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -983,18 +983,30 @@ function renderInventoryStatus() {
   const incompleteRows = incompleteCandidates.map(candidate => {
     const files = candidate.source_coverage?.files || {};
     const readCount = Object.values(files).reduce((total, file) => total + (file.read || []).length, 0);
-    const missing = candidate.source_coverage?.missing_ranges || [];
-    const ranges = missing.map(item => `${item.path} [${item.range[0]}, ${item.range[1]})`).join('、');
-    return node('li', `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || candidate.path} (${candidate.path}) · 不完整：已核查 ${readCount} 个区间；缺失：${ranges || '区间详情不可用'}`);
+    const missing = candidate.source_coverage?.missing_ranges || candidate.missing_ranges || [];
+    const item = node('li', `${candidate.inventory_position ? `第 ${candidate.inventory_position} 页 · ` : ''}${candidate.title || '未命名页面'} · ${candidate.user_message || '本轮未能完成，暂时无法确认具体原因。'}`);
+    if (missing.length) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = tr('查看缺失源码范围', 'Show missing source ranges');
+      const evidence = document.createElement('ul');
+      for (const range of missing) evidence.append(node('li', `${range.path} [${range.range?.[0]}, ${range.range?.[1]})`));
+      details.append(summary, evidence);
+      item.append(details);
+    }
+    if (readCount) item.dataset.readRanges = String(readCount);
+    return item;
   });
   // Older inventory runs saved failed statuses on the selectable pages only.
   const failedCandidates = ws.project?.inventory_failed_candidates?.length ? ws.project.inventory_failed_candidates
     : pages.filter(page => page.analysis_status === 'failed');
   const failedRows = failedCandidates.map((candidate, index) => {
     const position = candidate.inventory_position || index + 1;
+    const saved = pages.find(page => candidate.stable_key
+      ? page.stable_key === candidate.stable_key : page.title === candidate.title);
     return node('li', tr(
-      `第 ${position} 页『${candidate.title}』（${candidate.path}）源码分析失败，可能影响该页面的流程梳理和出图覆盖。`,
-      `Page ${position} “${candidate.title}” (${candidate.path}) could not be analyzed. This may affect workflow analysis and design image coverage for this page.`));
+      `第 ${position} 页『${candidate.title || '未命名页面'}』：${saved?.retry_user_message || '本轮未能完成，暂时无法确认具体原因。'}`,
+      `Page ${position} “${candidate.title || 'Untitled page'}”: ${saved?.retry_user_message || 'This attempt could not be completed.'}`));
   });
   const phaseGapRows = (ws.project?.inventory_gaps || []).map(gap => node('li', gap.kind === 'summary'
     ? tr('部分摘要生成失败，请重新盘点。', 'Some summaries failed. Retry inventory.')
@@ -1196,6 +1208,9 @@ function renderSourceTask(message) {
   $('cancelSource').hidden = !task && !disconnected;
   $('cancelSource').disabled = task?.state === 'stopping';
   $('retrySource').hidden = Boolean(scratch || task || disconnected || project?.analysis?.inventory_confirmed === false || !(failed || pending));
+ $('retrySource').textContent = tr('补跑未完成页', 'Retry unfinished pages');
+ $('retrySource').disabled = Boolean(project?.pages?.some(page => page.selected &&
+   page.retry_reason_category === 'auth_or_provider_config' && (page.retry_attempts || 0) >= 2));
 }
 const inventoryRead = path => api(path, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
 $('refreshSource').onclick = $('reconnectInventory').onclick = () => {
@@ -1211,9 +1226,33 @@ $('cancelSource').onclick = () => {
   if (!inventoryBusy()) $('refreshSource').click();
   $('stopAnalysis').click();
 };
-$('retrySource').onclick = () => {
+$('retrySource').onclick = async () => {
+  const project = ws.project;
+  if (!project) return;
+  const retryPages = (project.pages || []).filter(page => page.id && page.selected &&
+    (page.analysis_status !== 'ready' || page.retry_reason_category));
+  if (retryPages.length && project.analysis?.inventory_confirmed) {
+    if (!await frontloomConfirm(tr(`将只补跑 ${retryPages.length} 个未完成页面，已完成结果会保留。`,
+      `Retry only ${retryPages.length} unfinished pages; completed results will be kept.`))) return;
+    const task = {id: project.id, state: 'running', scope: 'selected', progress: {stage: 'page_analysis'}};
+    ws.analysisRun = task;
+    ws.analysisOutcome = undefined;
+    renderInventoryStatus();
+    try {
+      await api('/analyze/jobs', {...json('POST', {
+        project_id: project.id, scope_version: project.analysis.scope_version,
+        retry_page_ids: retryPages.map(page => page.id), scope: project.analysis.scope || 'full', language: ws.language,
+      }), signal: AbortSignal.timeout(30000)}, 'text');
+      await watchInventory(task);
+    } catch (error) {
+      ws.analysisRun = undefined;
+      ws.analysisOutcome = {owner: project, state: 'error', error: userError(error)};
+      renderInventoryStatus();
+    }
+    return;
+  }
   location.hash = 'inventory';
-  if (ws.project?.analysis?.on_demand) $('confirmInventoryScope').click();
+  if (project.analysis?.on_demand) $('confirmInventoryScope').click();
   else $('analyzeBtn').click();
 };
 async function watchInventory(task, previousPages = task.previousPages || []) {

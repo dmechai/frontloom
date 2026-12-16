@@ -232,6 +232,7 @@ class AnalyzeInput(BaseModel):
     instructions: str = ""
     scope: Literal["full", "single"] = "full"
     target_page: str = Field(default="", max_length=300)
+    retry_page_ids: list[str] = Field(default_factory=list, max_length=100)
     language: Literal["zh", "en"] = "zh"
 
 
@@ -561,8 +562,8 @@ PLAN_GUIDE = ("Return an ordered image_plan array of {title,paths,reason}. Use f
 
 analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
-INVENTORY_CONCURRENCY = 8
-INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(8)
+INVENTORY_CONCURRENCY = 3
+INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(4)
 INVENTORY_SOURCE_BUDGET_SECONDS = 1200
 INVENTORY_SUMMARY_RESERVE_SECONDS = 600
 INVENTORY_FINALIZE_RESERVE_SECONDS = 20
@@ -998,10 +999,12 @@ def publish_analysis(pid, version, page_id=None, result=None, **status):
         raise asyncio.CancelledError
     if page_id:
         page = next(p for p in current['pages'] if p['id'] == page_id and p.get('selected'))
-        if page.get('analysis_status') == 'ready' and (result is None or result.get('analysis_status') == 'incomplete'):
+        preserved = page.get('analysis_status') == 'ready' and (
+            result is None or result.get('analysis_status') == 'incomplete')
+        if preserved:
             page['analysis_error'] = '重新分析未完成，保留上次核验结果。'
         elif result is None:
-            page.update(analysis_status='failed', analysis_error='请检查入口路径或文件后重试。')
+            page.update(analysis_status='failed', analysis_error='本轮未能完成。')
         else:
             if page.get('document') and page.get('source_fingerprint') != result['source_fingerprint']:
                 page['document_stale'] = True
@@ -1012,6 +1015,15 @@ def publish_analysis(pid, version, page_id=None, result=None, **status):
             if page.get('priority') != 'manual':
                 page.update(purpose=result.get('purpose', ''), confidence=result['confidence'])
                 page.update(identity_rules.suggested(page, result.get('title')))
+        category = status.get('reason_category') or (result or {}).get('reason_category')
+        if category:
+            page['retry_reason_category'] = category
+            page['retry_user_message'] = status.get('user_message') or (result or {}).get('user_message', '本轮未能完成。')
+            page['retry_attempts'] = page.get('retry_attempts', 0) + 1
+        elif result and result.get('analysis_status') == 'ready':
+            page.pop('retry_reason_category', None)
+            page.pop('retry_user_message', None)
+            page.pop('retry_attempts', None)
     chosen = [p for p in current['pages'] if p.get('selected')]
     ready = [p for p in chosen if p.get('analysis_status') == 'ready']
     analysis.update(shared_rules=list(dict.fromkeys(rule for p in ready for rule in p.get('shared_rules', []))),
@@ -1055,7 +1067,7 @@ async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[st
     require_source(project)
     if 'scope_version' in payload.model_fields_set and payload.scope_version != project.get('analysis', {}).get('scope_version'):
         raise HTTPException(409, '范围已变化，请刷新后重新核对。')
-    if project.get('analysis', {}).get('on_demand') and not payload.discovery_only:
+    if project.get('analysis', {}).get('on_demand') and not payload.discovery_only and not payload.retry_page_ids:
         raise HTTPException(409, '请在盘点页确认所选页面。')
     owner = job_key(payload.project_id)
     if has_active_page_brief_jobs(payload.project_id):
@@ -1064,13 +1076,46 @@ async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[st
         raise HTTPException(409, '源码正在核查，请等待完成后再盘点。')
     if jobs.active(analysis_jobs, owner):
         return {"status": "running"}
+    if payload.retry_page_ids:
+        confirmed = set(project.get('analysis', {}).get('confirmed_page_ids') or [])
+        if len(payload.retry_page_ids) != len(set(payload.retry_page_ids)) or not set(payload.retry_page_ids) <= confirmed:
+            raise HTTPException(409, '补跑范围已变化，请重新确认页面范围。')
+        candidates = {p.get('id'): p for p in project.get('pages', [])}
+        if any(page_id not in candidates or (candidates[page_id].get('analysis_status') == 'ready'
+               and not candidates[page_id].get('retry_reason_category'))
+               for page_id in payload.retry_page_ids):
+            raise HTTPException(409, '仅可补跑当前未完成的页面，请刷新后重试。')
+        if any(candidates[page_id].get('retry_reason_category') == 'auth_or_provider_config'
+               and candidates[page_id].get('retry_attempts', 0) >= 2 for page_id in payload.retry_page_ids):
+            raise HTTPException(409, '模型配置问题连续未能解决，请先检查模型设置后再补跑。')
     analysis_progress.pop(owner, None)
     if payload.discovery_only:
         if job_key(payload.project_id) in plan_jobs:
             raise HTTPException(409, '请先停止批量出图。')
         analysis_progress[owner] = {'stage': 'page_discovery'}
-    jobs.start(analysis_jobs, owner, run_analysis_job(payload, request, project.get('analysis', {}).get('scope_version')))
+    jobs.start(analysis_jobs, owner, run_analysis_job(
+        payload, request, project.get('analysis', {}).get('scope_version'),
+        selected=bool(payload.retry_page_ids)))
     return {"status": "running"}
+
+
+def inventory_error_category(error):
+    status = getattr(error, 'status_code', None)
+    if status == 429:
+        return 'rate_limited', '服务当前较忙，暂时无法完成这几页。'
+    if status in (401, 403):
+        return 'auth_or_provider_config', '当前模型渠道未能完成请求，请检查模型设置。'
+    if status == 409:
+        return 'source_changed', '分析期间源码或核查范围发生变化，请重新确认范围。'
+    if status in (502, 503):
+        return 'upstream_unavailable', '分析服务暂时不可用，请稍后再试。'
+    if status in (504, 524) or isinstance(error, TimeoutError):
+        return 'timeout', '这几页处理时间过长，尚未完成。'
+    if isinstance(error, (RelayStreamInterrupted,)):
+        return 'stream_interrupted', '分析过程中连接中断，请补跑未完成页面。'
+    if isinstance(error, (OSError, PermissionError)):
+        return 'source_unreadable', '部分源码暂时无法读取，请检查项目接入。'
+    return 'unknown', '本轮未能完成，暂时无法确认具体原因。'
 
 
 def inventory_failure_message(detail):
@@ -1264,6 +1309,9 @@ async def logged_inventory(payload, request, row, *, version=None):
         if version:
             pages = list(selected_sources(index, project))
             chosen = [p for p in pages if p['id'] in project['analysis']['confirmed_page_ids']]
+            if payload.retry_page_ids:
+                retry_ids = set(payload.retry_page_ids)
+                chosen = [p for p in chosen if p.get('id') in retry_ids]
         else:
             pages, repaired_titles = await page_analysis.discover(
                 run, index, task, on_batch=save_discovery_batch,
@@ -1342,11 +1390,19 @@ async def logged_inventory(payload, request, row, *, version=None):
                         "可能影响该页面的流程梳理和出图覆盖。"
                         + ("已核验的源码事实已保留。" if verified else "")
                     )
+                failure_status = next((item.get('status') for item in failed_dependencies
+                                       if item.get('status') in (401, 403, 409, 429, 502, 503, 504, 524)), None)
+                result['reason_category'], result['user_message'] = (
+                    inventory_error_category(HTTPException(failure_status, '')) if failure_status else
+                    ('timeout', '这几页处理时间过长，尚未完成。') if timed_out else
+                    ('unknown', '本轮未能完成，暂时无法确认具体原因。'))
                 progress["incomplete_candidates"].append({
                     "inventory_position": position + 1,
                     "title": result.get("title", page.get("title", "")),
                     "path": result.get("path", page.get("path", "")),
                     "analysis_error": result.get("analysis_error"),
+                    "reason_category": result.get('reason_category', 'unknown'),
+                    "user_message": result.get('user_message', '本轮未能完成，暂时无法确认具体原因。'),
                     "stable_key": result.get("stable_key"),
                     "partial_observation_count": len(result.get("evidence_refs", [])),
                     "missing_ranges": result.get("source_coverage", {}).get("missing_ranges", []),
@@ -1372,9 +1428,11 @@ async def logged_inventory(payload, request, row, *, version=None):
                         cancellation_requested=bool(progress.get("cancel_requested")),
                         cancellation_count=asyncio.current_task().cancelling())
                 raise
-            except Exception:
+            except Exception as error:
+                reason_category, user_message = inventory_error_category(error)
                 if version:
-                    publish_analysis(pid, version, page['id'])
+                    publish_analysis(pid, version, page['id'], status='incomplete',
+                                     reason_category=reason_category, user_message=user_message)
                 progress["failed"] += 1
                 progress["completed"] += 1
                 progress["candidate_status"][page.get("stable_key", str(position))] = "failed"
