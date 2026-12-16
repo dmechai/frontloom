@@ -64,6 +64,31 @@ def test_css_guard_rejects_new_global_layout_rules_but_allows_page_scope():
     assert result["checked"] == ["style.css"]
 
 
+def test_scoped_title_hide_only_narrows_existing_condition():
+    old = '#workspace #project .setup-columns .setup-result:has(#projectNext:enabled) #projectChecksTitle { display:none; }'
+    scoped = 'body[data-workspace-home] ' + old
+
+    def check(after):
+        return implementation_sources.validate_implementation({'workspace-layout.css': {'before': old, 'after': after}})
+
+    assert check(scoped)['checked'] == ['workspace-layout.css']
+    for unsafe in (scoped.replace('#projectNext', '#other'), scoped.replace('#projectChecksTitle', '#project'),
+                   scoped.replace('display:none;', 'display:none;position:fixed;'),
+                   scoped.replace(' #workspace', ', body #workspace'), scoped + ' body {display:none}',
+                   'body[data-workspace-home] #workspace { display:none; }',
+                   old + scoped, scoped + ' .panel {display:contents}'):
+        with pytest.raises(implementation_sources.UnsafePresentation):
+            check(unsafe)
+    with pytest.raises(implementation_sources.UnsafePresentation, match='局部显隐') as rejected:
+        check(scoped.replace('#projectNext', '#different'))
+    assert rejected.value.reason == 'local_visibility'
+    with pytest.raises(implementation_sources.UnsafePresentation, match='全局/通用'):
+        implementation_sources.validate_implementation({
+            'page.css': {'before': old, 'after': scoped},
+            'other.css': {'before': '', 'after': 'body {display:none}'},
+        })
+
+
 def test_16_percent_hidden_sidebar_regression_is_static_blocked():
     before = "#pagesPanel { display: block; } .briefs-sidebar { display: block; }"
     incident = "#pagesPanel { display: grid; grid-template-columns: 16% minmax(0, 1fr); } .briefs-sidebar { display: none; }"

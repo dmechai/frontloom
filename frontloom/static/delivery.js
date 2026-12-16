@@ -1,12 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=127';
-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=127';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=127';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=128';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=128';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=128';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=127';
-import {reviewBriefVersion} from './review.js?v=127';
+  renderArtifacts} from './design.js?v=128';
+import {reviewBriefVersion} from './review.js?v=128';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -333,8 +333,11 @@ function updateImplementationPlanTask(proposal) {
       : proposal && !ws.implementationGenerationIssue ? tr('方案已生成，可查看代码差异。', 'Proposal generated. The code diff is available.') : '');
 }
 
-function implementationPlanError(kind) {
+function implementationPlanError(kind, pageId = ws.implementationGenerationIssue?.pageId) {
   const base = {
+    local_visibility: tr('无法确认局部显隐改动只缩小了原有范围，已停止生成，未写入源码。请保留原有显隐条件后重新生成。', 'The visibility change could not be verified as narrower. Nothing was written. Preserve existing conditions and regenerate.'),
+    side_track: tr('副列最小宽度可能挤压窄屏内容，已停止生成，未写入源码。请调整分栏或换行方式后重新生成。', 'The side column may crowd narrow screens. Generation stopped before writing. Adjust columns or wrapping and regenerate.'),
+    unsafe_presentation: tr('布局、样式作用范围或功能锚点未通过安全检查，已停止生成，未写入源码。请核对页面布局和显隐条件后重新生成。', 'Layout, style scope or functional anchors failed safety checks. Nothing was written. Check layout and visibility, then regenerate.'),
     interrupted: tr('代码生成已中断，请核对后重新生成。','Code generation interrupted. Review and retry.'),
     legacy_plan: tr('保留有旧版方案，但缺少差异或校验记录，请重新生成。','Legacy proposal lacks review data. Regenerate it.'),
     complete: tr('上次写回已完成，请验证项目。','Last write completed. Verify the project.'),
@@ -348,7 +351,8 @@ function implementationPlanError(kind) {
     access: tr('部署服务拒绝了生成或查询请求。请让管理员核对该接口的访问规则。', 'The deployment rejected proposal generation or lookup. Ask the administrator to check access.'),
     service: tr('方案生成未完成。请检查服务连接后重试。', 'Proposal generation did not complete. Check the service connection and retry.'),
   }[kind] || tr('方案生成失败。请检查材料和文本模型后重试。', 'Generation failed. Check the inputs and text model, then retry.');
-  return base;
+  const page = pageId && ws.project?.pages?.find(item => item.id === pageId);
+  return page ? `${page.title}：${base}` : base;
 }
 
 
@@ -1198,9 +1202,21 @@ function implementationJobStatus(id) {
 
 const implementationJobError = kind => Object.assign(new Error(), {kind});
 
+function failedImplementationJob(state) {
+  const safetyReasons = ['unsafe_presentation', 'side_track', 'local_visibility'];
+  const kind = safetyReasons.includes(state.reason)
+    ? state.reason : implementationFailureKind({detail: state.detail});
+  const error = implementationJobError(kind);
+  if (safetyReasons.includes(kind)) {
+    error.pageId = ws.project?.pages?.find(page => page.id === state.page_id)?.id;
+  }
+  return error;
+}
+
 function implementationFailureKind(error) {
   if (error.kind) return error.kind;
   const detail = error.detail || error.message || '';
+  if (/高风险布局|越界样式|功能锚点变更/.test(detail)) return 'unsafe_presentation';
   if (/model|provider|upstream|relay|模型|上游/i.test(detail) || error.status === 503) return 'model';
   if (/校验|语法|validation|syntax/i.test(detail)) return 'validation';
   if (error.status === 409 || /source|approval|brief|源码|批准|简报/i.test(detail)) return 'material';
@@ -1235,7 +1251,7 @@ async function waitForImplementation(owner, onProgress) {
     if (ws.project !== owner) return;
     if (state?.status === 'ready') return verifyImplementationResult(state.proposal);
     if (state?.status === 'failed') {
-      throw implementationJobError(implementationFailureKind({detail: state.detail}));
+      throw failedImplementationJob(state);
     }
     if (state?.status === 'cancelled') throw implementationJobError('cancelled');
     if (state?.status === 'interrupted') throw implementationJobError('interrupted');
@@ -1282,7 +1298,7 @@ async function restoreImplementation(id, manual = false) {
     if (['interrupted','legacy_plan','complete','cancelled','write_interrupted'].includes(result?.status)) throw implementationJobError(result.status);
     if (['partial_failure','write_failed'].includes(result?.status)) throw implementationJobError('write_interrupted');
     if (result?.status === 'failed') {
-      throw implementationJobError(implementationFailureKind({detail: result.detail}));
+      throw failedImplementationJob(result);
     }
     if (result?.status === 'idle') {
       ws.implementationGenerationIssue = manual ? {id, kind: 'service'} : undefined;
@@ -1316,7 +1332,7 @@ async function restoreImplementation(id, manual = false) {
     if (!manual && [403, 404].includes(error.status)) return;
     const kind = implementationFailureKind(error);
     const resolvedKind = kind === 'access' && manual || !error.kind && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name) ? 'unknown' : kind;
-    ws.implementationGenerationIssue = {id, kind: resolvedKind};
+    ws.implementationGenerationIssue = {id, kind: resolvedKind, pageId: error.pageId};
   } finally {
     if (ws.implementationLookup === lookup) ws.implementationLookup = undefined;
     renderHandoff();
@@ -1426,7 +1442,7 @@ $('planGenerate').onclick = async () => {
       return;
     }
     const kind = ws.project === owner ? implementationFailureKind(error) : 'unknown';
-    ws.implementationGenerationIssue = {id, kind};
+    ws.implementationGenerationIssue = {id, kind, pageId: error.pageId};
     notice($('implementationFeedback'), implementationPlanError(kind));
     updateImplementationControls();
   }

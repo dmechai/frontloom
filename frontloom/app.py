@@ -3596,6 +3596,8 @@ async def logged_implementation_plan(
                 "Keep functionality and data-flow contracts, not obsolete presentation: existing page markup may be restructured and styles may be comprehensively revised to match the approved design. Do not treat current colors, spacing, card surfaces, typography, or decorative hierarchy as protected merely because they exist; apply approved visual tokens on the target page, scope shared tokens safely, and preserve real DOM anchors only when existing JS/CSS behavior depends on them. "
                 "Approved design fidelity is required: translate the reference's palette, typography, spacing, card hierarchy, density, alignment, and responsive composition into concrete edits. Do not stop at generic token/global-theme changes. Preserve actual interactions and state; when image content depicts an unsupported feature or state, adapt the visual treatment to the nearest real control/state instead of adding a fake feature. For each CSS grid/flex region, ensure every track has real content and can shrink/wrap; avoid narrow fixed tracks that force labels or cards into vertical text. Before accepting shared-file edits, check all selected pages and previously staged edits for selector/markup interactions; isolate page styles under a page-specific root where feasible. "
                 "Do not introduce broad descendant selectors, :has(), display: contents, zero-width/empty grid columns, or spacer/placeholder elements to position content. Build with explicit semantic containers and real content; use responsive grid/flex rules that collapse cleanly at narrow widths. Keep every column tied to visible content and avoid fixed empty tracks. "
+                "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。直接从页面唯一根节点定位具体子元素。"
+                "主列和副列均不要混用百分比、rem、clamp 与弹性网格轨道，尤其不要使用 minmax(0, 1fr) minmax(220px, 25%)。优先保留安全的现有分栏，需调整时用 min-width: 0、可换行 flex 或 minmax(0, 1fr) 单列，窄屏堆叠，隐藏侧栏不留占位。"
                 "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
                 "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
                 "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
@@ -3683,7 +3685,8 @@ async def logged_implementation_plan(
                         retry_summary = f"语法或校验失败：{last_error[:400]}"
                     except EditMatchError as exc:
                         last_error = str(exc)
-                        retry_summary = exc.concise_diagnostic()
+                        retry_summary = (exc.concise_diagnostic() + '。从本轮提供的源码逐字复制唯一 old，勿跨省略段；'
+                                         '不要改写标题显隐或通用容器；主副列均避免百分比混合网格，窄屏改用可收缩单列。')
                     except json.JSONDecodeError as exc:
                         last_error = str(exc)
                         retry_summary = f"JSON 解析失败（第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}），请输出完整且合法的 JSON 对象"
@@ -3704,6 +3707,9 @@ async def logged_implementation_plan(
                 ]
             assert page_changes is not None and page_coverage is not None and page_edits is not None
             return page_changes, page_coverage, page_edits, attempt, time.monotonic() - page_started
+        except UnsafePresentation as exc:
+            exc.page_id = page['id']
+            raise
         finally:
             implementation_request_number.reset(request_token)
             implementation_attempt.reset(attempt_token)
@@ -4113,8 +4119,9 @@ async def run_implementation_job(
         return {"status": "ready", "proposal": await generate_implementation_plan(
             project_id, text_channel, page_ids=page_ids, shared_file_policy=shared_file_policy, auto_repair=auto_repair,
         )}
-    except UnsafePresentation:
-        return {'status': 'failed', 'detail': '发现高风险布局、越界样式或功能锚点变更，请调整方案后重新生成。',
+    except UnsafePresentation as exc:
+        return {'status': 'failed', 'reason': exc.reason, 'page_id': exc.page_id,
+                'detail': '发现高风险布局、越界样式或功能锚点变更，请调整方案后重新生成。',
                 'source_state': 'unchanged', 'preview_state': 'unchanged'}
     except HTTPException as exc:
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)

@@ -272,6 +272,17 @@ const validProposal = {
     ws.implementationRecoveryEnabled = false;
   }
 
+  for (const [reason, expected] of [['side_track', /首页：副列.*窄屏/], ['local_visibility', /首页：无法确认局部显隐/], ['unsafe_presentation', /首页：布局/], [undefined, /布局/]]) {
+    env.api = async () => ({status:'failed', reason, page_id:'p1', detail:'发现高风险布局、越界样式或功能锚点变更。HTTP 503'});
+    await assert.rejects(vm.runInContext('waitForImplementation(ws.project, () => {})', env),
+      err => err.kind === (reason || 'unsafe_presentation') && err.pageId === 'p1');
+    for (const manual of [true, false]) {
+      await vm.runInContext(`restoreImplementation('proj-1', ${manual})`, env);
+      assert.match($('planError').textContent, expected);
+      assert.doesNotMatch($('planError').textContent, /服务连接|HTTP|503/);
+    }
+  }
+
   // 5. 停止中（stopping）平滑过渡到已停止（cancelled），不误报 service 或 unknown
   let stopStep = 0;
   env.api = async () => {

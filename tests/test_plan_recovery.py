@@ -622,6 +622,54 @@ def test_rebase_crossing_append_boundary_returns_409(tmp_path, monkeypatch):
     assert (root / 'style.css').read_text() == texts['style.css']
 
 
+def test_seven_page_job_with_scoped_hide_and_ordinary_match_retry(tmp_path, monkeypatch):
+    project_id, root, texts, pages, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 7)
+    title = '#workspace #project .setup-columns .setup-result:has(#projectNext:enabled) #projectChecksTitle { display:none; }'
+    texts['style.css'] += title
+    (root / 'style.css').write_text(texts['style.css'])
+    attempts = []
+
+    async def respond(messages, channel, *, images=()):
+        pid = json.loads(messages[1]['content'])['target_page']['id']
+        attempts.append(pid)
+        if pid == 'p0':
+            if attempts.count(pid) == 1:
+                return _proposal(pid, {'path': 'index.html', 'old': 'missing', 'new': 'ignored'})
+            return _proposal(pid, {'path': 'style.css', 'old': title, 'new': 'body[data-workspace-home] ' + title})
+        return _proposal(pid, {'path': 'index.html', 'old': 'Page ' + pid[1:], 'new': 'Updated ' + pid[1:]})
+
+    monkeypatch.setattr(module, 'chat_with_channel', respond)
+    result = asyncio.run(module.run_implementation_job(project_id, ('https://relay.example', 'key', 'model', 'responses')))
+    assert result['status'] == 'ready'
+    assert [row['page_id'] for row in result['proposal']['coverage']] == [page['id'] for page in pages]
+    assert attempts.count('p0') == 2 and len(attempts) == 8
+    assert all((root / path).read_text() == text for path, text in texts.items())
+
+
+@pytest.mark.parametrize('match_failure', [False, True])
+def test_unsafe_side_track_ends_job_without_repair(tmp_path, monkeypatch, match_failure):
+    project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
+    calls = []
+
+    async def respond(messages, channel, *, images=()):
+        calls.append(messages)
+        assert '主列和副列' in messages[0]['content']
+        if match_failure and len(calls) == 1:
+            return _proposal('p0', {'path': 'index.html', 'old': 'missing', 'new': 'Updated'})
+        if match_failure:
+            assert '逐字复制唯一 old' in messages[-1]['content'] and '主副列' in messages[-1]['content']
+        css = "body[data-workspace-stage='setup'] #project .setup-columns {grid-template-columns: minmax(0, 1fr) minmax(220px, 25%)}"
+        return _proposal('p0', {'path': 'style.css', 'op': 'append', 'new': css})
+
+    monkeypatch.setattr(module, 'chat_with_channel', respond)
+    result = asyncio.run(module.run_implementation_job(project_id, ('https://relay.example', 'key', 'model', 'responses')))
+    assert result['status'] == 'failed' and result['reason'] == 'side_track'
+    assert result['page_id'] == 'p0' and 'setup-columns' not in str(result)
+    assert len(calls) == 1 + match_failure
+    assert not module.implementation_plan_file(project_id).exists()
+    assert (root / 'style.css').read_text() == texts['style.css']
+
+
 def test_retry_sends_diagnostic_not_large_rejected_json(tmp_path, monkeypatch):
     project_id, _, _, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
     calls = []
