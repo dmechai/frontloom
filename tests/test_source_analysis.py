@@ -544,7 +544,7 @@ def test_frontloom_shell_keeps_home_and_five_stages_and_records_redundant_entrie
     (tmp_path / 'index.html').write_bytes(source.read_bytes())
     index = Index.scan(tmp_path)
     skipped = []
-    aliases = {'/#project': '/#setup', '/#briefs': '/#inventory', '/#design-review': '/#design', '/#implementationReview': '/#implementation'}
+    aliases = {'/#projectHistory': '/#setup', '/#project': '/#setup', '/#briefs': '/#inventory', '/#design-review': '/#design', '/#implementationReview': '/#implementation'}
     proposals = [{'path': path, 'title': path, 'sources': ['index.html']} for path in aliases]
     run = ModelRun('p', 'test', None)
     with caplog.at_level('INFO'):

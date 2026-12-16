@@ -41,8 +41,15 @@ def test_rediscovery_deselects_legacy_aliases_and_local_panels_without_losing_br
         {"path": "/#projectHistory", "reason": "local panel"},
     ]
     service.publish_candidates(pid, candidates, skipped, None, deep=True)
-    saved = {page["id"]: page for page in service.project_record(pid)["pages"]}
-    assert saved["home-old"]["path"] == "/#setup"
+    project = service.project_record(pid)
+    saved = {page['id']: page for page in project['pages'] + project['archived_pages']}
+    assert {p['id'] for p in project['archived_pages']} == {'home-old', 'briefs-old', 'panel-old'}
+    assert saved['home-old']['path'] == '/'
+    assert saved['home-old']['selected'] is False
+    assert saved['home-old']['document'] == 'home brief'
+    setup = next(p for p in project['pages'] if p['path'] == '/#setup')
+    assert saved['home-old']['merged_into'] == setup['id']
+    assert not setup['selected'] and not setup.get('document')
     assert saved["briefs-old"]["selected"] is False
     assert saved["briefs-old"]["document"] == "alias brief"
     assert saved["briefs-old"]["discovery"] == "legacy_excluded"
@@ -203,7 +210,7 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_five_routes(tmp_p
         entry = root / 'frontloom' / 'static' / 'index.html'
         markup = re.sub(r' data-inventory-(?:route|alias-for)="[^"]*"', '', entry.read_text())
         entry.write_text(markup.replace('href="#setup" aria-current="step"', 'href="#setup" aria-current="location"'))
-    aliases = {'/#project': '/#setup', '/#briefs': '/#inventory', '/#design-review': '/#design', '/#implementationReview': '/#implementation'}
+    aliases = {'/#projectHistory': '/#setup', '/#project': '/#setup', '/#briefs': '/#inventory', '/#design-review': '/#design', '/#implementationReview': '/#implementation'}
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
     monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
     monkeypatch.setattr(service.page_analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.1)

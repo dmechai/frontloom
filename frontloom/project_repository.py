@@ -50,6 +50,33 @@ def permitted_path(raw: str) -> Path:
     return path
 
 
+def separate_page_history(project):
+    """仅活跃页面进入业务逻辑；读取旧数据时只在内存分离，写操作才落盘。"""
+    excluded = {item['path']: item for field in ('inventory_skipped_routes', 'inventory_skipped_panels')
+                for item in project.get(field) or [] if item.get('path') and item.get('kind') in (None, 'route_alias')}
+    pages = project.get('pages') or []
+    ids = {p.get('path') or p.get('route'): p['id'] for p in pages if p.get('id')}
+    history = {p['id']: p for p in project.get('archived_pages') or []}
+    active = []
+    for page in pages:
+        path = page.get('path') or page.get('route')
+        if path in excluded or page.get('discovery') == 'legacy_excluded' or page.get('merged_into'):
+            history[page['id']] = page
+        else:
+            active.append(page)
+    for old in history.values():
+        old.update(selected=False, discovery='legacy_excluded')
+        item = excluded.get(old.get('path') or old.get('route'))
+        if item:
+            old['discovery_exclusion_reason'] = item.get('reason', '该条目已归并或不是独立页面')
+            target = ids.get(item.get('canonical_path')) if item.get('canonical_path') else None
+            if target:
+                old['merged_into'] = target
+    if history:
+        project['archived_pages'] = list(history.values())
+        project['pages'] = active
+
+
 def project_record(project_id: str) -> dict[str, Any]:
     projects = load_projects()
     if project_id not in projects:
@@ -67,6 +94,7 @@ def project_record(project_id: str) -> dict[str, Any]:
             if isinstance(candidates, list) and 0 < len(candidates) <= 100:
                 project["pages"] = discovered_pages(candidates, [])
                 project["source_read_status"] = {"state": "incomplete", "detail": "上次盘点中断，已保留发现的候选。"}
+    separate_page_history(project)
     return project
 
 
@@ -189,6 +217,7 @@ def store(project_id: str, record: dict[str, Any]) -> None:
             project['last_analysis_status'] = 'running'
             project['last_analysis_at'] = datetime.now(timezone.utc).isoformat()
     project.update(record)
+    separate_page_history(project)
     projects = load_projects()
     projects[project_id] = project
     save_projects(projects)

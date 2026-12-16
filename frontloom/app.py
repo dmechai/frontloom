@@ -679,37 +679,12 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
     if analysis.get('scope_version') != version or job_key(pid) in plan_jobs:
         raise HTTPException(409, '已更改范围，请重新查找。')
     cleared_plan_gap = clear_legacy_image_plan_warning(project, analysis)
-    prior = project['pages']
-    refreshed = discovered_pages(candidates, prior)
-    canonical_ids = {
-        item.get('path') or item.get('route'): item['id']
-        for item in refreshed if item.get('id') and (item.get('path') or item.get('route'))
-    }
-    excluded = {item.get('path'): item for item in skipped
-                if item.get('path') and (item.get('kind') == 'route_alias' or not item.get('kind'))}
-    for path, item in list(excluded.items()):
-        canonical_id = canonical_ids.get(item.get('canonical_path'))
-        if canonical_id and any(
-            page.get('id') == canonical_id and (page.get('path') or page.get('route')) == path
-            for page in project['pages']
-        ):
-            excluded.pop(path, None)
-    if excluded:
-        def preserve_excluded_history(page):
-            path = page.get('path') or page.get('route')
-            item = excluded.get(path)
-            if not item:
-                return page
-            canonical_id = canonical_ids.get(item.get('canonical_path'))
-            updated = page | {
-                'selected': False,
-                'discovery': 'legacy_excluded',
-                'discovery_exclusion_reason': item.get('reason', '该条目已归并或不是独立页面'),
-            }
-            if item.get('kind') == 'route_alias' and canonical_id:
-                updated['merged_into'] = canonical_id
-            return updated
-        prior = [preserve_excluded_history(page) for page in prior]
+    excluded = {item['path'] for item in skipped if item.get('path') and item.get('kind') in (None, 'route_alias')}
+    # 先隔离再匹配，避免仅有旧站点标题时，默认入口复用旧 ID、勾选和简报。
+    prior, history = [], []
+    for old in project['pages']:
+        path = old.get('path') or old.get('route')
+        (history if path in excluded else prior).append(old)
     known = {p.get('stable_key'): p for p in prior if p.get('stable_key')}
     known.update({page_identity(p): p for p in prior})
     pages = list(prior) if deep else []
@@ -731,7 +706,7 @@ def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='
         change_scope(analysis)
     analysis.setdefault('scope_version', uuid4().hex)
     analysis['on_demand'] = True
-    store(pid, {'pages': pages, 'analysis': analysis, 'plan_run': None,
+    store(pid, {'pages': pages + history, 'analysis': analysis, 'plan_run': None,
                 **({'inventory_gaps': []} if cleared_plan_gap else {}),
                 'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
                 'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],

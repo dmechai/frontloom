@@ -1,4 +1,4 @@
-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=115';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=116';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -8,6 +8,14 @@ const pageBriefBatchReports = new Map();
 
 const briefKey = (projectId, pageId) => JSON.stringify([projectId, pageId]);
 const currentAnalysisScope = () => $('analysisScope').value;
+const activeCandidate = page => page.discovery !== 'legacy_excluded' && !page.merged_into;
+
+function filterInventoryHistory(project) {
+  const excluded = new Set([...(project.inventory_skipped_routes || []), ...(project.inventory_skipped_panels || [])]
+    .map(item => item.path).filter(Boolean));
+  project.pages = (project.pages || []).filter(page => activeCandidate(page) && !excluded.has(page.path || page.route));
+}
+
 function syncInventoryDraft() {
   const project = ws.project;
   if (!project || currentAnalysisScope() !== 'single') {
@@ -795,7 +803,7 @@ function renderPageSelectionActions() {
   const button = $('selectAllPageTypes');
   if (!button) return;
   const pages = ws.project?.pages || [];
-  const selectable = pages.filter(page => page.id);
+  const selectable = pages.filter(page => page.id && activeCandidate(page));
   const selectAll = selectable.some(page => !page.selected);
   button.textContent = ws.pageSelectionBusy ? tr('正在更新选择…', 'Updating selection…')
     : selectAll ? tr(`选择全部可用模板（${selectable.length}）`, `Select all available templates (${selectable.length})`)
@@ -805,7 +813,7 @@ function renderPageSelectionActions() {
 $('selectAllPageTypes').onclick = async () => {
   if (!ws.project || ws.pageSelectionBusy || selectionLocked() || ws.sharedBriefBusy) return;
   const id = ws.project.id;
-  const selectable = ws.project.pages.filter(page => page.id);
+  const selectable = ws.project.pages.filter(page => page.id && activeCandidate(page));
   const select = selectable.some(page => !page.selected);
   const targets = selectable.filter(page => Boolean(page.selected) !== select);
   if (!targets.length) return;
@@ -1061,7 +1069,7 @@ $('addPageForm').onsubmit = event => {
 };
 
 export {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
-  currentAnalysisScope, syncInventoryDraft, inventoryEvidenceOpen, inventoryBriefErrors,
+  currentAnalysisScope, filterInventoryHistory, syncInventoryDraft, inventoryEvidenceOpen, inventoryBriefErrors,
   lastInventoryProjectKey, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, planActive, imagePlanFor, planMessage, renderInventoryNext,

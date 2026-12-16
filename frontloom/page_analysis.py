@@ -235,6 +235,17 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
         if skipped is not None:
             skipped.append({"path": row["path"], "title": row["title"],
                             "reason": f"{definitions[0]} 中的该面板位于 {document} 的主内容区内"})
+    # 静态盘点没有模型提案，也必须公布同一文档中已核实的旧入口。
+    if skipped is not None:
+        reported = {item['path'] for item in skipped}
+        for path, name in sorted(local_routes):
+            document = path.partition('#')[0]
+            for alias, target in index.files[name].get('hash_aliases', {}).items():
+                old, canonical = document + alias, document + target
+                if path == canonical and old not in local_paths and old not in reported:
+                    skipped.append(dict(kind='route_alias', path=old, title=alias[1:], canonical_path=canonical,
+                                        reason=f'属于 {canonical} 的同阶段入口或子视图'))
+                    reported.add(old)
     return list(candidates.values())
 
 
