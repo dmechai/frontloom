@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from . import inventory_identity
 from .source_index import (
     INVENTORY_STRATEGY_VERSION, VERSION, CODE_EXTENSIONS, address, distinct,
     file_route, load_json, route, save_json,
@@ -150,6 +151,8 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
             "stable_key": digest(key)[:24], "route": path, "path": address(path, panel),
             "panelId": panel, "title": title.strip(), "sources": [], "uncertainties": [],
         })
+        if source == '模型汇总':
+            target['model_title'] = title.strip()
         target["sources"] = sorted(seeds | set(target["sources"]))
         for field in ("focus", "recommended"):
             if row.get(field) is True:
@@ -192,8 +195,18 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     local_routes = {(normalized_route(index, row["route"]), name)
                     for row in local if not row["panelId"] for name in row["sources"]}
     local_paths = {path for path, _ in local_routes}
+    navigation = {route(link) for info in index.files.values() for link in info.get('navigation', [])}
     candidates = dict(merged)
     for key, row in merged.items():
+        category = inventory_identity.classify(index, row, local_paths, navigation)
+        if 'kind' in category:
+            del candidates[key]
+            if skipped is not None:
+                skipped.append(dict(path=row['path'], title=row['title'], sources=row['sources'], **category))
+            continue
+        row.update(category)
+        if row['category'] != 'page':
+            continue
         document, _, fragment = row["path"].partition("#")
         anchor = "#" + fragment.partition("#")[0]
         canonicals = {
@@ -442,17 +455,18 @@ def legacy_evidence_paths(index, evidence):
     return paths
 
 
-def resolve_saved(index, page):
+def resolve_saved(index, page, *, entries=None):
     """老项目只用实际命中的路由、面板和证据补建；不会回退到目录前 N 个文件。"""
     path = normalized_route(index, page.get("route") or page.get("path") or "/")
-    panel = page.get("panelId", "")
+    panel = page.get("panelId") or ""
     if panel and path.endswith("#" + panel):
         path = route(path[:-(len(panel)+1)])
     source = page.get("sources") or page.get("evidence") or []
     if isinstance(source, str):
         source = [source]
     seeds = (set(source) if page.get("sources") else legacy_evidence_paths(index, source))
-    entries = index.entries()
+    if entries is None:
+        entries = index.entries()
     matches = [p for p in entries if path in {p["route"], address(p["route"], p["panelId"])}
                and (not panel or p["panelId"] == panel)]
     for p in matches:

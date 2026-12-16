@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from hashlib import sha256
 from typing import Any
-from uuid import uuid4
+from .inventory_identity import discovered_pages, merge_discovered_pages, page_identity
 from . import brief_material, project_storage
 from fastapi import HTTPException
 
@@ -93,29 +93,6 @@ def fallback_image_plan(batch_plans, scoped, language):
     return normalize_image_plan(raw, scoped)
 
 
-def discovered_pages(candidates, previous):
-    saved = {p.get("stable_key"): p for p in previous if p.get("stable_key")}
-    saved.update({page_identity(p): p for p in previous})
-    seen = set()
-    result = []
-    for candidate in candidates:
-        identity = page_identity(candidate)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        prior = saved.get(candidate.get("stable_key")) or saved.get(identity, {})
-        if not prior:
-            prior = next((saved[(alias, '')] for alias in candidate.get('aliases') or [] if (alias, '') in saved), {})
-        candidate_title = str(candidate.get("title") or "").strip()
-        prior_title = str(prior.get("title") or "").strip()
-        # A rediscovery may refresh evidence, but a terse fallback must not erase a semantic title.
-        title = prior_title if not candidate.get('route_named') and len(prior_title) > len(candidate_title) and len(prior_title) > 3 else candidate_title
-        result.append(candidate | {"title": title, "id": prior.get("id") or uuid4().hex[:10],
-                                   "selected": bool(prior.get("selected")),
-                                   "confidence": "discovered"})
-    return result
-
-
 def preserve_aliases(pages, prior, artifacts, skipped):
     """保留仍有关联的历史页，原 ID 供已有设计稿继续引用。"""
     linked = {item.get('page_id') for item in artifacts or []}
@@ -133,42 +110,6 @@ def preserve_aliases(pages, prior, artifacts, skipped):
                 if item.get('path') == old['path']:
                     item['reason'] += '，已保留旧页和关联成果，请核对选择及历史版本'
     return history
-
-
-def page_identity(page):
-    path = str(page.get("path") or page.get("route") or "/").strip()
-    return (path.rstrip("/") or "/", str(page.get("panelId") or "").strip())
-
-
-def merge_discovered_pages(candidates, previous, analysis_results=(), failed_keys=()):
-    previous_by_id = {page['id']: page for page in previous}
-    previous_by_key = {page.get("stable_key"): page for page in previous if page.get("stable_key")}
-    result_by_key = {page.get("stable_key"): page for page in analysis_results if page.get("stable_key")}
-    failed_keys = set(failed_keys)
-    merged = []
-    matched_ids = set()
-    for discovered in discovered_pages(candidates, previous):
-        stable_key = discovered.get("stable_key")
-        saved = previous_by_key.get(stable_key) or previous_by_id.get(discovered['id'], {})
-        if saved.get('analysis_status') == 'ready' or (saved.get('source_coverage') or {}).get('complete'):
-            merged.append(saved)
-            matched_ids.add(saved['id'])
-            continue
-        result = result_by_key.get(stable_key, {})
-        page = saved | discovered | result
-        if saved:
-            page["id"] = saved["id"]
-            for field in ("selected", "document", "design_notes", "priority", "confidence"):
-                if field in saved:
-                    page[field] = saved[field] if field != "confidence" else discovered.get("confidence", saved[field])
-        failed = stable_key in failed_keys
-        page.update(analysis_status="failed" if failed else "incomplete",
-                    analysis_error=result.get("analysis_error") or
-                    ("分析失败，可重新盘点或取消选择" if failed else "分析未完成"))
-        merged.append(page)
-        matched_ids.add(page["id"])
-    merged.extend(page for page in previous if page.get("id") not in matched_ids)
-    return merged
 
 
 def _token_constraints(tokens: dict[str, Any]) -> str:

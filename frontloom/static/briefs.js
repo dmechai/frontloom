@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=116';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=117';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive} from './inventory.js?v=116';
+  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=117';
 
 const inventoryBriefNotices = new Map();
 
@@ -538,7 +538,10 @@ function renderPages() {
     body.append(row);
     row.dataset.selected = String(Boolean(page.selected));
     row.dataset.open = String(page === active && ws.briefsDocumentView === 'page');
-    row.dataset.search = `${page.title || ''} ${page.path || ''}`.toLocaleLowerCase();
+    row.dataset.pageId = page.id;
+    row.dataset.category = page.category || 'page';
+    row.dataset.search = [page.title, page.path, page.suggested_title, page.parent_path,
+      ...(page.aliases || []), ...(page.name_history || []), ...(page.previous_paths || [])].join(' ').toLocaleLowerCase();
     const type = node('div', '', 'inventory-type-body inventory-row-grid');
     const title = node('h4', '');
     title.id = `inventory-type-title-${body.children.length}`;
@@ -565,6 +568,7 @@ function renderPages() {
     const choiceState = node('span', tr('✓ 已入选', '✓ Selected'), 'inventory-choice-state inventory-only');
     choiceState.hidden = !page.selected;
     identity.append(choiceState);
+    renderPageIdentity(page, identity);
     type.append(identity);
     if (ws.project.analysis?.scope === 'single') type.append(node('small', page.selected ? tr('设计目标', 'Design target') : tr('参考内容单元', 'Reference page'), 'briefs-page-role'));
     const recommendation = node('div', '', 'inventory-recommendation');
@@ -692,6 +696,7 @@ function renderPages() {
         const current = ws.project.pages.find(item => item.id === page.id);
         if (!current) return;
         current.selected = Boolean(saved.selected);
+        if (ws.project.analysis) ws.project.analysis.scope_version = saved.scope_version;
         if (ws.project.analysis?.scope) {
           ws.project.analysis.inventory_confirmed = false;
           delete ws.project.analysis.confirmed_page_ids;

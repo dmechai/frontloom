@@ -43,9 +43,10 @@ from .source_index import IGNORE_DIRS, VERSION as INDEX_VERSION, Index, load_jso
 from .source_requests import DOCUMENT_LIMIT, ModelRun, digest, markdown, messages, size
 
 # 保留原有应用导入入口，路由与业务流程在此组合。
+from . import inventory_identity as identity_rules
 from .design_helpers import (
     brief_revision, page_preservation_rules, page_view, artifact_view, normalize_image_plan,
-    fallback_image_plan, discovered_pages, merge_discovered_pages, page_identity, preserve_aliases, _token_constraints,
+    fallback_image_plan, discovered_pages, merge_discovered_pages, page_identity, _token_constraints,
     design_prompt, review_is_current, normalize_design_directions,
 )
 from .implementation_excerpt import ExcerptParseCache, MAX_JS_CONTEXT_CHARS
@@ -225,6 +226,7 @@ class ScratchProjectInput(BaseModel):
 
 
 class AnalyzeInput(BaseModel):
+    scope_version: str | None = None
     discovery_only: bool = False
     project_id: str
     instructions: str = ""
@@ -278,6 +280,7 @@ class PageInput(BaseModel):
 
 
 class InventoryScopeInput(BaseModel):
+    scope_version: str | None = None
     language: Literal['zh', 'en'] = 'zh'
     scope: Literal['full', 'single'] = 'full'
     instructions: str = Field(default='', max_length=10000)
@@ -473,6 +476,7 @@ def update_project_access(project_id: str, payload: ProjectAccessInput) -> dict[
 def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
     project = project_record(project_id)
     project.pop('direction_prompt', None)
+    project['inventory_history_resolved'] = True
     project['brief_jobs'] = {p['id']: state for p in project.get('pages', [])
                              if (state := brief_job_state(project_id, p))}
     retired_ids = {p['id'] for p in project.get('pages', []) if p.get('path') == 'examples/sample-store/index.html'}
@@ -672,46 +676,270 @@ def change_scope(analysis):
         analysis.pop(field, None)
 
 
+def enrich_inventory(index, project, pages, skipped):
+    local = index.entries()
+    routes = {p['route'] for p in local if not p['panelId']}
+    navigation = {identity_rules.route(link) for info in index.files.values() for link in info.get('navigation', [])}
+    seen = {p['path'] for p in pages + skipped}
+    for child in identity_rules.subviews(index, local):
+        if child['path'] in seen:
+            for item in pages:
+                if item['path'] == child['path'] and item.get('category') == child['category']:
+                    item.update(child)
+        else:
+            pages.append(child)
+            seen.add(child['path'])
+    # 即使模型不再提名旧参数或锚点，也用同一结构证据核查。
+    for old in project['pages']:
+        if not old.get('path') or old['path'] in seen or old.get('priority') == 'manual':
+            continue
+        result = identity_rules.classify(index, old, routes, navigation)
+        if result.get('kind'):
+            skipped.append(dict(path=old['path'], title=old.get('title'), **result))
+
+
+def remember_title(page, title):
+    names = list(page.get('name_history') or [])
+    if page.get('title') and page['title'] not in names:
+        names.append(page['title'])
+    page.update(title=title, name_history=names, name_origin='user')
+    page.pop('suggested_title', None)
+
+
 @project_storage.serialized
 def publish_candidates(pid, candidates, skipped, version, *, deep=False, scope='full', target=''):
     project = project_record(pid)
     analysis = project.get('analysis', {})
-    if analysis.get('scope_version') != version or job_key(pid) in plan_jobs:
+    if analysis.get('scope_version') != version or job_key(pid) in plan_jobs or job_key(pid) in active_source_reads:
         raise HTTPException(409, '已更改范围，请重新查找。')
+    if scope == 'single':
+        if not candidates:
+            raise HTTPException(422, '未找到对应候选，已保留原档。')
+        # 关键词查找仅暂存，不得用整站跳过清单或模糊命中改写现有档案。
+        reviews = [r for r in project.get('inventory_reviews') or [] if not r.get('lookup')]
+        for candidate in candidates:
+            keys = set(identity_rules.tokens(candidate))
+            matches = [p['id'] for p in project['pages'] + (project.get('archived_pages') or [])
+                       if keys.intersection(identity_rules.tokens(p))]
+            reviews.append(dict(id=uuid4().hex, candidate=candidate, matches=matches, lookup=True,
+                                reason='单页查找，请核对入口'))
+        store(pid, {'inventory_reviews': reviews})
+        return {'added': 0, 'review': len(reviews)}
     cleared_plan_gap = clear_legacy_image_plan_warning(project, analysis)
-    excluded = {item['path'] for item in skipped if item.get('path') and item.get('kind') in (None, 'route_alias')}
-    # 先隔离再匹配，避免仅有旧站点标题时，默认入口复用旧 ID、勾选和简报。
-    prior, history = [], []
-    for old in project['pages']:
-        path = old.get('path') or old.get('route')
-        (history if path in excluded else prior).append(old)
-    known = {p.get('stable_key'): p for p in prior if p.get('stable_key')}
-    known.update({page_identity(p): p for p in prior})
-    pages = list(prior) if deep else []
-    for page in discovered_pages(candidates, prior):
-        saved = known.get(page.get('stable_key')) or known.get(page_identity(page)) or next(
-            (old for old in prior if old['id'] == page['id']), None)
-        if saved and deep:
-            index = next((index for index, prior_page in enumerate(pages) if prior_page is saved), None)
-            if index is not None:
-                pages[index] = saved | page
-            continue
-        pages.append((saved or {}) | page | {'analysis_status': (saved or {}).get('analysis_status', 'pending'),
-                                          'discovery': 'deep' if deep else 'static'})
-    if not deep:
-        pages.extend(preserve_aliases(pages, prior, project.get('artifacts'), skipped))
-        ids = {p['id'] for p in pages}
-        pages.extend(p for p in prior if p['id'] not in ids and (p.get('priority') == 'manual' or p.get('document')
-                     or p.get('design_notes') or p.get('discovery') == 'deep' or p.get('selected')))
+    prior = project['pages']
+    pages = {p['id']: p for p in prior}
+    reviews = [r for r in project.get('inventory_reviews') or [] if r.get('target_id')]
+    excluded = {item['path'] for item in skipped if item.get('path') and identity_rules.exclusion(item)}
+    candidates = [p for p in candidates if p.get('path') not in excluded]
+    for page in discovered_pages(candidates, prior, project.get('archived_pages'), reviews,
+                                 stage_new=bool(analysis.get('inventory_confirmed'))):
+        saved = pages.get(page['id'])
+        if saved:
+            if saved.get('priority') == 'manual':
+                continue
+            # 发现阶段不得替换已核验的源码事实或用户编辑。
+            fields = ('suggested_title', 'category', 'parent_path', 'aliases', 'route_named')
+            pages[page['id']] = saved | {k: page[k] for k in fields if k in page}
+            if not saved.get('stable_key'):
+                pages[page['id']]['stable_key'] = page.get('stable_key')
+        else:
+            pages[page['id']] = page | {'analysis_status': 'pending', 'discovery': 'deep' if deep else 'static'}
+    if not deep or any(p.get('selected') and (p.get('path') or p.get('route')) in excluded and p.get('priority') != 'manual'
+                       and not p.get('identity_confirmed') for p in prior):
         change_scope(analysis)
-    analysis.setdefault('scope_version', uuid4().hex)
+    analysis['scope_version'] = uuid4().hex
     analysis['on_demand'] = True
-    store(pid, {'pages': pages + history, 'analysis': analysis, 'plan_run': None,
+    store(pid, {'pages': list(pages.values()), 'inventory_reviews': reviews, 'analysis': analysis, 'plan_run': None,
                 **({'inventory_gaps': []} if cleared_plan_gap else {}),
                 'inventory_skipped_panels': [x for x in skipped if x.get('kind') != 'route_alias'],
                 'inventory_skipped_routes': [x for x in skipped if x.get('kind') == 'route_alias'],
                 'source_read_status': {'state': 'discovered', 'scope': scope, 'target': target}})
     return {'added': len(pages) - len(prior)}
+
+
+class InventoryDecision(BaseModel):
+    action: Literal['refresh', 'adopt', 'match', 'new', 'dismiss', 'restore', 'apply', 'promote', 'replace']
+    page_id: str = ''
+    review_id: str = ''
+    scope_version: str | None
+    language: Literal['zh', 'en'] = 'zh'
+    suggested_title: str = ''
+
+
+def check_inventory_version(project, payload):
+    if (project.get('analysis') or {}).get('scope_version') != payload.scope_version:
+        raise HTTPException(409, '范围已变化，请刷新后重新核对。')
+
+
+@project_storage.serialized
+def save_inventory_decision(pid, payload, *, snapshot=None, proposals=None):
+    project = project_record(pid)
+    check_inventory_version(project, payload)
+    pages = project['pages']
+    archive = project.get('archived_pages') or []
+    reviews = project.get('inventory_reviews') or []
+    page = next((p for p in pages if p['id'] == payload.page_id), None)
+    review = next((r for r in reviews if r['id'] == payload.review_id), None)
+    action = payload.action
+    if snapshot is not None:
+        if (asyncio.current_task().cancelling() or page is None or page != snapshot or job_key(pid) in plan_jobs):
+            raise HTTPException(409, '原页面已变化，请重新分析。')
+        reviews = [r for r in reviews if r.get('target_id') != page['id']]
+        for item in proposals:
+            reviews.append(item | {'id': uuid4().hex, 'target_id': page['id'],
+                                   'basis': digest([page, payload.scope_version])})
+        store(pid, {'inventory_reviews': reviews})
+        return
+    check_brief_write_conflicts(pid, check_page_briefs=True)
+    if action == 'adopt':
+        if not page or not payload.suggested_title or page.get('suggested_title') != payload.suggested_title:
+            raise HTTPException(409, '建议名称已变化。')
+        remember_title(page, payload.suggested_title)
+    elif action in ('restore', 'replace'):
+        page = next((p for p in archive if p['id'] == payload.page_id), None)
+        if not page:
+            raise HTTPException(409, '历史档案已变化。')
+        conflicts = [p for p in pages if set(identity_rules.tokens(page)).intersection(identity_rules.tokens(p))]
+        if action == 'replace':
+            if len(conflicts) != 1 or conflicts[0]['id'] != payload.review_id:
+                raise HTTPException(409, '请逐项核对现有档案。')
+            current = conflicts[0]
+            pages.remove(current)
+            archive.append(current)
+            current.update(selected=False, discovery='legacy_excluded', discovery_exclusion_reason='已手动改用历史档案')
+            if current['id'] in (project.get('analysis', {}).get('confirmed_page_ids') or []):
+                change_scope(project['analysis'])
+        elif conflicts:
+            raise HTTPException(409, '已有同入口档案，请先核对历史版本。')
+        archive.remove(page)
+        reviews = [r for r in reviews if page['id'] not in r.get('matches', [])]
+        page.pop('merged_into', None)
+        page.pop('discovery_exclusion_reason', None)
+        page.update(discovery='restored', selected=False, identity_confirmed=True)
+        pages.append(page)
+    elif action == 'promote':
+        skipped = (project.get('inventory_skipped_routes') or []) + (project.get('inventory_skipped_panels') or [])
+        item = next((i for i in skipped if i.get('path') == payload.review_id), None)
+        if not item or any(p.get('path') == payload.review_id for p in pages + archive):
+            raise HTTPException(409, '请先核对已有档案。')
+        pages.append(dict(id=uuid4().hex[:10], path=item['path'], title=item.get('title') or item['path'],
+                          sources=item.get('sources') or [], identity_confirmed=True, selected=False,
+                          category='page', analysis_status='pending'))
+    else:
+        if not review:
+            raise HTTPException(409, '核对记录已过期。')
+        candidate = review['candidate']
+        target = review.get('target_id')
+        if action != 'dismiss' and target and (not page or target != page['id'] or
+                                               digest([page, payload.scope_version]) != review['basis']):
+            raise HTTPException(409, '原页面已变化，请重新核对。')
+        if action != 'dismiss' and review.get('lookup') and action == 'new':
+            raise HTTPException(409, '请使用全站发现或手工补页扩大范围。')
+        if action == 'apply':
+            if not target or not review.get('facts'):
+                raise HTTPException(409, '没有可应用的源码事实。')
+            facts = review['facts']
+            if page.get('document') and page.get('source_fingerprint') != facts['source_fingerprint']:
+                page['document_stale'] = True
+            page.update(facts)
+            page.update(identity_rules.suggested(page, candidate.get('title')))
+        elif action in ('new', 'match'):
+            if not candidate.get('path') or review.get('facts') or (target and action == 'new'):
+                raise HTTPException(409, '请先核对页面范围。')
+            collisions = [p for p in pages + archive if set(identity_rules.tokens(candidate)).intersection(identity_rules.tokens(p))]
+            if action == 'new':
+                if collisions:
+                    raise HTTPException(409, '已有同入口或同编号档案。')
+                page = dict(id=uuid4().hex[:10], title=candidate['title'], selected=False)
+                pages.append(page)
+            elif not page or (collisions and page not in collisions):
+                raise HTTPException(409, '入口与其他档案存在冲突。')
+            if page_identity(page) != page_identity(candidate) or not identity_rules.consistent(page, candidate):
+                if page.get('path'):
+                    page['previous_paths'] = [*(page.get('previous_paths') or []), page['path']]
+                page.update(analysis_status='pending', document_stale=bool(page.get('document')))
+            for field in ('path', 'route', 'panelId', 'sources', 'stable_key', 'parent_path', 'category'):
+                page[field] = candidate.get(field)
+            page.update(identity_confirmed=True, **identity_rules.suggested(page, candidate.get('model_title') or candidate['title']))
+        elif action != 'dismiss':
+            raise HTTPException(422, '请重新选择操作。')
+        reviews = [r for r in reviews if r != review and not (target and r.get('target_id') == target)]
+    updates = {'pages': pages, 'archived_pages': archive, 'inventory_reviews': reviews}
+    if action == 'replace' and project.get('analysis'):
+        updates.update(analysis=project['analysis'], plan_run=None)
+    store(pid, updates)
+
+
+async def refresh_inventory_page(pid, project, payload, request):
+    require_source(project)
+    owner = job_key(pid)
+    check_brief_write_conflicts(pid, check_page_briefs=True)
+    old = next((p for p in project['pages'] if p['id'] == payload.page_id), None)
+    if not old or not (old.get('path') or old.get('route')):
+        raise HTTPException(422, '请先核对原页入口，手工页可继续编辑原简报。')
+    active_source_reads.add(owner)
+    run = ModelRun(pid, 'inventory_single', lambda msg: chat(msg, request))
+    try:
+        root = permitted_path(project['path'])
+        index = await scan_structure(pid, root)
+        local = index.entries()
+        candidates = page_analysis.reconcile(index, [], local)
+        enrich_inventory(index, project, candidates, [])
+        keys = set(identity_rules.tokens(old))
+        found = [p for p in candidates if keys.intersection(identity_rules.tokens(p))]
+        compatible = discovered_pages(found, project['pages'], project.get('archived_pages'))
+        if len(compatible) != 1 or compatible[0]['id'] != old['id']:
+            alternatives = found or [p for p in candidates if not any(
+                set(identity_rules.tokens(p)).intersection(identity_rules.tokens(other))
+                for other in project['pages'] + (project.get('archived_pages') or []))]
+            if not alternatives:
+                raise HTTPException(409, '未找到可核对入口，已保留原档，请手动核对或重新发现。')
+            proposals = [dict(candidate=p, matches=[old['id']], reason='原入口不唯一或已变化') for p in alternatives]
+        else:
+            pages = list(selected_sources(index, project))
+            page = next(p for p in pages if p['id'] == old['id'])
+            candidate = found[0]
+            page.update(sources=candidate['sources'], title=candidate['title'])
+            task = {'scope': 'single', 'target': page['path'], 'instructions': '',
+                    'language': 'Simplified Chinese' if payload.language == 'zh' else 'English'}
+            directory = source_directory(pid) / 'single' / digest(old['id'])
+            identity = source_cache_identity(task, request)
+            cache = page_analysis.SourceCache(directory, identity=identity)
+            try:
+                result = await page_analysis.analyze_page(run, index, root, page, pages, task,
+                    page_analysis.Attempt(directory, identity), cache, INVENTORY_REQUEST_LIMIT)
+            finally:
+                await cache.aclose()
+            if result.get('analysis_status') == 'incomplete' or not (result.get('source_coverage') or {}).get('complete'):
+                raise HTTPException(502, '未完成源码核验，已保留原档。')
+            await asyncio.to_thread(page_analysis.verify_versions, index, root, result['evidence'])
+            fields = (*page_analysis.FACTS, 'sources', 'neighbors', 'evidence', 'evidence_refs', 'source_fingerprint', 'source_coverage')
+            facts = {k: result[k] for k in fields if k in result}
+            facts.update(analysis_status='ready', analysis_error='')
+            if old.get('priority') != 'manual':
+                facts.update(purpose=result.get('purpose', ''), confidence=result.get('confidence'))
+            proposals = [dict(candidate=candidate | {'title': result.get('title') or candidate['title']},
+                              facts=facts, matches=[old['id']], reason='只更新此页 · 核对源码变化')]
+        save_inventory_decision(pid, payload, snapshot=old, proposals=proposals)
+    finally:
+        run.finish()
+        active_source_reads.discard(owner)
+
+
+@app.post('/api/projects/{project_id}/inventory-decision')
+async def inventory_decision(project_id: str, payload: InventoryDecision, request: Request):
+    project = project_record(project_id)
+    check_inventory_version(project, payload)
+    if payload.action == 'refresh':
+        await refresh_inventory_page(project_id, project, payload, request)
+    else:
+        if payload.action == 'apply':
+            review = next((r for r in project.get('inventory_reviews') or [] if r['id'] == payload.review_id), {})
+            refs = review.get('facts', {}).get('evidence_refs', [])
+            expected = {ref['path']: {'sha256': ref['sha256']} for ref in refs if ref.get('sha256')}
+            await asyncio.to_thread(page_analysis.verify_versions, Index(expected), permitted_path(project['path']), expected)
+        save_inventory_decision(project_id, payload)
+    return get_project(project_id)
 
 
 @app.post('/api/projects/{project_id}/candidates')
@@ -726,17 +954,20 @@ async def static_candidates(project_id: str):
     index = await scan_structure(project_id, permitted_path(project['path']))
     skipped = []
     pages = page_analysis.reconcile(index, [], index.entries(), skipped=skipped)
+    enrich_inventory(index, project, pages, skipped)
     publish_candidates(project_id, pages, skipped, project.get('analysis', {}).get('scope_version'))
     return get_project(project_id)
 
 
 def selected_sources(index, project):
     # 其他入口仅用于划分依赖边界，不将文档、用户备注或先前分析传给模型。
+    entries = index.entries()
     for stored in project['pages']:
-        page = page_analysis.resolve_saved(index, stored)
-        path = stored.get('path', '').strip().lstrip('/')
+        page = page_analysis.resolve_saved(index, stored, entries=entries)
+        path = (stored.get('path') or '').strip().lstrip('/')
         if path in index.files and stored.get('priority') == 'manual':
             page['sources'] = [path]
+        page['title'] = stored.get('title') or page['path']
         page['stable_key'] = stored.get('stable_key') or page['stable_key']
         if not path and not stored.get('path') and stored.get('priority') == 'manual':
             page['sources'] = []
@@ -764,6 +995,7 @@ def publish_analysis(pid, version, page_id=None, result=None, **status):
             page.update({k: result[k] for k in keys if k in result})
             if page.get('priority') != 'manual':
                 page.update(purpose=result.get('purpose', ''), confidence=result['confidence'])
+                page.update(identity_rules.suggested(page, result.get('title')))
     chosen = [p for p in current['pages'] if p.get('selected')]
     ready = [p for p in chosen if p.get('analysis_status') == 'ready']
     analysis.update(shared_rules=list(dict.fromkeys(rule for p in ready for rule in p.get('shared_rules', []))),
@@ -792,6 +1024,8 @@ async def discover_more(payload, request, version):
                                                 on_skipped=skipped.extend, deep=True)
         if payload.scope == 'single':
             pages = page_analysis.focused(pages, task['target'])
+        else:
+            enrich_inventory(index, project_record(pid), pages, skipped)
         if asyncio.current_task().cancelling():
             raise asyncio.CancelledError
         return publish_candidates(pid, pages, skipped, version, deep=True, scope=payload.scope, target=task['target'])
@@ -803,11 +1037,15 @@ async def discover_more(payload, request, version):
 async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, str]:
     project = project_record(payload.project_id)
     require_source(project)
+    if 'scope_version' in payload.model_fields_set and payload.scope_version != project.get('analysis', {}).get('scope_version'):
+        raise HTTPException(409, '范围已变化，请刷新后重新核对。')
     if project.get('analysis', {}).get('on_demand') and not payload.discovery_only:
         raise HTTPException(409, '请在盘点页确认所选页面。')
     owner = job_key(payload.project_id)
     if has_active_page_brief_jobs(payload.project_id):
         raise HTTPException(409, '页面简报正在生成中，请等待完成后再执行源码盘点。')
+    if owner in active_source_reads and not jobs.active(analysis_jobs, owner):
+        raise HTTPException(409, '源码正在核查，请等待完成后再盘点。')
     if jobs.active(analysis_jobs, owner):
         return {"status": "running"}
     analysis_progress.pop(owner, None)
@@ -944,6 +1182,10 @@ async def logged_inventory(payload, request, row, *, version=None):
     target = payload.target_page.strip() if payload.scope == "single" else ""
     if payload.scope == "single" and not target:
         raise HTTPException(422, "请描述要分析的页面或面板。")
+    if 'scope_version' in payload.model_fields_set and payload.scope_version != project.get('analysis', {}).get('scope_version'):
+        raise HTTPException(409, '范围已变化，请刷新后重新核对。')
+    if payload.scope == 'single' and not version and project['pages']:
+        raise HTTPException(409, '请从原有页面选择「只更新此页」，或使用单页查找核对入口。')
     if not version and project.get('analysis', {}).get('on_demand'):
         raise HTTPException(409, '请确认页面范围后分析。')
     if not version:
@@ -961,13 +1203,34 @@ async def logged_inventory(payload, request, row, *, version=None):
         task = {"scope": payload.scope, "target": target, "language": language,
                 "instructions": await page_analysis.task_instructions(run, payload.instructions, language)}
         progress['stage'] = 'structure' if version else 'page_discovery'
-        preview = all(p.get("confidence") == "discovered" and not p.get("document") and not p.get("design_notes")
-                      for p in project.get("pages", [])) and not project.get("analysis", {}).get("scope")
+        preview = not version and not project['pages'] and not project.get('archived_pages')
+        reviews = []
+        archived = project.get('archived_pages') or []
+
+        @project_storage.serialized
+        def publish_checked(update):
+            current = project_record(pid)
+            before, after = project['pages'], current['pages']
+            if preview:
+                before, after = ([{k: v for k, v in p.items() if k != 'selected'} for p in group]
+                                 for group in (before, after))
+            if (owner in plan_jobs or before != after or current.get('analysis') != project.get('analysis')
+                    or (current.get('archived_pages') or []) != archived or asyncio.current_task().cancelling()):
+                raise HTTPException(409, '盘点期间项目已被修改，已保留最新编辑。请重新分析。')
+            if preview:
+                picks = {p['id']: p.get('selected', False) for p in current['pages']}
+                for p in update['pages']:
+                    if p['id'] in picks:
+                        p['selected'] = picks[p['id']]
+            store(pid, update)
+            project['pages'] = update['pages']
+
         skipped_candidates = {"inventory_skipped_panels": [], "inventory_skipped_routes": []}
         def save_skipped_candidates(items):
             skipped_candidates["inventory_skipped_panels"] = [item for item in items if item.get("kind") != "route_alias"]
             skipped_candidates["inventory_skipped_routes"] = [item for item in items if item.get("kind") == "route_alias"]
-            store(pid, skipped_candidates)
+            if preview:
+                publish_checked({'pages': project['pages'], **skipped_candidates})
         def save_discovery_batch(proposed):
             directory = source_directory(pid)
             save_json(directory / "candidates.json", proposed)
@@ -977,8 +1240,7 @@ async def logged_inventory(payload, request, row, *, version=None):
                 published = discovered_pages(proposed, prior)
                 for page in published:
                     page["analysis_status"] = "discovering"
-                project["pages"] = published
-                store(pid, {"pages": published})
+                publish_checked({'pages': published})
             if row is not None:
                 row.update(paths=[str((directory / "candidates.json").relative_to(workspace_data()))],
                            response={"proposed_candidate_count": len(proposed)})
@@ -1002,8 +1264,8 @@ async def logged_inventory(payload, request, row, *, version=None):
             current = project_record(pid)
             # Discovery may have already published the lightweight entries; retain
             # any user selections made while model-backed discovery was running.
-            project["pages"] = discovered_pages(chosen, current.get("pages", project.get("pages", [])))
-            store(pid, {"pages": project["pages"]})
+            matched = discovered_pages(chosen, current['pages'], archived, reviews)
+            publish_checked({'pages': matched})
         # 续跑不跨任务或文本渠道。此处只给缓存分区；发送仍由原 chat(request) 选择渠道。
         headers = request.headers if request is not None and settings.allow_browser_channel else {}
         identity = digest([INDEX_VERSION, task, settings.model_name, settings.model_base_url,
@@ -1142,14 +1404,16 @@ async def logged_inventory(payload, request, row, *, version=None):
             names = ({name for item in incomplete_candidates for name in item.get("evidence", [])}
                      if incomplete_candidates else {name for page in chosen for name in page.get("sources", [])})
             await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-            selectable = merge_discovered_pages(chosen, project.get("pages", []), incomplete_candidates, failed_keys)
+            selectable = merge_discovered_pages(chosen, project['pages'], incomplete_candidates, failed_keys,
+                                                 archived=archived, reviews=reviews)
             discovered_count = len(chosen)
             if incomplete_candidates:
                 detail = (f"已发现 {discovered_count} 个可选页面；其中 {len(incomplete_candidates)} 个分析不完整，"
                           f"另有 {len(failed_candidates)} 个分析失败。仍可继续选择页面。")
             else:
                 detail = f"已发现 {discovered_count} 个可选页面，但深度分析未能完成。可以先选择页面，稍后再补充分析。"
-            store(pid, {"pages": selectable, "inventory_incomplete_candidates": incomplete_candidates,
+            publish_checked({'pages': selectable, 'inventory_reviews': reviews, **skipped_candidates,
+                        "inventory_incomplete_candidates": incomplete_candidates,
                         "inventory_failed_candidates": failed_candidates, "inventory_gaps": [],
                         "source_read_status": {"state": "incomplete", "detail": detail,
                                              "scope": payload.scope, "target": target,
@@ -1157,23 +1421,6 @@ async def logged_inventory(payload, request, row, *, version=None):
             progress.update(status="incomplete", stage="complete_with_gaps", eta_seconds=0)
             return {"status": "incomplete", "detail": detail, "progress": progress,
                     "incomplete_count": len(incomplete_candidates), "failed_count": len(failed_candidates)}
-        def checked_project():
-            current = project_record(pid)
-            before, after = project.get("pages", []), current.get("pages", [])
-            if preview:
-                # 允许勾选候选，其他编辑仍需触发冲突检查。
-                before, after = ([{k: v for k, v in p.items() if k != "selected"} for p in pages]
-                                 for pages in (before, after))
-            if owner in plan_jobs or before != after or current.get("analysis") != project.get("analysis"):
-                raise HTTPException(409, "盘点期间项目已被修改，已保留最新编辑。请重新分析。")
-            return current
-
-        def keep_selections(current):
-            if preview:
-                for page in current.get("pages", []):
-                    if page["id"] in existing:
-                        existing[page["id"]]["selected"] = page.get("selected", False)
-
         def summary_progress(**fields):
             progress.update(fields)
 
@@ -1181,42 +1428,33 @@ async def logged_inventory(payload, request, row, *, version=None):
         for p in analyzed:
             p["recommended"] = p in recommended
         previous_pages = project.get("pages", [])
-        # 未命中但有用户文档/备注的旧页与手工页仍可访问，不把它们纳入本次计划。
-        existing = {p["id"]: p for p in previous_pages if p.get("priority") == "manual" or
-                    p.get("confidence") == "user-defined" or p.get("document") or p.get("design_notes")}
+        existing = {p['id']: p for p in previous_pages}
         scoped = {}
+        reviews.clear()
+        matched = discovered_pages(chosen, previous_pages, archived, reviews)
+        matches = {p['stable_key']: p for p in matched}
         for p in analyzed:
-            previous = next((r for r in previous_pages if r.get("stable_key") == p["stable_key"] or
-                             (page_analysis.normalized_route(index, r.get("path") or "/") == p["path"] and
-                              r.get("panelId", "") in ("", p["panelId"]))), {})
-            if not previous:
-                previous = next((r for r in previous_pages if r.get('path') in (p.get('aliases') or [])
-                                 and not r.get('panelId')), {})
-            page_id = previous.get("id") or uuid4().hex[:10]
-            item = previous | p | {"id": page_id, "document": previous.get("document", ""),
-                                    "design_notes": previous.get("design_notes", ""), "selected": bool(previous.get('selected')),
-                                    "analysis_status": "ready", "analysis_error": "",
-                                    "document_stale": bool(previous.get('document_stale') or previous.get("document") and
-                                                           previous.get("source_fingerprint") != p["source_fingerprint"])}
-            existing[page_id] = scoped[p["path"]] = item
-        history = preserve_aliases(list(scoped.values()), previous_pages, project.get('artifacts'),
-                                   skipped_candidates['inventory_skipped_routes'])
-        existing.update({p['id']: p for p in history})
+            match = matches.get(p['stable_key'])
+            if not match:
+                continue
+            page_id = match['id']
+            previous = existing.get(page_id, {})
+            item = previous | p | match | {'confidence': p.get('confidence'), 'analysis_status': 'ready',
+                                          'analysis_error': '', 'document_stale': bool(previous.get('document_stale') or
+                                          previous.get('document') and previous.get('source_fingerprint') != p['source_fingerprint'])}
+            if previous.get('priority') == 'manual':
+                item = match
+            existing[page_id] = scoped[p['path']] = item
         incomplete_keys = {item.get("stable_key") for item in incomplete_candidates}
         analyzed_keys = {item.get("stable_key") for item in analyzed}
         unavailable_keys = (incomplete_keys | failed_keys) - analyzed_keys
-        for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates, failed_keys):
+        for partial_page in merge_discovered_pages(chosen, previous_pages, incomplete_candidates, failed_keys, archived=archived):
             if partial_page.get("stable_key") in unavailable_keys:
                 existing[partial_page["id"]] = partial_page
         names = {n for p in [*analyzed, *incomplete_candidates] for n in p["evidence"]}
         await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-        current = checked_project()
-        keep_selections(current)
-        # 先发布已核验的页面。保留旧页面直到新盘点正式收尾。
-        published = {p["id"]: p for p in current.get("pages", [])}
-        published.update(existing)
-        project["pages"] = list(published.values())
-        store(pid, {"pages": project["pages"]})
+        publish_checked({'pages': list(existing.values()), 'inventory_reviews': reviews,
+                         **(skipped_candidates if preview else {})})
 
         progress["stage"] = "summarizing"
         summarize_kwargs = {}
@@ -1267,7 +1505,6 @@ async def logged_inventory(payload, request, row, *, version=None):
         else:
             plan = []
         await asyncio.to_thread(page_analysis.verify_versions, index, root, names)
-        keep_selections(checked_project())
         prior = project.get("analysis") or {}
         phase_gaps = []
         if summary_gap:
@@ -1315,7 +1552,9 @@ async def logged_inventory(payload, request, row, *, version=None):
                                      "pages": len(analyzed), "incomplete_pages": len(incomplete_candidates),
                                      "failed_candidates": progress["failed"]},
                     inventory_gaps=phase_gaps)
-        store(pid, {"analysis": data, "pages": list(existing.values()), "plan_run": None,
+        if prior.get('scope_version'):
+            data['scope_version'] = uuid4().hex
+        publish_checked({"analysis": data, "pages": list(existing.values()), "plan_run": None,
                     **skipped_candidates,
                     "inventory_incomplete_candidates": incomplete_candidates,
                     "inventory_failed_candidates": failed_candidates, "inventory_gaps": phase_gaps,
@@ -1371,11 +1610,12 @@ def add_page(payload: PageInput) -> dict[str, Any]:
         page.update(stable_key=digest(['manual', page['id']])[:24], analysis_status='pending', discovery='manual')
     pages.append(page)
     updates: dict[str, Any] = {'pages': pages, 'plan_run': None}
-    if analysis.get('scope'):
+    if analysis.get('scope') or analysis.get('on_demand'):
         change_scope(analysis)
         updates['analysis'] = analysis
     store(payload.project_id, updates)
-    return page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page))
+    return page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) | {
+        'scope_version': analysis.get('scope_version')}
 
 
 class PlanRunInput(BriefInput):
@@ -1737,6 +1977,8 @@ def confirm_scope(project_id, payload, request):
     analysis = project.get("analysis") or {}
     pages = project.get("pages", [])
     page_ids = {page.get("id") for page in pages if page.get("id")}
+    if 'scope_version' in payload.model_fields_set and payload.scope_version != analysis.get('scope_version'):
+        raise HTTPException(409, '范围已变化，请刷新后重新核对。')
     selected_ids = payload.selected_page_ids
     if len(selected_ids) != len(set(selected_ids)):
         raise HTTPException(422, "Selected page IDs must be unique.")
@@ -1755,6 +1997,8 @@ def confirm_scope(project_id, payload, request):
         raise HTTPException(409, '页面简报正在生成中，请等待完成后再调整页面范围。')
     if not selected_ids or len(selected_ids) > 100:
         raise HTTPException(422, '请选择 1 至 100 页。')
+    if owner in active_source_reads and not jobs.active(analysis_jobs, owner):
+        raise HTTPException(409, '正在核查源码，请稍后再确认范围。')
     active = analysis_jobs.get(owner)
     same = (analysis.get('inventory_confirmed') and set(selected_ids) == set(analysis.get('confirmed_page_ids') or [])
             and analysis.get('scope', 'full') == payload.scope)
@@ -1833,9 +2077,16 @@ def update_page(project_id: str, page_id: str, payload: dict[str, Any]) -> dict[
             page['document_origin'] = 'manual'
         else:
             page.pop('document_origin', None)
-    page.update({key: value for key, value in payload.items() if key in {"selected", "title", "document", "design_notes"}})
+    if 'title' in payload and payload['title'] != page.get('title'):
+        if not isinstance(payload['title'], str) or not payload['title'].strip():
+            raise HTTPException(422, '页面名不能为空。')
+        check_brief_write_conflicts(project_id, check_page_briefs=True)
+        remember_title(page, payload['title'].strip())
+        payload = {k: v for k, v in payload.items() if k != 'title'}
+    page.update({key: value for key, value in payload.items() if key in {"selected", "document", "design_notes"}})
     store(project_id, {"pages": project["pages"]})
-    return page_view(page, project.get("analysis", {}).get("design_brief", ""))
+    return page_view(page, project.get("analysis", {}).get("design_brief", "")) | {
+        'scope_version': project.get('analysis', {}).get('scope_version')}
 
 
 def check_shared_revision(analysis, expected):
@@ -1868,7 +2119,8 @@ def update_page_selection(project_id: str, payload: PageSelectionInput) -> dict[
     if changed:
         updates["pages"] = pages
         store(project_id, updates)
-    return {"selected_page_ids": [page["id"] for page in pages if page.get("selected")], "updated": len(changed)}
+    return {"selected_page_ids": [page["id"] for page in pages if page.get("selected")], "updated": len(changed),
+            'scope_version': project.get('analysis', {}).get('scope_version')}
 
 
 @app.post("/api/projects/{project_id}/design-brief")

@@ -213,6 +213,8 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_five_routes(tmp_p
     aliases = {'/#projectHistory': '/#setup', '/#project': '/#setup', '/#briefs': '/#inventory', '/#design-review': '/#design', '/#implementationReview': '/#implementation'}
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
     monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    if not legacy_markup:
+        aliases.pop('/#design-review')
     monkeypatch.setattr(service.page_analysis, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 0.1)
     service.save_projects({pid: {'path': str(root), 'pages': []}})
     oversized = set()
@@ -249,14 +251,14 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_five_routes(tmp_p
         saved = service.get_project(pid)
         assert saved['source_read_status']['state'] == 'ready'
         assert {page['path'] for page in saved['pages']} == {
-            '/#setup', '/#inventory', '/#spec', '/#design', '/#implementation',
-        }
+            '/', '/#setup', '/#inventory', '/#spec', '/#design', '/#implementation',
+        } | (set() if legacy_markup else {'/#design-review'})
         assert all(page['analysis_status'] == 'ready' for page in saved['pages'])
         assert len(saved['inventory_skipped_panels']) == 10
         assert {item['path'] for item in saved['inventory_skipped_panels']} >= {
             '/#connectPanel', '/#pagesPanel', '/#implementationSkippedPanel',
         }
-        assert {item['path']: item['canonical_path'] for item in saved['inventory_skipped_routes']} == aliases | {'/': '/#setup'}
+        assert {item['path']: item['canonical_path'] for item in saved['inventory_skipped_routes']} == aliases
         assert not saved['inventory_incomplete_candidates']
         assert oversized
         assert recovered == {ref + '.split1' + suffix for ref in oversized for suffix in 'ab'}

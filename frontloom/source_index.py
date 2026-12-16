@@ -23,7 +23,7 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 16
+VERSION = 17
 INVENTORY_STRATEGY_VERSION = "inventory-v2"
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
@@ -162,6 +162,9 @@ class Markup(HTMLParser):
         self.ids, self.handlers, self.inline = [], [], []
         self.hash_routes = {}
         self.hash_aliases = {}
+        self.home_label = self.home_region = ''
+        self.subviews = {}
+        self.notes = []
         self.step_navigation = []
         self.panel_scopes = {}
         self.panel_in_main = {}
@@ -184,6 +187,16 @@ class Markup(HTMLParser):
         start = self.lines[line-1] + col
         node = [start, start + len(self.get_starttag_text()), tag, identifier, a.get('class', '').split()]
         self.nodes.append(node)
+        if a.get('data-inventory-home'):
+            self.home_label = a['data-inventory-home']
+            self.home_region = a.get('data-inventory-home-region', '')
+        if identifier:
+            if tag == 'dialog' or a.get('role') in ('dialog', 'alertdialog') or 'popover' in a:
+                self.subviews[identifier] = 'dialog'
+            elif 'data-inventory-state' in a or a.get('role') == 'alert':
+                self.subviews[identifier] = 'state'
+            elif tag in ('details', 'aside', 'summary') or a.get('role') == 'note':
+                self.notes.append(identifier)
         if a.get('data-default-route'):
             self.default = a['data-default-route']
         panel = a.get("data-panel-id") or a.get("panelid") or (
@@ -378,7 +391,7 @@ def structure(name, text):
                                         ' '.join(link.text) or container or href[1:])
         if parser.hash_routes:
             info.update(route_evidence.dom(parser))
-        elif parser.panels:
+        elif parser.panels or parser.subviews:
             panels = route_evidence.panel_regions(parser)
             if panels:
                 info['panel_regions'] = panels
@@ -416,6 +429,12 @@ def structure(name, text):
         # 只有在标记中明确归属面板、且没有全局引用的字面引用才缩小范围。
         info["ref_scopes"] = {ref: sorted(scopes) for ref, scopes in parser.ref_scopes.items()
                               if "" not in scopes and ref not in refs}
+        info['home_region'] = parser.home_region
+        info['home_label'] = parser.home_label
+        info['notes'] = parser.notes
+        info['subviews'] = {key: (kind, parser.id_aria_labels.get(key) or
+                                 ' '.join(' '.join(parser.id_text[r]) for r in parser.id_label_refs.get(key, [])).strip() or key)
+                            for key, kind in parser.subviews.items()}
         info["panel_scopes"] = parser.panel_scopes
         info["panel_in_main"] = parser.panel_in_main
         info["hash_routes"] = parser.hash_routes
@@ -570,11 +589,13 @@ class Index:
             if not self.mounts.get(name) and name.endswith('.html') and any(
                     parent.endswith('.html') for parent in self.reverse.get(name, ())):
                 continue
-            default = route_evidence.canonical(self.files, name)
+            default = None if info.get('home_label') else route_evidence.canonical(self.files, name)
             panels = info.get("panels") or {"": ""}
             # 有标题及主内容区的文档提供主路由证据，即使本地索引也发现了页内面板。
             if info.get("title") and any(self.interior_panel(info, panel) for panel in panels):
                 panels = {"": info["title"], **panels}
+            if info.get('home_label'):
+                panels = {'': info['home_label'], **{k: v for k, v in panels.items() if k}}
             for path in routes:
                 for fragment, label in info.get("hash_routes", {}).items():
                     if "#" not in path:

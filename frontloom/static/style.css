@@ -1677,6 +1677,12 @@ body[data-project-connected="false"] #workspace > :is(#pagesPanel, #designPanel,
 .inventory-workbench .inventory-board .briefs-column-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .inventory-workbench #pageList { max-height: none; overflow: visible; }
 .inventory-type { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; padding: 8px 0; border-top: 1px solid var(--brief-line); overflow-wrap: anywhere; }
+#inventoryCategories .inventory-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; border-block-start: 1px solid #ddd; padding-block: 12px; }
+#inventoryCategories .inventory-record { display: grid; gap: 6px; overflow-wrap: anywhere; min-width: 0; margin-block: 8px; }
+#inventoryCategories .inventory-record p { white-space: pre-wrap; max-height: 14rem; overflow: auto; }
+#inventoryCategories button[aria-pressed=true] { outline: 2px solid currentColor; }
+#inventoryCategories button, .inventory-identity .inventory-only button { min-height: 44px; margin: 3px; }
+#inventoryCategories summary { cursor: pointer; padding-block: 8px; }
 .inventory-type[hidden] { display: none; }
 .inventory-type[data-open='true'] { box-shadow: inset 3px 0 var(--brief-green); padding-inline-start: 8px; background: var(--brief-soft); }
 .inventory-type label { display: grid; place-items: center; min-width: 40px; min-height: 40px; align-self: start; cursor: pointer; }

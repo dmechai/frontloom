@@ -98,7 +98,7 @@ def panel_regions(parser, known_spans=()):
     nodes = parser.nodes
     source = parser.source
     result = {}
-    for pid in parser.panels:
+    for pid in dict.fromkeys([*parser.panels, *parser.subviews]):
         hits = [[a, b] for a, b, _tag, identifier, _classes in nodes if identifier == pid]
         ranges = union(hits)
         if not ranges:
@@ -307,8 +307,9 @@ def inventory_scope(files, roots, route, panel_id=""):
     fragment = '#' + route.partition('#')[2]
     for name in sorted(roots):
         info = files.get(name, {})
-        if fragment != '#' and fragment in info.get('regions', {}):
-            region = info['regions'][fragment]
+        region_key = info.get('home_region') if route == '/' and not panel_id else fragment
+        if region_key and region_key != '#' and region_key in info.get('regions', {}):
+            region = info['regions'][region_key]
             if not region.get('ranges'):
                 return name, 'region', region
             return name, ('region' if region_has_static_body(region) else 'shell'), region
@@ -316,6 +317,8 @@ def inventory_scope(files, roots, route, panel_id=""):
         for name in sorted(roots):
             info = files.get(name, {})
             region = info.get('panel_regions', {}).get(panel_id)
+            if region and panel_id in info.get('subviews', {}):
+                return name, 'panel', region
             if region and region_has_static_body(region):
                 return name, 'panel', region
     for name in sorted(roots):
@@ -506,6 +509,8 @@ def restrict_inventory(files, roots, route, reasons, gaps, *, panel_id="", share
         total_hits = sum(hit for hit, _, _ in matched)
         script_candidates.append((total_hits, name, matched, length))
 
+    if kind == 'panel' and not (region.get('text_len') or inline_selected or script_candidates):
+        reasons.uncertain.append('子视图未定位正文或触发事件，请核对显示内容')
     script_candidates.sort(key=lambda item: (-item[0], item[1]))
     page_script_used = 0
     for _total_hits, name, matched, length in script_candidates:

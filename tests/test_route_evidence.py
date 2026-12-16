@@ -98,11 +98,11 @@ def test_project_boundaries(tmp_path, files, first, second):
         assert 'app/layout.tsx' in reasons
 
 
-def test_repo_five_routes_and_one_call():
+def test_repo_seven_routes_and_one_call():
     idx = Index.scan(Path(__file__).parents[1])
     pages = analysis.reconcile(idx, [], idx.entries())
-    assert len(pages) == 5
-    assert {p['title'] for p in pages} == {'项目接入', '源码盘点', '文档与设计简报', '设计画布', '实现与验证'}
+    assert len(pages) == 7
+    assert {p['title'] for p in pages} == {'工作台首页', '项目接入', '源码盘点', '文档与设计简报', '设计画布', '设计审阅', '实现与验证'}
     brief = '## Shared rules\n' + '必须使用 16px 字号。\n' * 1500
     project = dict(pages=pages, analysis=dict(design_brief=brief, shared_request_id='r'))
     for p in pages:
@@ -132,8 +132,8 @@ def test_concurrent_chapters_and_pages():
 def test_history_and_failed_refresh():
     prior = dict(id='old', selected=True, document='稿件', path='/', title='旧名', design_notes='备注', analysis_status='ready')
     candidate = dict(path='/#a', title='甲', aliases=['/'], stable_key='a')
-    assert design.discovered_pages([candidate], [prior])[0]['id'] == 'old'
-    assert design.merge_discovered_pages([candidate], [prior], failed_keys=['a']) == [prior]
+    assert design.discovered_pages([candidate], [prior])[0]['id'] != 'old'
+    assert design.merge_discovered_pages([prior], [prior], failed_keys=['a']) == [prior]
     skipped = [dict(path='/', reason='合并')]
     history = design.preserve_aliases([candidate | {'id': 'new'}], [prior], [{'page_id': 'old'}], skipped)
     assert history[0]['document'] == '稿件' and '保留旧页' in skipped[0]['reason']

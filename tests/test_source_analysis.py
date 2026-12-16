@@ -549,7 +549,8 @@ def test_frontloom_shell_keeps_home_and_five_stages_and_records_redundant_entrie
     run = ModelRun('p', 'test', None)
     with caplog.at_level('INFO'):
         pages = analysis.reconcile(index, proposals, index.entries(), skipped=skipped, log=run.log)
-    routes = ['/', '/#setup', '/#inventory', '/#spec', '/#design', '/#implementation']
+    aliases.pop('/#design-review')
+    routes = ['/', '/#setup', '/#inventory', '/#spec', '/#design', '/#design-review', '/#implementation']
     assert {page['route'] for page in index.entries() if not page['panelId']} == set(routes)
     assert {page['path'] for page in pages} == set(routes)
     panels = [item for item in skipped if not item.get('kind')]

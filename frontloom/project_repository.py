@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from . import brief_material, page_analysis
 from .source_index import VERSION as INDEX_VERSION, Index, load_json, save_json, source_paths
 from .source_requests import digest
-from .design_helpers import discovered_pages
+from .inventory_identity import discovered_pages, exclusion
 
 # 在调用时读取应用绑定，保留运行时替换的配置、上下文与回调。
 
@@ -53,14 +53,15 @@ def permitted_path(raw: str) -> Path:
 def separate_page_history(project):
     """仅活跃页面进入业务逻辑；读取旧数据时只在内存分离，写操作才落盘。"""
     excluded = {item['path']: item for field in ('inventory_skipped_routes', 'inventory_skipped_panels')
-                for item in project.get(field) or [] if item.get('path') and item.get('kind') in (None, 'route_alias')}
+                for item in project.get(field) or [] if item.get('path') and exclusion(item)}
     pages = project.get('pages') or []
     ids = {p.get('path') or p.get('route'): p['id'] for p in pages if p.get('id')}
     history = {p['id']: p for p in project.get('archived_pages') or []}
     active = []
     for page in pages:
         path = page.get('path') or page.get('route')
-        if path in excluded or page.get('discovery') == 'legacy_excluded' or page.get('merged_into'):
+        if ((path in excluded and page.get('priority') != 'manual' and not page.get('identity_confirmed'))
+                or page.get('discovery') == 'legacy_excluded' or page.get('merged_into')):
             history[page['id']] = page
         else:
             active.append(page)
@@ -84,15 +85,21 @@ def project_record(project_id: str) -> dict[str, Any]:
     project = projects[project_id]
     analysis = project.get('analysis') or {}
     legacy_pages = analysis.pop('pages', [])
-    if legacy_pages and 'pages' not in project:
-        project['pages'] = legacy_pages
+    if project.get('analysis', {}) is None:
+        project['analysis'] = {}
+    if project.get('pages') is None:
+        project['pages'] = legacy_pages or []
     # 旧版本只保存发现列表，任务中断后仍可恢复候选供用户选择。
     if not project.get("pages") and not project.get("analysis") and not project.get("source_read_status"):
         directory = source_directory(project_id)
         if load_json(directory / "attempt.json").get("pending"):
             candidates = load_json(directory / "candidates.json")
             if isinstance(candidates, list) and 0 < len(candidates) <= 100:
-                project["pages"] = discovered_pages(candidates, [])
+                recovered = discovered_pages(candidates, [], project.get('archived_pages'))
+                # 中断恢复只是内存视图，首次保存前多次 GET 也必须使用同一个编号。
+                for page in recovered:
+                    page['id'] = digest([project_id, page.get('stable_key'), page.get('path'), page.get('panelId')])[:10]
+                project['pages'] = recovered
                 project["source_read_status"] = {"state": "incomplete", "detail": "上次盘点中断，已保留发现的候选。"}
     separate_page_history(project)
     return project

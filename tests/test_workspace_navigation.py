@@ -10,7 +10,7 @@ def test_workspace_has_only_five_stage_links():
     html = (STATIC / 'index.html').read_text()
     workspace = (STATIC / 'workspace.js').read_text()
     nav = html.split('id="workspaceStages"', 1)[1].split('</nav>', 1)[0]
-    assert nav.count('<a ') == html.count('data-inventory-route=') == 5
+    assert nav.count('<a ') == nav.count('data-inventory-route=') == 5
     assert re.findall(r'<a id="(\w+)" href="([^"]+)"[^>]*><span[^>]*>([^<]+)', nav) == [
         ('setupNav', '#setup', '接入'), ('inventoryNav', '#inventory', '盘点'),
         ('specNav', '#spec', '文档'), ('designNav', '#design', '设计'),

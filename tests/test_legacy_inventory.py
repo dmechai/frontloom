@@ -57,7 +57,8 @@ def test_rediscovery_deduplicates_candidates_by_route_and_preserves_saved_conten
     service.publish_candidates('legacy', candidates, [], None, deep=True)
     saved = service.project_record('legacy')
     assert len(saved['pages']) == 7
-    assert [page['title'] for page in saved['pages']] == [f'新命名{index}' for index in range(7)]
+    assert [page['title'] for page in saved['pages']] == [f'旧命名{index}' for index in range(7)]
+    assert [page['suggested_title'] for page in saved['pages']] == [f'新命名{index}' for index in range(7)]
     assert all(page['selected'] and page['document'] and page['design_notes'] for page in saved['pages'])
     assert saved['artifacts'] == legacy['artifacts']
 

@@ -14,8 +14,8 @@ from frontloom import app as service
 from frontloom.source_index import Index
 
 
-STAGES = ['/#setup', '/#inventory', '/#spec', '/#design', '/#implementation']
-OLD = ['/', '/#briefs', '/#projectHistory', '/#design-review']
+STAGES = ['/#setup', '/#inventory', '/#spec', '/#design', '/#implementation', '/', '/#design-review']
+OLD = ['/#briefs', '/#projectHistory']
 
 
 def test_repo_legacy_inventory(tmp_path, monkeypatch):
@@ -32,13 +32,13 @@ def test_repo_legacy_inventory(tmp_path, monkeypatch):
     service.save_projects({pid: dict(name='历史盘点', path=str(root), pages=pages, artifacts=[], analysis={})})
     for _ in range(2):
         result = asyncio.run(service.static_candidates(pid))
-        assert {p['path'] for p in result['pages']} == set(STAGES)
-        assert all(p['selected'] for p in result['pages'])
+        assert {p['path'] for p in result['pages'] if p.get('category') == 'page'} == set(STAGES)
+        assert {p['path'] for p in result['pages'] if p['selected']} == set(STAGES)
         archived = result['archived_pages']
-        assert {p['path']: p['merged_into'] for p in archived} == dict(zip(OLD, ['p0', 'p1', 'p0', 'p3']))
+        assert {p['path']: p['merged_into'] for p in archived} == dict(zip(OLD, ['p1', 'p0']))
         assert all(p['selected'] is False and p['discovery'] == 'legacy_excluded' for p in archived)
     sources = service.selected_sources(Index.scan(root), result)
-    assert {p['id'] for p in sources} == {f'p{i}' for i in range(5)}
+    assert {p['id'] for p in sources} == {p['id'] for p in result['pages']}
     for old in archived:
         with pytest.raises(service.HTTPException) as error:
             service.update_page_selection(pid, service.PageSelectionInput(page_ids=[old['id']], selected=True))
@@ -59,8 +59,9 @@ def test_repo_legacy_inventory(tmp_path, monkeypatch):
     if os.getenv('CHROME_BIN') and shutil.which('node'):
         run_chrome()
     saved = service.load_projects()[pid]
-    assert len(saved['pages']) == 5 and len(saved['archived_pages']) == 4
-    for page in saved['pages'] + saved['archived_pages']:
+    originals = [p for p in saved['pages'] if p.get('document_file')]
+    assert len(originals) == 7 and len(saved['archived_pages']) == 2
+    for page in originals + saved['archived_pages']:
         assert page['document'] == Path(page['document_file']).read_text() == f"旧简报 {page['path']}"
 
 
