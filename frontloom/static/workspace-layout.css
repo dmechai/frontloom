@@ -36,7 +36,6 @@ body[data-project-connected=true] #workspace #project .setup-result { order:-1; 
 #workspace #project .setup-current-head { display:flex; align-items:center; gap:8px; }
 #workspace #project .setup-current-head h3 { flex:1; margin:0; min-width:0; }
 #workspace #project #switchProject { flex:none; margin:0; }
-body[data-workspace-home][data-project-connected=true] #workspace #project #switchProject,
 body:not([data-workspace-home])[data-project-connected=true] #workspace #project #switchProject,
 body[data-project-connected=false] #workspace #project #switchProject,
 body[data-project-connected=true] #workspace #project .home-project-status:not(:has(#switchProject)) { display:none; }
@@ -89,7 +88,7 @@ body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace
 body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace #pagesPanel .briefs-main .inventory-board { grid-area:list; }
 body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace #pagesPanel .briefs-main .inventory-handoff { grid-area:actions; position:sticky; bottom:0; z-index:3; padding:12px var(--inset) calc(12px + env(safe-area-inset-bottom)); }
 #workspace #pagesPanel #scanSettings:not([open]) { padding-block:8px; }
-#workspace #pagesPanel #scanSettings summary { margin:0; line-height:26px; min-height:32px; }
+#workspace #pagesPanel #scanSettings summary { margin:0; line-height:26px; min-height:44px; }
 #workspace #pagesPanel #scanSettings:not([open]) summary { font-size:15px; }
 #workspace #pagesPanel .inventory-support .inventory-summary-head h4 { margin:0 0 6px; }
 #workspace #pagesPanel .inventory-support .inventory-summary-head .inventory-summary-part:first-of-type h4 { display:none; }
@@ -211,7 +210,7 @@ body[data-workspace-stage=spec] #workspace #pagesPanel .spec-work-area .spec-rev
   #workspace #project .setup-columns .setup-guide { grid-area:auto; order:1; }
   body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace #pagesPanel .briefs-main { grid-template-columns:minmax(0,1fr); grid-template-areas:'intro' 'steps' 'overview' 'scan' 'list' 'actions' 'rail'; }
   body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace #pagesPanel .briefs-main:has(.inventory-type) { grid-template-areas:'intro' 'scan' 'list' 'actions' 'rail'; gap:8px; }
-  body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace #pagesPanel .briefs-main:has(.inventory-type) #scanSettings:not([open]) { padding-block:4px; }
+  body[data-workspace-stage=inventory]:not([data-source-state=scratch]) #workspace #pagesPanel .briefs-main:has(.inventory-type) #scanSettings:not([open]) { padding-block:0; }
   body:not([data-workspace-home]) #workspace #project .setup-result { display:block; }
 body:not([data-workspace-home]) #workspace #project .setup-result:has(#projectNext:enabled) #projectChecksTitle { display:block; }
 body:not([data-workspace-home]) #workspace #project .setup-result :is(.setup-next,.check-details) { margin:8px 0 0; }
@@ -277,4 +276,7 @@ body:not([data-workspace-home]) #workspace #project .setup-result :is(#projectCo
 
 /* Mobile design-review toolbar spacing and readable status. */
 @media(max-width:700px){#workspace #designPanel #canvasPanel .design-workbar .canvas-controls{gap:6px}#workspace #designPanel .design-review .version-status{font-size:14px;line-height:1.5}}
-#workspace #implementation #sharedPreview{max-height:100px}
+#workspace #implementation #sharedDetails { margin-block:8px; }
+#workspace #implementation #sharedDetails summary { cursor:pointer; color:var(--fl-action); font-weight:600; }
+#workspace #implementation #sharedDetails #sharedPreview { max-height:100px; overflow:auto; margin:6px 0 0; font-size:13px; }
+#workspace #implementation #sharedDetails:not([open]) #sharedPreview { display:none; }

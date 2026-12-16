@@ -110,6 +110,8 @@ function renderTargets(facts) {
   $('targetImpact').hidden = !shared.length;
   $('includeShared').checked = policy === 'include_shared';
   $('pageOnly').checked = policy === 'page_only';
+  const affectedPages = new Set(shared.flatMap(([, owners]) => (inventory.pages || []).filter(page => !pages.includes(page) && (!owners.length || owners.includes(page.id))).map(page => page.id))).size;
+  implementationText('sharedImpactSummary', tr(`影响其他页面 ${affectedPages} 页 · ${shared.length} 个共享文件（展开详情）`, `${affectedPages} other affected pages · ${shared.length} shared files (show details)`));
   implementationText('sharedPreview', impact.join('\n'));
   implementationText('targetSummary', tr(`已选 ${pages.length} 页，预计涉及 ${paths.length} 个文件，其中 ${paths.filter(([, ids]) => ids.length !== 1).length} 个共享。生成不会写入源码。`, `${pages.length} pages, ${paths.length} possible files including ${paths.filter(([, ids]) => ids.length !== 1).length} shared. No source will be written.`));
 }

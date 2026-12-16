@@ -733,7 +733,7 @@
         <h2 id="planCommandTitle" data-en="Generate code proposal">生成代码方案</h2>
         <p id="targetSummary"></p>
         <div id="targetImpact" hidden>
-          <p id="sharedPreview"></p>
+          <details id="sharedDetails" class="shared-impact-details"><summary id="sharedImpactSummary"></summary><p id="sharedPreview"></p></details>
           <label><input type="radio" name="sharedPolicy" id="includeShared" checked><span data-en="Include shared changes; verify compatibility">纳入公共改动，核对未选页面兼容性</span></label>
           <label><input type="radio" name="sharedPolicy" id="pageOnly"><span data-en="Target-only files (may limit fidelity)">仅目标页专属改动（可能无法完整还原）</span></label>
           <button type="button" id="expandTargets" class="quiet" data-en="Adjust selection">返回扩大选择</button>

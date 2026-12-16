@@ -91,7 +91,9 @@ async function exercise(browser,width,height) {
     assert.equal(await checked(),2); assert(await page.isChecked('#pageOnly'));
     await click('targetInvert'); assert.equal(await checked(),1);
     assert.match(await page.innerText('#targetSummary'),/1 个文件/);
-    await click('includeShared'); assert.match(await page.innerText('#sharedPreview'),/页面 1/);
+    await click('includeShared');
+    await click('sharedDetails summary');
+    assert.match(await page.innerText('#sharedPreview'),/页面 1/);
     await click('specNav'); await click('implementationNav'); assert.equal(await checked(),1);
     await click('planGenerate'); await click('interactionAccept');
     await page.waitForSelector('#applyImplementation:enabled');

@@ -66,13 +66,25 @@ async function run(browser,width,height) {
     await snap(name);
   };
   await go('root');await firstScreen(page,'projectNext');
+  assert(await page.locator('#switchProject').isVisible());
   assert(!await page.isVisible('#connectPanel'));
   await click('#setupNav');await page.waitForURL('**#setup');await snap('connected');
-  await click('#switchProject');assert(await page.isVisible('#connectPanel'));
+  assert.equal(await page.locator('#switchProject').isVisible(),false);
+  const contrast=await page.locator('#projectNext').evaluate(el=>{
+    const parse=c=>{const m=c.match(/[\d.]+/g)||[];return m.length>=3?m.slice(0,3).map(Number):[255,255,255]};
+    const lum=c=>{const x=parse(c).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*x[0]+.7152*x[1]+.0722*x[2]};
+    const ratio=(fg,bg)=>{const a=lum(fg),b=lum(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+    const bg=getComputedStyle(el).backgroundColor;
+    return [el,...el.querySelectorAll('span')].map(n=>({text:n.textContent,ratio:ratio(getComputedStyle(n).color,bg),color:getComputedStyle(n).color,bg}));
+  });
+  assert(contrast.every(item=>item.ratio>=4.5),JSON.stringify(contrast));
+  assert(await page.locator('#connectPanel').isVisible());
   await go('setup');await firstScreen(page,'submitProject');await click('#scratchStart');await snap('scratch');
   await page.fill('#scratchTitle','保留草稿');await click('#sourceStart');await click('#scratchStart');
   assert.equal(await page.inputValue('#scratchTitle'),'保留草稿');
   await go('inventory');
+  assert(await page.locator('#scanSettings > summary').evaluate(el=>el.getBoundingClientRect().height>=44));
+  if(width===375) assert(await page.locator('#scanSettings').evaluate(el=>el.getBoundingClientRect().height<=64));
   assert(await page.locator('#scanSettings').evaluate(el=>!el.open));
   await firstScreen(page,'confirmInventoryScope');
   const original={...pages[6],id:'old-root',discovery_exclusion_reason:'默认入口已合并到 /#setup'};
@@ -144,6 +156,11 @@ async function run(browser,width,height) {
   assert.equal(await page.locator('.version-review a[href="#design"]:visible').count(),1);
   assert(!await page.isVisible('#reviewCurrentVersion'));assert(!await page.isVisible('#reviewApprovedVersion'));
   await go('implementation');assert(!await page.isVisible('#implementationReceiptFiles'));
+  assert(await page.locator('#sharedDetails').evaluate(el=>!el.open));
+  assert(await page.locator('#sharedImpactSummary').count()===1);
+  await page.locator('#targetImpact').evaluate(el=>el.hidden=false);
+  await page.locator('#sharedDetails').evaluate(el=>el.open=true);
+  assert(await page.locator('#sharedDetails').evaluate(el=>el.open));
   assert.doesNotMatch(await page.innerText('body'),/8795|工作区指纹|项目 ID/);
   assert(await page.isVisible('#verifyLocally'));
   assert(!await page.locator('#implementationPlanTitle').evaluate(el=>el.matches(':focus')));
