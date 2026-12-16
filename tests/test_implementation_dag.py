@@ -150,6 +150,31 @@ def test_layout_validator_allows_content_sized_responsive_tracks():
     assert result["checked"] == ["style.css"]
 
 
+def test_layout_validator_protects_script_referenced_dom_anchors():
+    before = '<main id="app"><button data-action="save">Save</button></main>'
+    after = '<main id="app"><button>Save</button></main>'
+    context = {"index.html": before, "app.js": "document.querySelector('[data-action=save]').click();"}
+    with pytest.raises(Exception, match="DOM 锚点"):
+        sources.validate_implementation({"index.html": {"before": before, "after": after}}, source_context=context)
+
+
+def test_layout_validator_rejects_new_narrow_generic_container_and_global_layout_rules():
+    cases = [
+        (".container { width: auto; }", ".container { width: 72px; }"),
+        ("", "body { display: grid; grid-template-columns: 1fr 1fr; }")
+    ]
+    for before, after in cases:
+        with pytest.raises(Exception, match="窄固定|全局/通用容器"):
+            sources.validate_implementation({"style.css": {"before": before, "after": after}})
+
+
+def test_layout_validator_allows_scoped_responsive_layout():
+    before = ".recent-projects { grid-template-columns: 1fr; }"
+    after = ".home-page .recent-projects { grid-template-columns: repeat(2, minmax(0, 1fr)); }"
+    result = sources.validate_implementation({"style.css": {"before": before, "after": after}})
+    assert result["checked"] == ["style.css"]
+
+
 def test_source_backed_design_prompt_requires_real_ui_structure():
     from frontloom.design_helpers import design_prompt
     base = {"pages": [{"id": "home", "title": "Home", "path": "/", "document": "Recent projects list"}],

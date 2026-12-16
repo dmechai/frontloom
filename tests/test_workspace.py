@@ -778,6 +778,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("Find and buy", mock_chat.await_args.args[0][1]["content"])
                 self.assertIn("Evidence-based design tokens", mock_chat.await_args.args[0][0]["content"])
                 self.assertIn("Shared component contracts", mock_chat.await_args.args[0][0]["content"])
+                self.assertIn("Source-backed redesign", mock_chat.await_args.args[0][0]["content"])
+                self.assertIn("Do not add an unsupported sidebar", mock_chat.await_args.args[0][0]["content"])
                 self.assertIn("source_evidence_excerpts", mock_chat.await_args.args[0][1]["content"])
                 self.assertIn("<main>Demo</main>", mock_chat.await_args.args[0][1]["content"])
                 after = client.get(f"/api/projects/{project}").json()["pages"][0]["brief_revision"]
@@ -785,6 +787,8 @@ class WorkspaceTests(unittest.TestCase):
                 brief = client.post(f"/api/pages/{project}/{page}/document", json={"language": "zh"})
                 self.assertEqual(brief.status_code, 200)
                 self.assertIn("Simplified Chinese", mock_chat.await_args.args[0][0]["content"])
+                self.assertIn("Source-backed redesign", mock_chat.await_args.args[0][0]["content"])
+                self.assertIn("avatar/notifications", mock_chat.await_args.args[0][0]["content"])
                 page_brief_context = json.loads(mock_chat.await_args.args[0][1]["content"])
                 self.assertEqual(page_brief_context["shared_design_brief"], drafted.json()["design_brief"])
                 prompt = client.post("/api/designs/prompt", json=design).json()["prompt"]

@@ -92,10 +92,72 @@ def implementation_file(root: Path, relative: str) -> Path:
     return path
 
 
+def _html_anchor_values(text: str) -> tuple[set[str], dict[str, set[str]]]:
+    ids: set[str] = set()
+    data: dict[str, set[str]] = {}
+    for tag in re.findall(r"<[^>]+>", text, re.S):
+        for name, _, raw in re.findall(r"([\w:-]+)\s*=\s*([\"'])(.*?)\2", tag, re.S):
+            value = raw.strip()
+            if name.lower() == "id" and value:
+                ids.add(value)
+            elif name.lower().startswith("data-") and value:
+                data.setdefault(name.lower(), set()).add(value)
+    return ids, data
+
+
+def _validate_html_anchor_contract(path: str, before: str, after: str, source_context: dict[str, str] | None) -> None:
+    before_ids, before_data = _html_anchor_values(before)
+    after_ids, after_data = _html_anchor_values(after)
+    context = "\n".join((source_context or {}).values())
+    missing_ids = set()
+    for anchor in before_ids - after_ids:
+        js_ref = re.search(
+            rf"(?:getElementById\s*\(\s*['\"]{re.escape(anchor)}['\"]|querySelector(?:All)?\s*\(\s*['\"][^'\"]*#{re.escape(anchor)}(?:[\s.'\"\\]])?)",
+            context,
+        )
+        structural = re.search(r"(?:^|[-_])(root|app|main|page|workspace|content|inventory|setup)(?:$|[-_])", anchor, re.I)
+        if js_ref or structural:
+            missing_ids.add(anchor)
+    missing_data = []
+    for name, values in before_data.items():
+        for value in values - after_data.get(name, set()):
+            attr = name[5:].replace("-", "_")
+            camel = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), attr)
+            referenced = (re.search(rf"\[\s*{re.escape(name)}(?:\s*=|\s*\])", context, re.I)
+                          or re.search(rf"\bdataset\s*\.\s*{re.escape(camel)}\b", context)
+                          or re.search(rf"\[['\"]{re.escape(attr)}['\"]\]", context))
+            if referenced:
+                missing_data.append(f"{name}={value}")
+    if missing_ids or missing_data:
+        details = []
+        if missing_ids:
+            details.append("id=" + ", ".join(sorted(missing_ids)))
+        if missing_data:
+            details.append("data 属性=" + ", ".join(sorted(missing_data)))
+        raise HTTPException(422, f"{path}: 检测到移除了仍被现有脚本/页面结构依赖的 DOM 锚点（{'；'.join(details)}）；请保留锚点或同步更新所有依赖后重试。")
+
+
+def _layout_risk_rules(css: str) -> list[tuple[str, str]]:
+    risks = []
+    risky_container = re.compile(r"^(?:html|body|main|#app|\.app|\.container|\.workspace|\.page|\.content|\.layout)(?:$|[\s.#:[>+~])", re.I)
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        selector = selector.strip()
+        declarations = body.strip()
+        narrow = re.search(r"(?:width|min-width|max-width|flex-basis)\s*:\s*(?:[1-9]\d?|1[0-5]\d)px\b", declarations, re.I)
+        narrow_track = re.search(r"(?:grid-template-columns|grid-template)\s*:[^;{}]*(?:\b(?:[1-9]\d?|1[0-5]\d)px\b|minmax\(\s*(?:[1-9]\d?|1[0-5]\d)px)", declarations, re.I)
+        layout_declarations = re.findall(r"(?:width|min-width|max-width|flex-basis|grid-template(?:-columns)?|display|position)\s*:\s*[^;]+", declarations, re.I)
+        if (narrow or narrow_track) and re.search(r"(?:main|container|workspace|page|content|layout|inventory|recent|project|list|panel|column)", selector, re.I):
+            risks.append((selector, "主容器/内容区使用过窄固定宽度或轨道: " + ";".join(layout_declarations)))
+        if risky_container.search(selector) and layout_declarations:
+            risks.append((selector, "全局/通用容器规则包含布局属性: " + ";".join(layout_declarations)))
+    return risks
+
+
 def validate_implementation(
     files: dict[str, Any],
     *,
     parse_cache: ExcerptParseCache | None = None,
+    source_context: dict[str, str] | None = None,
 ) -> dict[str, list[str]]:
     checked = []
     skipped = []
@@ -131,6 +193,12 @@ def validate_implementation(
                 compile(text, name, "exec")
             except (SyntaxError, ValueError) as exc:
                 raise HTTPException(422, f"{name}: {exc}. Generate a new proposal.") from exc
+        elif suffix in {".html", ".vue", ".svelte"}:
+            if before is not None:
+                _validate_html_anchor_contract(name, before, text, source_context)
+            if suffix != ".html":
+                skipped.append(name)
+                continue
         elif suffix == ".js" and node:
             for mode in ("module", "commonjs"):
                 try:
@@ -146,18 +214,23 @@ def validate_implementation(
                 diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("SyntaxError:")), "Invalid JavaScript syntax")
                 raise HTTPException(422, f"{name}: {diagnostic}. Generate a new proposal.")
         elif suffix in {".css", ".scss"}:
-            if before is not None:
-                # Catch the narrow fixed tracks that caused cards/text to collapse in shared layouts.
-                def narrow_content_tracks(value: str) -> list[str]:
-                    findings = []
-                    for declaration in re.findall(r"(?:grid-template-columns|grid-template)\s*:\s*([^;{}]+)", value, re.I):
-                        if re.search(r"(?:^|\s)(?:[1-4]\d|\d)px(?:\s|$)", declaration, re.I):
-                            findings.append(declaration.strip())
-                    return findings
-                introduced_tracks = narrow_content_tracks(after)
-                prior_tracks = narrow_content_tracks(before)
-                if any(track not in prior_tracks for track in introduced_tracks):
-                    raise HTTPException(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
+            # New stylesheets are fully evaluated too; otherwise the first shared CSS file could bypass guards.
+            before_risks = set(_layout_risk_rules(before or ""))
+            introduced_risks = [risk for risk in _layout_risk_rules(after) if risk not in before_risks]
+            if introduced_risks:
+                selector, reason = introduced_risks[0]
+                raise HTTPException(422, f"{name}: {reason}（窄固定网格列或主容器轨道，选择器 {selector}），可能挤压本页或误伤其他页面；请改用可收缩的 minmax(0, 1fr)、min-width: 0、内容驱动宽度或页面作用域选择器后重试。")
+            # Backward-compatible concise guard for unclassified fixed tracks.
+            def narrow_content_tracks(value: str) -> list[str]:
+                findings = []
+                for declaration in re.findall(r"(?:grid-template-columns|grid-template)\s*:\s*([^;{}]+)", value, re.I):
+                    if re.search(r"(?:^|\s)(?:[1-4]\d|\d)px(?:\s|$)", declaration, re.I):
+                        findings.append(declaration.strip())
+                return findings
+            introduced_tracks = narrow_content_tracks(after)
+            prior_tracks = narrow_content_tracks(before or "")
+            if any(track not in prior_tracks for track in introduced_tracks):
+                raise HTTPException(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
             if not is_within_parse_limit(text):
                 skipped.append(name)
                 continue
