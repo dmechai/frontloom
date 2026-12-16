@@ -80,6 +80,17 @@ def test_plan_exact_cover_and_retry():
         assert restarted['run_id'] != first['run_id']
         assert restarted['completed'] == first['completed']
         assert wait()['status'] == 'done' and calls == groups[:2] + groups[1:]
+        existing_ids = {item['id'] for item in module.project_record(pid)['artifacts']}
+        rebuilt = client.post(url, json={'selected_page_ids': [p['id'] for p in module.project_record(pid)['pages']], 'regenerate_all': True})
+        assert rebuilt.status_code == 200
+        assert all(not row['skip'] for row in rebuilt.json()['image_plan'])
+        body = {'plan_id': rebuilt.json()['plan_id'], 'selected_page_ids': [p['id'] for p in module.project_record(pid)['pages']]}
+        assert client.post(url + '/run', json=body).status_code == 202
+        assert wait()['status'] == 'done'
+        final_ids = {item['id'] for item in module.project_record(pid)['artifacts']}
+        assert existing_ids <= final_ids
+        assert calls[-6:] == [[page['id']] for page in module.project_record(pid)['pages']]
+
 
 
 def test_reject_unknown_missing_duplicate_and_empty_groups():

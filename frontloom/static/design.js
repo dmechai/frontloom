@@ -1,9 +1,9 @@
 import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=125';
+  button, run, views} from './core.js?v=126';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=125';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=125';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=126';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=126';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -1224,30 +1224,38 @@ function renderCoverage() {
   const busy = ws.generating || ws.watchingPlan?.unknown || ws.submittingPlan || planActive(ws.project?.plan_run);
   views.delivery.implementationText('designBatchFailure', retry && !busy ? batchFailureMessage(ws.project.plan_run) : '');
   $('batchDesign').closest('.design-batch').hidden = pages.length < 2 && !retry;
-  const block = imageBlock(pages) || (!retry && !ws.project?.analysis?.inventory_confirmed ? tr('请先确认页面范围。','Confirm page selection.')
-    : !retry && !missing ? tr('所有页面已有设计稿。','All pages have designs.')
+  const block = imageBlock(pages) || (!ws.project?.analysis?.inventory_confirmed ? tr('请先确认页面范围。','Confirm page selection.')
     : !(views.workspace.serverModelConfigured('image') || relayReady('image')) ? tr('请先配置图片模型。','Configure the image model first.')
     : busy ? tr('正在处理出图任务…','Processing designs…') : '');
+  const missingBlock = block || (ws.project?.analysis?.inventory_confirmed && !retry && !missing ? tr('所有页面已有设计稿。','All pages have designs.') : '');
   $('designBatchHelp').classList.remove('hidden');
-  if (block || ws.submittingPlan || $('designBatchHelp').dataset.blocked) {
-    $('designBatchHelp').textContent = ws.submittingPlan ? tr('正在核查源码与页面版本…','Checking source and page versions…') : block;
-    $('designBatchHelp').dataset.blocked = block || ws.submittingPlan ? '1' : '';
+  if (missingBlock || ws.submittingPlan || $('designBatchHelp').dataset.blocked) {
+    $('designBatchHelp').textContent = ws.submittingPlan ? tr('正在核查源码与页面版本…','Checking source and page versions…') : missingBlock;
+    $('designBatchHelp').dataset.blocked = missingBlock || ws.submittingPlan ? '1' : '';
+
   }
-  $('batchDesign').disabled = Boolean(busy || block);
+  const fullRegen = $('regenerateAllDesigns');
+  fullRegen.hidden = pages.length < 2;
+  fullRegen.disabled = Boolean(busy || block || !pages.length);
+  fullRegen.textContent = ws.submittingPlan === 'regenerate-all'
+    ? tr('正在提交整体重生成…', 'Starting full regeneration…')
+    : tr(`一键重新生成全部设计图（${pages.length}）`, `Regenerate all designs (${pages.length})`);
+  $('batchDesign').disabled = Boolean(busy || missingBlock);
   $('batchDesign').textContent = retry ? tr('重试未完成的图', 'Retry unfinished designs') : tr(`一键生成缺少的 ${missing} 张图`, `Generate ${missing} missing designs`);
 }
-$('batchDesign').onclick = () => run($('batchDesign'), runDesignBatch, $('designBatchHelp'));
-async function runDesignBatch() {
+$('batchDesign').onclick = () => run($('batchDesign'), () => runDesignBatch(false), $('designBatchHelp'));
+$('regenerateAllDesigns').onclick = () => run($('regenerateAllDesigns'), () => runDesignBatch(true), $('designBatchHelp'));
+async function runDesignBatch(regenerateAll = false) {
   const owner = ws.project;
   await persistDesignRules();
   if (owner !== ws.project || ws.submittingPlan || ws.watchingPlan?.unknown || planActive(owner.plan_run)) return;
-  const retry = owner.plan_run?.status === 'failed' && imagePlanFor(owner).length > 0;
+  const retry = !regenerateAll && owner.plan_run?.status === 'failed' && imagePlanFor(owner).length > 0;
   const targets = owner.pages.filter(p => p.selected);
   const feedback = document.body.dataset.workspaceStage === 'inventory' ? $('inventoryHandoffHelp') : $('designBatchHelp');
   if (!(views.workspace.serverModelConfigured('image') || relayReady('image'))) { feedback.textContent = tr('请先配置图片模型，出图建议已保留。', 'Configure the image model first. Your plan is saved.'); return; }
   const reason = imageBlock(targets);
   if (reason) { feedback.textContent = reason; return; }
-  const warning = imageVersionNotice(targets);
+  const warning = [imageVersionNotice(targets), regenerateAll ? tr(`将为 ${targets.length} 个入选页面重新生成设计图，旧版本会保留；过程可在任务进度中取消。`, `Regenerate designs for ${targets.length} selected pages. Existing versions will be kept; cancel from task progress.`) : ''].filter(Boolean).join('\n');
   if (warning && !await frontloomConfirm(warning)) return;
   if (owner !== ws.project || ws.submittingPlan || imageBlock(targets)) return;
   stopPlanWatch();
@@ -1258,7 +1266,7 @@ async function runDesignBatch() {
   try {
     if (!retry) {
       const selected_page_ids = targets.map(p => p.id);
-      const result = await api(`/projects/${enc(owner.id)}/image-plan`, json('POST', {selected_page_ids}));
+      const result = await api(`/projects/${enc(owner.id)}/image-plan`, json('POST', {selected_page_ids, regenerate_all: regenerateAll}));
       if (owner !== ws.project) return;
       Object.assign(a, result);
       owner.plan_run = null;

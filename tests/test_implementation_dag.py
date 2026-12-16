@@ -150,6 +150,19 @@ def test_layout_validator_allows_content_sized_responsive_tracks():
     assert result["checked"] == ["style.css"]
 
 
+def test_layout_validator_rejects_non_body_responsive_narrow_tracks_and_hidden_sidebar_incident():
+    before = "#pagesPanel { display: block; } .briefs-sidebar { display: block; }"
+    cases = [
+        "#pagesPanel { display: grid; grid-template-columns: clamp(10rem, 16%, 13rem) minmax(0, 1fr); }",
+        "#pagesPanel { display: grid; grid-template-columns: 12rem minmax(0, 1fr); }",
+        "#pagesPanel { display: grid; grid-template-columns: 16% minmax(0, 1fr); }",
+        ".workspace-panel { display: grid; grid-template-columns: minmax(8rem, 16%) 1fr; } .briefs-sidebar { display: none; }",
+    ]
+    for after in cases:
+        with pytest.raises(Exception, match="窄|响应式"):
+            sources.validate_implementation({"style.css": {"before": before, "after": after}})
+
+
 def test_layout_validator_protects_script_referenced_dom_anchors():
     before = '<main id="app"><button data-action="save">Save</button></main>'
     after = '<main id="app"><button>Save</button></main>'

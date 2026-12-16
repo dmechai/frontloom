@@ -27,14 +27,27 @@ def test_image_retry_replays_reference_once(status):
         sleep.assert_awaited_once_with(45)
 
 
-@pytest.mark.parametrize('status, attempts', [(502, 2), (503, 2), (504, 2), (400, 1), (401, 1), (403, 1), (429, 1), (500, 1)])
+def test_image_retry_honors_429_cooldown():
+    responses = iter([httpx.Response(429, headers={'Retry-After': '12'}), httpx.Response(200)])
+    with patch.object(httpx.AsyncClient, 'request', side_effect=lambda *args, **kwargs: next(responses)) as request, patch.object(asyncio, 'sleep') as sleep:
+        result = asyncio.run(app.request_design_image('https://example.com/images/generations', json={}))
+    assert result.status_code == 200
+    assert request.await_count == 2
+    sleep.assert_awaited_once_with(12)
+
+
+@pytest.mark.parametrize('status, attempts', [(502, 2), (503, 2), (504, 2), (400, 1), (401, 1), (403, 1), (429, 3), (500, 1)])
 def test_image_retry_limit(status, attempts):
     with patch.object(httpx.AsyncClient, 'request', return_value=httpx.Response(status)) as request, patch.object(asyncio, 'sleep') as sleep:
         diagnostics = {}
         with pytest.raises(app.HTTPException) as error:
             asyncio.run(app.request_design_image('https://example.com/images/generations', json={}, diagnostics=diagnostics))
         assert [row['status'] for row in diagnostics['attempts']] == [status] * attempts
-        assert not re.search(r'HTTP|\d{3}|endpoint', error.value.detail)
+        if status == 429:
+            assert error.value.status_code == 429
+            assert '过于频繁' in error.value.detail
+        else:
+            assert not re.search(r'HTTP|\d{3}|endpoint', error.value.detail)
         assert request.await_count == attempts
         assert sleep.await_count == attempts - 1
 

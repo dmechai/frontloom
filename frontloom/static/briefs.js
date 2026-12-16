@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=125';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=126';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=125';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=126';
 
 const inventoryBriefNotices = new Map();
 
@@ -262,6 +262,7 @@ async function confirmBriefGeneration({isBatch, isRegenerate, targets, unsavedPa
 function renderPageBriefBatch() {
   const missingBtn = $('draftMissingPageBriefs');
   const regenBtn = $('regenerateAllPageBriefs');
+  const approveBtn = $('approveAllPageBriefs');
   const retry = $('specRetryBatch');
   const sourceRecovery = $('specSourceRecoveryLink');
   const {selected, missing, saved, eligible, eligibleAll} = specBatchPages();
@@ -285,6 +286,14 @@ function renderPageBriefBatch() {
     ? tr(`正在生成（${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal}）`, `Generating (${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal})`)
     : tr(`批量生成 ${missing.length} 份缺失简报`, `Draft ${missing.length} missing briefs`));
 
+  if (approveBtn) {
+    const approvable = selected.filter(page => page.document?.trim());
+    approveBtn.hidden = selected.length <= 1 || !approvable.length;
+    approveBtn.disabled = Boolean(blocked || !approvable.length);
+    views.delivery.implementationText(approveBtn.id, ws.pageBriefBatchMode === 'approve'
+      ? tr(`正在确认（${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal}）`, `Approving (${ws.pageBriefBatchCompleted}/${ws.pageBriefBatchTotal})`)
+      : tr(`一键批准全部文稿（${approvable.length}）`, `Approve all briefs (${approvable.length})`));
+  }
   if (regenBtn) {
     regenBtn.hidden = selectedCount <= 1 || (!saved.length && !runningAll) || runningMissing;
     regenBtn.disabled = Boolean(blocked || !eligibleAll.length || !textReady || !sharedReady);
@@ -512,6 +521,56 @@ async function draftSpecBatch(scope, failedOnly, control) {
 }
 $('draftMissingPageBriefs').onclick = event => draftSpecBatch('missing', false, event.currentTarget);
 if ($('regenerateAllPageBriefs')) $('regenerateAllPageBriefs').onclick = event => draftSpecBatch('all', false, event.currentTarget);
+$('approveAllPageBriefs').onclick = async event => {
+  const owner = ws.project;
+  const control = event.currentTarget;
+  if (!owner || control.disabled || ws.pageBriefBatchBusy || ws.briefWrite) return;
+  const targets = owner.pages.filter(page => page.selected && page.document?.trim());
+  const drafts = targets.filter(page => briefDrafts.has(briefKey(owner.id, page.id)));
+  const skipped = owner.pages.filter(page => page.selected && !page.document?.trim());
+  if (!targets.length || drafts.length) {
+    notice($('briefsBatchOutcome'), drafts.length
+      ? tr(`有 ${drafts.length} 份文稿存在未保存修改，请逐份保存或撤销后再试。`, `${drafts.length} brief(s) have unsaved edits. Save or discard them individually first.`)
+      : tr('没有可批准的已生成文稿。', 'There are no generated briefs to approve.'));
+    $('briefsBatchOutcome').hidden = false;
+    return;
+  }
+  if (!await frontloomConfirm(tr(`将确认并保存 ${targets.length} 份已生成文稿；跳过 ${skipped.length} 个缺稿页面。`, `Confirm and save ${targets.length} generated briefs; skip ${skipped.length} pages without briefs.`)) || ws.project !== owner) return;
+  ws.pageBriefBatchBusy = true;
+  ws.pageBriefBatchMode = 'approve';
+  ws.pageBriefBatchCompleted = 0;
+  ws.pageBriefBatchTotal = targets.length;
+  const report = new Map();
+  pageBriefBatchReports.set(owner.id, report);
+  views.workspace.renderAvailability();
+  try {
+    for (const page of targets) {
+      if (ws.project !== owner) break;
+      try {
+        const expected = pageBases.get(briefKey(owner.id, page.id)) ?? page.document ?? '';
+        const result = await api(`/pages/${enc(owner.id)}/${enc(page.id)}`, json('PATCH', {document: page.document, expected_document: expected}));
+        Object.assign(page, result, {selected: page.selected});
+        report.set(page.id, {title: page.title, state: 'saved', detail: tr('已批准并保存', 'Approved and saved')});
+      } catch (error) {
+        report.set(page.id, {title: page.title, state: 'failed', reason: userError(error)});
+        if (error.status === 409) break;
+      }
+      ws.pageBriefBatchCompleted++;
+      localSpec(owner.id, 'report', [...report]);
+      views.workspace.renderAvailability();
+    }
+    const failed = [...report.values()].filter(item => item.state === 'failed').length;
+    const success = [...report.values()].filter(item => item.state === 'saved').length;
+    const skippedCount = skipped.length + targets.length - report.size;
+    notice($('briefsBatchOutcome'), tr(`已批准并保存 ${success} 份；失败 ${failed} 份；跳过 ${skippedCount} 个缺稿页面。`, `Approved and saved ${success}; ${failed} failed; skipped ${skippedCount} pages without briefs.`));
+    $('briefsBatchOutcome').hidden = false;
+  } finally {
+    ws.pageBriefBatchBusy = false;
+    ws.pageBriefBatchMode = '';
+    renderPageBriefBatch();
+    views.workspace.renderAvailability();
+  }
+};
 $('specRetryBatch').onclick = event => draftSpecBatch(ws.pageBriefBatchOptions?.scope || 'missing', true, event.currentTarget);
 function renderPages() {
   const area = $('pageList');

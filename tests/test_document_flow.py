@@ -111,6 +111,8 @@ def test_docs_controls_and_versions():
     assert html.count('id="draftSharedDesignBrief"') == 1
     assert html.count('id="draftMissingPageBriefs"') == 1
     assert html.count('id="regenerateAllPageBriefs"') == 1
+    assert html.count('id="approveAllPageBriefs"') == 1
+    assert html.count('id="regenerateAllDesigns"') == 1
     assert html.index('id="draftSharedDesignBrief"') < html.index('spec-refinement')
     assert html.count('id="applyImplementation"') == 1
     assert html.count('id="deployImplementation"') == 1
@@ -121,11 +123,16 @@ def test_docs_controls_and_versions():
     versions = set()
     for file in resources:
         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
-    assert versions == {'125'}
+    assert versions == {'126'}
     assert html.count('id="openDeployment"') == 1
     assert html.count('>部署并刷新</button>') == 1
     assert 'deploymentDiagnostics' not in html
-    assert html.count('id="batchDesign"') == 1 and 'id="arrangeImages"' not in html
+    assert html.count('id="batchDesign"') == 1 and html.count('id="regenerateAllDesigns"') == 1 and 'id="arrangeImages"' not in html
+    design_script = (static / 'design.js').read_text()
+    assert "regenerate_all: regenerateAll" in design_script
+    assert "旧版本会保留" in design_script
+    briefs_script = (static / 'briefs.js').read_text()
+    assert "expected_document: expected" in briefs_script
     subprocess.run(['node', str(Path(__file__).with_name('design-batch-queue.cjs'))], check=True, timeout=10)
     assert '#designQueueTargets:empty { display: none; }' in (static / 'style.css').read_text()
     assert html.count('id="returnToDraft"') == 1

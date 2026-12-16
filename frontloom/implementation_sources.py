@@ -140,14 +140,22 @@ def _validate_html_anchor_contract(path: str, before: str, after: str, source_co
 def _layout_risk_rules(css: str) -> list[tuple[str, str]]:
     risks = []
     risky_container = re.compile(r"^(?:html|body|main|#app|\.app|\.container|\.workspace|\.page|\.content|\.layout)(?:$|[\s.#:[>+~])", re.I)
+    page_container = re.compile(r"(?:main|container|workspace|page|content|layout|inventory|recent|project|list|panel|column)", re.I)
+    narrow_relative = re.compile(r"(?:\d+(?:\.\d+)?%|\b(?:[1-9]|1\d|20)(?:\.\d+)?rem\b|clamp\([^)]*(?:%|rem)[^)]*\))", re.I)
+    hidden_sidebar = re.compile(r"(?:sidebar|side[-_]?nav|briefs-sidebar)[^{]*\{[^}]*display\s*:\s*none", re.I)
+    has_hidden_sidebar = bool(hidden_sidebar.search(css))
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         selector = selector.strip()
         declarations = body.strip()
         narrow = re.search(r"(?:width|min-width|max-width|flex-basis)\s*:\s*(?:[1-9]\d?|1[0-5]\d)px\b", declarations, re.I)
         narrow_track = re.search(r"(?:grid-template-columns|grid-template)\s*:[^;{}]*(?:\b(?:[1-9]\d?|1[0-5]\d)px\b|minmax\(\s*(?:[1-9]\d?|1[0-5]\d)px)", declarations, re.I)
+        grid_tracks = re.search(r"grid-template-columns\s*:\s*([^;{}]+)", declarations, re.I)
+        relative_track = bool(grid_tracks and narrow_relative.search(grid_tracks.group(1)) and re.search(r"\b(?:fr|minmax|clamp)\b", grid_tracks.group(1), re.I))
         layout_declarations = re.findall(r"(?:width|min-width|max-width|flex-basis|grid-template(?:-columns)?|display|position)\s*:\s*[^;]+", declarations, re.I)
-        if (narrow or narrow_track) and re.search(r"(?:main|container|workspace|page|content|layout|inventory|recent|project|list|panel|column)", selector, re.I):
-            risks.append((selector, "主容器/内容区使用过窄固定宽度或轨道: " + ";".join(layout_declarations)))
+        if (narrow or narrow_track or relative_track) and page_container.search(selector):
+            risks.append((selector, "主容器/内容区使用过窄固定宽度或响应式窄轨道: " + ";".join(layout_declarations)))
+        if has_hidden_sidebar and relative_track and page_container.search(selector):
+            risks.append((selector, "侧栏隐藏时仍保留窄网格占位: " + ";".join(layout_declarations)))
         if risky_container.search(selector) and layout_declarations:
             risks.append((selector, "全局/通用容器规则包含布局属性: " + ";".join(layout_declarations)))
     return risks

@@ -295,6 +295,7 @@ class InventoryScopeInput(BaseModel):
     scope: Literal['full', 'single'] = 'full'
     instructions: str = Field(default='', max_length=10000)
     selected_page_ids: list[str] = Field(min_length=1, max_length=50)
+    regenerate_all: bool = False
 
 
 class PageSelectionInput(BaseModel):
@@ -1832,8 +1833,9 @@ def arrange_images(project_id: str, payload: InventoryScopeInput):
             or has_active_page_brief_jobs(project_id)):
         raise HTTPException(409, '请先确认多页范围，并等待当前出图或简报任务完成。')
     for row in plan:
-        row['skip'] = any(a['page_id'] in row['page_ids'] for a in project.get('artifacts', []))
-    analysis.update(image_plan=plan, plan_id=uuid4().hex, plan_version=plan_version(project))
+        row['skip'] = not payload.regenerate_all and any(a['page_id'] in row['page_ids'] for a in project.get('artifacts', []))
+    analysis.update(image_plan=plan, image_plan_regenerate_all=payload.regenerate_all,
+                    plan_id=uuid4().hex, plan_version=plan_version(project))
     store(project_id, {'analysis': analysis, 'plan_run': None})
     return {k: analysis[k] for k in ('plan_id', 'image_plan', 'plan_version')}
 
@@ -1935,7 +1937,8 @@ def start_checked_plan(project_id, payload, request, snapshot, fingerprint):
     run = dict(plan_id=payload.plan_id, run_id=uuid4().hex, source_version=fingerprint, rules_version=rules_version,
                shared_version=shared_version, page_versions=versions,
                status='preparing', step='start', page_id=None, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS,
-               failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run))
+               failure_reason='', errors={}, total=len(plan), current=0,
+               regenerate_all=bool(analysis.get('image_plan_regenerate_all')), completed=plan_completed(project_id, project, plan, run))
     store(project_id, {'plan_run': run})
     jobs.start(plan_jobs, job_key(project_id), execute_image_plan(project_id, plan, run, request, payload))
     return run
@@ -2904,12 +2907,12 @@ def image_retry_delay(response):
 
 
 async def request_design_image(url: str, *, diagnostics=None, **kwargs: Any) -> httpx.Response:
-    transient = {502, 503, 504}
+    transient = {429, 502, 503, 504}
     attempts = []
     if diagnostics is not None:
         prepared = httpx.Request('POST', url, **kwargs)
         diagnostics.update(request_bytes=int(prepared.headers.get('content-length', 0)), attempts=attempts)
-    for number in range(2):
+    for number in range(3):
         started = time.monotonic()
         attempt = {'attempt': number + 1, 'status': None}
         attempts.append(attempt)
@@ -2920,10 +2923,12 @@ async def request_design_image(url: str, *, diagnostics=None, **kwargs: Any) -> 
             raise HTTPException(exc.status_code, '图片模型连接失败，请检查模型设置或稍后重试。') from exc
         finally:
             attempt['elapsed_ms'] = round((time.monotonic() - started) * 1000)
-        if number and status >= 400:
+        if number > 0 and status >= 400 and status != 429:
             reason = '暂无可用账号' if 'no available compatible accounts' in response.text.lower() else '服务暂时不可用'
             raise HTTPException(504 if status == 504 else 502, f'图片模型{reason}，自动重试未成功，请稍后再试。')
-        if status not in transient:
+        if number == 2 and status == 429:
+            raise HTTPException(429, '图片模型请求过于频繁，请稍后重试或核对账户额度。')
+        if status not in transient or (status != 429 and number >= 1):
             break
         attempt['wait_seconds'] = image_retry_delay(response)
         await asyncio.sleep(attempt['wait_seconds'])
@@ -3076,9 +3081,13 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     shared = (project.get('analysis') or {}).get('design_brief', '')
     artifact_records = [{**artifact, 'page_id': pid, 'brief_revision': brief_revision(members[pid], shared)} for pid in linked_page_ids]
     project['artifacts'] = (project.get('artifacts') or []) + artifact_records
-    retired = retire_artifacts(project_id, project, linked_page_ids)
+    context = plan_step_context.get()
+    if context and context[1].get('regenerate_all'):
+        retired = []
+    else:
+        retired = retire_artifacts(project_id, project, linked_page_ids)
     updates = {"artifacts": project['artifacts']}
-    if context := plan_step_context.get():
+    if context:
         check_plan_write(project_id)
         _, run, _ = context
         run['completed'][str(run['current'] - 1)] = artifact_id
