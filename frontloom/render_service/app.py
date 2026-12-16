@@ -115,6 +115,15 @@ async def _inspect_page(page, url: str, width: int, height: int, stage='') -> di
       const gridColumns = parentStyle?.display.includes('grid') ? parentStyle.gridTemplateColumns : '';
       const hasText = !!(primary?.innerText || '').trim();
       const controls = [...document.querySelectorAll('button,a[href],input,select,textarea,[role=button]')].filter(visible);
+      // 只记录异常元素和近邻容器的短标识，不传正文、属性值或整棵 DOM。
+      const anchors=new Set();
+      function locate(el){
+        for(let depth=0; el && depth<3 && anchors.size<16; depth++,el=el.parentElement){
+          for(const name of ['#'+el.id,...Array.from(el.classList).slice(0,4).map(c=>'.'+c)]){
+            if(anchors.size<16 && /^[.#][a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(name)) anchors.add(name);
+          }
+        }
+      }
       const narrowText=[];
       const walker=document.createTreeWalker(primary || document.body, NodeFilter.SHOW_TEXT);
       while(walker.nextNode()){
@@ -126,11 +135,11 @@ async def _inspect_page(page, url: str, width: int, height: int, stage='') -> di
         const font=parseFloat(getComputedStyle(node.parentElement).fontSize)||16;
         if(rects.some(box=>box.width<font*1.45 && box.height>font*4) ||
             (rects.length>=6 && rects.every(box=>box.width<font*1.45) &&
-             node.parentElement.getBoundingClientRect().height>font*4)) narrowText.push(value.slice(0,40));
+             node.parentElement.getBoundingClientRect().height>font*4)) { narrowText.push(value.slice(0,40)); locate(node.parentElement); }
       }
       const collapsed=[...(primary || document.body).querySelectorAll('section,article,form,[role=region]')]
         .filter(el=>visible(el) && (el.getBoundingClientRect().width<2 || el.getBoundingClientRect().height<2))
-        .map(el=>el.tagName.toLowerCase()).slice(0,8);
+        .slice(0,8).map(el=>{ locate(el); return el.tagName.toLowerCase(); });
       const blocked=[];
       for(const el of controls){ const b=el.getBoundingClientRect();
         if(el.matches(':disabled') || el.closest('[inert]') || b.bottom<=0||b.top>=vh||b.right<=0||b.left>=vw) continue;
@@ -143,18 +152,29 @@ async def _inspect_page(page, url: str, width: int, height: int, stage='') -> di
         if(right<=left || bottom<=top) continue;
         const x=(left+right)/2, y=(top+bottom)/2;
         const hit=document.elementFromPoint(x,y);
-        if(hit && hit!==el && !el.contains(hit)) blocked.push((el.innerText||el.getAttribute('aria-label')||el.tagName).slice(0,60));
+        if(hit && hit!==el && !el.contains(hit)) {
+          blocked.push((el.innerText||el.getAttribute('aria-label')||el.tagName).slice(0,60));
+          locate(el); locate(hit);
+        }
       }
       const available = parent?.getBoundingClientRect();
       const narrow=!!(r && hasText && ((r.width < vw*.35 && (vw-r.right) > vw*.35 && r.left < vw*.1) ||
         (primary===stageMain && r.width<available.width*.35 && available.right-r.right>available.width*.35 &&
           ![...parent.children].some(el=>el!==primary && visible(el) && el.getBoundingClientRect().left>=r.right))));
       const overflow=document.documentElement.scrollWidth > vw+2 || document.body.scrollWidth > vw+2;
+      if(narrow) locate(primary);
+      if(overflow){
+        for(const el of document.body.querySelectorAll('*')){
+          if(anchors.size>=16) break;
+          if(el.getBoundingClientRect().right>vw+2 && visible(el)) locate(el);
+        }
+      }
+      if(!anchors.size) locate(primary);
       const visibleText=(document.body.innerText||'').trim();
       return {viewport:{width:vw,height:vh}, title:document.title, bodyTextLength:visibleText.length,
         primary: r ? {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)} : null,
         controls:controls.length, regions:document.querySelectorAll('main,section,article,aside,nav').length,
-        gridColumns, horizontalOverflow:overflow, narrowPrimary:narrow, narrowText:narrowText.slice(0,8), collapsedElements:collapsed,
+        repairAnchors:[...anchors], gridColumns, horizontalOverflow:overflow, narrowPrimary:narrow, narrowText:narrowText.slice(0,8), collapsedElements:collapsed,
         blockedControls:blocked.slice(0,12), emptyPage:visibleText.length===0, pageWidth:document.documentElement.scrollWidth};
     }""") | {"pageErrors": errors}
 
@@ -291,7 +311,7 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(503, f"浏览器体检暂不可用（{type(exc).__name__}），未放行写回或发布。") from exc
+            raise HTTPException(503, '浏览器体检暂不可用，未放行写回或发布。') from exc
         finally:
             if runner:
                 await runner.cleanup()

@@ -290,6 +290,11 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
                 issues = await compare(channel, reference, rows, regression, title)
         geometry = {str(w): {k: r[k] for k in ('controls', 'regions', 'pageWidth', 'primary')}
                     for w, r in rows.items()}
+        for width in {item['width'] for item in issues}:
+            hints = rows.get(width, {}).get('repairAnchors')
+            if isinstance(hints, list):
+                geometry[str(width)]['anchors'] = [s for s in hints[:16] if isinstance(s, str)
+                    and re.fullmatch(r'[.#][a-zA-Z_][a-zA-Z0-9_-]{0,63}', s)]
         pages.append(dict(page_id=page_id, title=title, entry=entry, regression=regression, images=refs,
                           issues=issues, geometry=geometry, **outcome(issues)))
         progress.update(pages=list(pages), completed=len(pages), version=version)

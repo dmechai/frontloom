@@ -31,6 +31,12 @@ const { chromium } = require('playwright');
       main { min-width:0; padding:12px }
     </style><div class="layout"><aside>Hidden sidebar</aside><main><h1>Source inventory</h1><p>Page content should use the available width.</p><button>Continue</button></main></div>`);
     const incident = await measure();
+    // 执行独立体检服务的实际定位逻辑，不再复制一份选择器采集规则。
+    const service = require('node:fs').readFileSync(require('node:path').join(__dirname, '../frontloom/render_service/app.py'), 'utf8');
+    const inspect = service.match(/return await page\.evaluate\("""([\s\S]*?)"""\)/)[1];
+    const result = await page.evaluate(`(${inspect})()`);
+    assert.equal(result.narrowPrimary, true);
+    assert.deepEqual(result.repairAnchors, ['.layout']);
     assert.ok(incident.width < 180, `expected narrow 16% column, got ${incident.width}`);
     assert.equal(incident.incident, true, '16% content column with a large adjacent blank must hard-fail');
     assert.equal(incident.overflow, false);

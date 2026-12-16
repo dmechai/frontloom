@@ -5,6 +5,7 @@ from pathlib import Path
 from hashlib import sha256
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -183,6 +184,114 @@ def test_retry_progress_images_and_stop(site, monkeypatch):
         with pytest.raises(HTTPException):
             app.logged_apply('demo', app.ApplyImplementationInput(token=result['proposal']['token']), None)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('manual', [False, True])
+@pytest.mark.parametrize('count', [300, 850])
+def test_large_repair_relay_and_lossless_write(site, monkeypatch, manual, count):
+    # 覆盖旧阈值两侧的单行文件；首尾和无关区也有同类宽度声明。
+    _, key, root, _, _, _, changes, coverage, *_ = site
+    css_noise = ''.join(f'.unrelated{i}{{width:87%}}' for i in range(count))
+    html_noise = ''.join(f'<i class="unrelated{i}">保留</i>' for i in range(count))
+    # 首行保留文件头，正文压成单行，避免盘点器按构建产物排除。
+    css = ('/* site */\n.headMarker{width:10%}' + css_noise + '@media(max-width:500px){.invoice-pane{width:16%}}'
+           + css_noise + '.tailMarker{width:5%}')
+    html = ('<!doctype html>\n<html><head></head><body id="headMarker">' + html_noise + '<main class="invoice-pane">内容</main>'
+            + html_noise + '<div id="tailMarker"></div></body></html>')
+    for name, text in [('style.css', css), ('index.html', html)]:
+        assert (len(text) < 24000) == (count == 300)
+        original = text.replace('保留', '原文').replace('16%', '80%').encode()
+        (root / name).write_bytes(original)
+        changes[name] = dict(before=sha256(original).hexdigest(), after=text)
+    coverage[0]['files'] = 'style.css, index.html'
+    checker = render_gate.check_files
+
+    def inspect(files, entries, **kwargs):
+        result = checker(files, entries, **kwargs)
+        if '16%' in files['style.css'] and '100%' not in files['style.css']:
+            result['issues'] = [dict(entry='index.html', kind='narrow_primary', viewport=dict(width=390))]
+            for row in result['checked']:
+                row['repairAnchors'] = ['.invoice-pane' if row['viewport']['width'] == 390 else '.headMarker']
+        return result
+
+    requests = []
+    async def relay(url, headers, payload, protocol):
+        requests.append(payload)
+        rules = [dict(page_id='home', file=name, selector='.invoice-pane', properties={'width': '100%'})
+                 for name in changes]
+        answer = json.dumps(rules) if len(requests) == 1 else response()
+        return httpx.Response(200, extensions={'frontloom_streamed_text': answer})
+
+    channel = ('https://fixture.invalid', 'fixture', 'fixture', 'openai')
+    monkeypatch.setattr(app, 'channel', lambda *a: channel)
+    monkeypatch.setattr(app, 'relay_chat_with_retries', relay)
+    monkeypatch.setattr(render_gate, 'check_files', inspect)
+    files, report = asyncio.run(repair.check(*site[:8], channel, *site[9:], auto=not manual))
+    proposal(site, files, report)
+    if manual:
+        assert not requests and report['status'] == 'layout'
+
+        async def retry():
+            await app.repair_page('demo', None, app.PageRepairInput(token='token', page_id='home'))
+            await app.implementation_jobs[app.implementation_job_key('demo')]
+        asyncio.run(retry())
+    assert len(requests) == 2
+    wire = requests[0]['messages'][-1]['content'][0]['text']
+    data = json.loads(wire)
+    assert set(data['sources']) == set(changes)
+    for parts in data['sources'].values():
+        assert len(json.dumps(parts, ensure_ascii=False).encode()) <= 1800
+        assert 'invoice-pane' in str(parts)
+    assert '16%' in wire and '@media' in wire
+    assert not any(marker in wire for marker in ('unrelated', 'headMarker', 'tailMarker', '保留'))
+    plan = json.loads(key.read_text())
+    assert plan['render_check']['status'] == 'passed'
+    assert plan['render_check']['rounds'] == int(not manual)
+    app.logged_apply('demo', app.ApplyImplementationInput(token=plan['token']), None)
+    addition = '\n.invoice-pane { width: 100%; }\n'
+    assert (root / 'style.css').read_bytes() == (css + addition).encode()
+    assert (root / 'index.html').read_bytes() == html.replace('</head>', '<style>' + addition + '</style></head>').encode()
+    assert changes['style.css']['after'] == css and changes['index.html']['after'] == html
+
+
+def test_shared_repair_slices_do_not_authorize_another_page():
+    files = {'shared.css': dict(after='.leftPane{width:16%}.rightPane{width:16%}' * 500)}
+    targets = {pid: dict(entry=pid + '.html', issues=[gate.issue('narrow_primary', 390)],
+                         geometry={'390': dict(anchors=['.' + pid + 'Pane'])}) for pid in ('left', 'right')}
+    sources, visible = repair.repair_context.excerpts(files, {p: list(files) for p in targets}, targets)
+    assert len(json.dumps(sources['shared.css']).encode()) <= 1800
+    assert visible['left']['shared.css'] == {'.leftPane'}
+    with pytest.raises(ValueError):
+        repair.apply_rules(files, visible, targets, [dict(page_id='left', file='shared.css',
+            selector='.rightPane', properties={'width': '100%'})], False)
+
+
+def test_workspace_repair_filters_stage_breakpoint_and_caps_serialized_bytes():
+    text = ('.other{width:16%}' * 900 + '@media(min-width:900px){.target{width:87%}}'
+            + 'body[data-workspace-stage="design"] .target{width:55%}'
+            + ''.join(f'.target .part{i}{{width:16%;font-family:"{"汉" * 65}"}}' for i in range(100)))
+    page = dict(entry='index.html#inventory', issues=[gate.issue('narrow_primary', 390)],
+                geometry={'390': dict(anchors=['.target'])})
+    files = {'style.css': dict(after=text)}
+    sources, visible = repair.repair_context.excerpts(files, {'p': list(files)}, {'p': page})
+    wire = json.dumps(sources['style.css'], ensure_ascii=False)
+    assert 1200 < len(wire.encode()) <= 1800 and '.target' in wire
+    assert not any(marker in wire for marker in ('.other', '87%', '55%'))
+    result = repair.apply_rules(files, visible, {'p': page}, [dict(page_id='p', file='style.css',
+        selector='.target', properties={'width': '100%'})], True)
+    assert result['style.css']['after'].startswith(text + '\nbody[data-workspace-stage="inventory"]')
+    many = {f'{i}.css': files['style.css'] for i in range(10)}
+    with pytest.raises(ValueError):
+        repair.repair_context.excerpts(many, {'p': list(many)}, {'p': page})
+
+
+def test_unrelated_large_file_never_falls_back_to_full_source(site, monkeypatch):
+    site[6]['style.css']['after'] = '.irrelevant{color:red}' * 800
+    chat = AsyncMock(return_value=response('swapped'))
+    monkeypatch.setattr(app, 'chat_with_channel', chat)
+    files, report = asyncio.run(repair.check(*site))
+    assert chat.await_count == 1 and files == site[6]
+    assert report['status'] == 'design' and 'irrelevant' not in report['stop_reason']
 
 
 def test_running_stop_ignores_late_result(site, monkeypatch):
