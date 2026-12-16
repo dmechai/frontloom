@@ -20,14 +20,21 @@ async function exercise(browser,width,height) {
   page.on('pageerror', e=>errors.push(e.stack));
   page.on('console', m=>{if(m.type()==='error') errors.push(m.text());});
   page.on('response', r=>{if(r.status()>=400) errors.push(r.url());});
-  let status = 'idle', release;
+  let status = 'idle', release, eligibilityPages = pages;
   const hold = new Promise(resolve => {release = resolve;});
   await page.route('**/*', async route=>{
     const req=route.request(), url=new URL(req.url()), name=url.pathname;
     if (name==='/' || name.startsWith('/static/')) return route.fulfill({path:path.join(__dirname,'../frontloom/static',name==='/'?'index.html':name.slice(8))});
     if(name.startsWith('/api/artifacts/')) return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'});
     let json = name==='/api/projects'?[]:{ai_configured:true};
-    if(name.endsWith('/eligibility')) json={pages:pages.map((p,i)=>({...p,page_id:p.id,can_generate:i<3,reasons:i<3?[]:[['design_not_approved','brief_missing_or_stale','source_unreadable'][i-3]]})),file_owners:{'global.css':name.includes('/global/')?[]:['p0','p1','p2'],'pair.css':['p0','p1'],'a.html':['p0'],'b.html':['p1'],'c.html':['p2']}};
+    if(name.endsWith('/eligibility')) {
+      const all = eligibilityPages !== pages;
+      json = {
+        pages: eligibilityPages.map(({id,title,path},i)=>({page_id:id,title,path,can_generate:i<3,
+          reasons:i<3?[]:[['design_not_approved','brief_missing_or_stale','source_unreadable'][i-3] || 'not_selected']})),
+        file_owners: {'global.css':all?[]:['p0','p1','p2'],'pair.css':['p0','p1'],'a.html':['p0'],'b.html':['p1'],'c.html':['p2']},
+      };
+    }
     if(name.endsWith('/jobs')) {
       if(req.method()==='POST') {
         jobs.push(req.postDataJSON());
@@ -104,16 +111,37 @@ async function exercise(browser,width,height) {
     await firstScreen(page, 'planGenerate');
     await check();
     const checkImpact = async expected => {
-      assert.equal(await page.locator('#sharedDetails').evaluate(el=>el.open), false);
-      assert((await page.innerText('#sharedImpactSummary')).includes(`影响其他页面 ${expected.length} 页`));
+      const counts = Object.entries(expected).map(([type,names])=>`${names.length} 个${type}`);
+      const summary = counts.length ? `另影响 ${counts.join('、')}` : '未影响其他页面或子项';
+      const checkAction = async text => {
+        await page.locator(`#sharedImpactAction:text-is("${text}")`).waitFor();
+        assert.equal(await page.innerText('#sharedImpactText'), `${summary} · 2 个共享文件`);
+        assert(await page.locator('#sharedImpactSummary').evaluate(el=>{
+          const style = getComputedStyle(el), arrow = getComputedStyle(el,'::after');
+          const action = el.lastElementChild.getBoundingClientRect(), box = el.getBoundingClientRect();
+          return style.display==='flex' && style.flexWrap==='nowrap' && style.alignItems==='center' &&
+            arrow.content!=='none' && parseFloat(arrow.width)>0 && action.right+parseFloat(arrow.width)<=box.right &&
+            Math.abs(action.top+action.height/2-box.top-box.height/2)<1 && el.scrollWidth<=el.clientWidth;
+        }));
+        await check();
+      };
+      await checkAction('展开详情');
       await click('sharedDetails summary');
+      await checkAction('收起详情');
       const detail = await page.innerText('#sharedPreview');
-      assert.deepEqual([...new Set(detail.match(/页面 \d+/g) || [])].sort(), expected);
-      if (!expected.length) assert.equal(detail.match(/目标内共享/g)?.length, 2);
-      await check();
+      const groups = {};
+      for (const [,type,names] of detail.matchAll(/^(页面|弹窗|状态)：(.+)$/gm)) {
+        groups[type] = [...new Set([...(groups[type] || []), ...names.split('、')])];
+      }
+      assert.deepEqual(groups, expected);
+      if (!counts.length) assert.equal(detail.match(/目标内共享/g)?.length, 2);
+      if (counts.length && !expected.页面) assert.doesNotMatch(detail,/页/);
       await click('sharedDetails summary');
+      await checkAction('展开详情');
     };
-    await checkImpact([]);
+    await checkImpact({});
+    await boxes.nth(1).uncheck();
+    await checkImpact({页面:['页面 1']});
     await click('targetClear'); assert.equal(await checked(),0); assert(await page.isDisabled('#planGenerate'));
     await boxes.first().check(); await click('targetInvert'); assert.equal(await checked(),2);
     await click('pageOnly'); await click('planGenerate'); await click('interactionAccept');
@@ -124,7 +152,7 @@ async function exercise(browser,width,height) {
     await click('targetInvert'); assert.equal(await checked(),1);
     assert.match(await page.innerText('#targetSummary'),/1 个文件/);
     await click('includeShared');
-    await checkImpact(['页面 1','页面 2']);
+    await checkImpact({页面:['页面 1','页面 2']});
     await click('specNav'); await click('implementationNav'); assert.equal(await checked(),1);
     await click('planGenerate'); await click('interactionAccept');
     await page.waitForSelector('#applyImplementation:enabled');
@@ -146,9 +174,17 @@ async function exercise(browser,width,height) {
     await page.evaluate(data=>openProject(data),{...fixture,write_receipt:receipt,deployment:{...fixture.deployment,enabled:true}});
     await page.waitForSelector('#writeOutcome'); await verify();
     status='idle';
-    await page.evaluate(data=>openProject(data),{...fixture,id:'global'});
-    await page.waitForSelector('#planGenerate:enabled');
-    await checkImpact(['页面 3','页面 4','页面 5']);
+    const children = ['dialog','state'].flatMap((category,k)=>Array.from({length:10+k},(_,i)=>({
+      id:category+i, category, title:(k?'状态':'弹窗')+i, path:`/#${category}${i}`, selected:false,
+    })));
+    const childGroups = {弹窗:children.slice(0,10).map(p=>p.title), 状态:children.slice(10).map(p=>p.title)};
+    for (const mixed of [true,false]) {
+      eligibilityPages = [...pages.slice(0,mixed?6:3),...children];
+      await page.evaluate(data=>openProject(data),{...fixture,id:mixed?'global':'children',pages:eligibilityPages});
+      await page.waitForSelector('#planGenerate:enabled');
+      await checkImpact(mixed ? {页面:['页面 3','页面 4','页面 5'],...childGroups} : childGroups);
+    }
+    eligibilityPages = pages;
     status='ready';
     await page.evaluate(data=>openProject(data),{...fixture,id:'readonly',writable:false});
     await page.waitForSelector('#exportDiff');

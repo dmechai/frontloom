@@ -277,6 +277,9 @@ body:not([data-workspace-home]) #workspace #project .setup-result :is(#projectCo
 /* Mobile design-review toolbar spacing and readable status. */
 @media(max-width:700px){#workspace #designPanel #canvasPanel .design-workbar .canvas-controls{gap:6px}#workspace #designPanel .design-review .version-status{font-size:14px;line-height:1.5}}
 #workspace #implementation #sharedDetails { margin-block:8px; }
-#workspace #implementation #sharedDetails summary { cursor:pointer; color:var(--fl-action); font-weight:600; }
+#workspace #implementation #sharedDetails summary { display:flex; flex-wrap:nowrap; align-items:center; cursor:pointer; color:var(--fl-action); font-weight:600; }
+#sharedImpactText { min-width:0; margin-inline-end:12px; }
+#sharedImpactAction { white-space:nowrap; margin-inline-start:auto; }
+#implementation #sharedImpactSummary::after { flex:none; margin-inline-end:3px; }
 #workspace #implementation #sharedDetails #sharedPreview { max-height:100px; overflow:auto; margin:6px 0 0; font-size:13px; }
 #workspace #implementation #sharedDetails:not([open]) #sharedPreview { display:none; }
