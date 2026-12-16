@@ -117,6 +117,11 @@ def request_deployment(project_id: str, payload: ApplyImplementationInput) -> di
             return preview.publish(project_path(project_id), project_id, project)
 
     project = project_record(project_id)
+    receipt = project.get('write_receipt') or {}
+    frontend_files = [name for name in receipt.get('files', []) if isinstance(name, str)
+                      and Path(name).suffix.lower() in {'.html', '.css', '.scss', '.less', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.vue', '.svelte'}]
+    if frontend_files and (receipt.get('render_check') or {}).get('status') != 'passed':
+        raise HTTPException(403, '当前写回记录未通过浏览器布局体检，无法发布。')
     if project.get('source_mode', 'server') != 'server':
         raise HTTPException(403, '上传分析不提供服务器部署。')
     recipe = deployment_recipe(project_path(project_id))
