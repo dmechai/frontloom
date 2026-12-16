@@ -1,11 +1,11 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=120';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=120';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=121';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=121';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=120';
-import {reviewBriefVersion} from './review.js?v=120';
+  renderArtifacts} from './design.js?v=121';
+import {reviewBriefVersion} from './review.js?v=121';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
