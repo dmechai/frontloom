@@ -1,8 +1,8 @@
-import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=118';
-import {briefKey, planActive} from './inventory.js?v=118';
+import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=119';
+import {briefKey, planActive} from './inventory.js?v=119';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=118';
+  generateDesign} from './design.js?v=119';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -145,7 +145,9 @@ function renderVersionReview() {
   views.delivery.implementationText('reviewPageName', page?.title || '');
   views.delivery.implementationText('reviewPagePath', page?.path || '');
   $('reviewPagePath').hidden = !page?.path;
-  $('reviewCurrentVersion').closest('div').hidden = Boolean(approved && candidate === approved);
+  $('reviewBack').hidden = !ready;
+  $('reviewCurrentVersion').closest('div').hidden = !ready || Boolean(approved && candidate === approved);
+  $('reviewApprovedVersion').closest('div').hidden = !ready && !approved;
   views.delivery.implementationText('reviewCurrentVersion', version || '—');
   views.delivery.implementationText('reviewApprovedVersion', approved ? reviewVersionName(approved, versions) : tr('无', 'None'));
   const placeholder = $('reviewLoadState');

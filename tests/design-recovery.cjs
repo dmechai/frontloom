@@ -20,15 +20,12 @@ const path = require('node:path');
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       const file = url.pathname;
-      if (file === '/api/projects/test/access') {
-        assert.equal(route.request().method(), 'POST');
-        assert.deepEqual(route.request().postDataJSON(), {writable: true});
-      } else if (route.request().method() !== 'GET') writes.push(file);
+      if (route.request().method() !== 'GET') writes.push(file);
       if (file === '/' || file.startsWith('/static/')) return route.fulfill({path: path.join(__dirname, '../frontloom/static', file === '/' ? 'index.html' : file.slice(8))});
       if (file === '/api/config') return route.fulfill({json:{ai_configured:true,image_configured:true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
       if (file.endsWith('/image-plan/status')) { status++; return route.fulfill({json: doneRun}); }
-      if (file === '/api/projects/test' || file === '/api/projects/test/access') {
+      if (file === '/api/projects/test') {
         details++;
         if (active && details === 2) return route.fulfill({status: 503, json: {}});
         const planRun = !active ? run : details === 1 ? {...run, status: 'generating', errors: {}} : doneRun;

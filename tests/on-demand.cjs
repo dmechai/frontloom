@@ -96,13 +96,25 @@ const legacy = !!process.env.BASELINE;
      assert(await page.evaluate(()=>project.analysis.preservation_rules.includes('新规则')&&!project.analysis.image_plan));
    }
    if (!legacy && count===7) {
+     await page.click('#briefsEditMode');
+     await page.fill('#sharedDesignBrief','统一导航');
+     await page.click('#saveSharedDesignBrief');
+     await page.waitForFunction(()=>$('briefsSharedEdit').classList.contains('hidden'));
+     await page.evaluate(async()=>{
+       for (const p of project.pages) await api(`/pages/${project.id}/${p.id}`,json('PATCH',{document:`展示${p.title}`,expected_document:p.document||''}));
+     });
+     await page.reload();
+     await page.waitForFunction(()=>project?.pages.every(p=>p.document) && !projectConnecting);
      await page.click('#designNav');
+     await page.click('.design-batch > summary');
      assert(await page.isVisible('#batchDesign'));
      const summary=await page.innerText('#designCoverage');
      assert.match(summary,/未出稿 7/);
      await page.click('#designNextLink');
      assert.equal(await page.innerText('#reviewCoverage'),summary);
      await page.click('#designNav');
+     await page.waitForSelector('.design-batch > summary');
+     if (!await page.locator('.design-batch').evaluate(el=>el.open)) await page.click('.design-batch > summary');
      await page.click('#batchDesign');
      await page.waitForFunction(()=>project.plan_run?.status==='done' && project.artifacts.length===7,null,{timeout:15000});
      assert.equal(await page.evaluate(()=>project.artifacts.length),7);
@@ -116,6 +128,8 @@ const legacy = !!process.env.BASELINE;
     const ids = await page.evaluate(()=>project.pages.map(p=>p.id));
     await boxes.first().check();
     await page.waitForFunction(()=>!$('confirmInventoryScope').disabled);
+    const openSettings = async () => { if (!await page.isVisible('#scopeSingle')) await page.click('#scanSettings > summary'); };
+    await openSettings();
     await page.click('#scopeSingle');
     assert.deepEqual(await selected(),[ids[0]]);
     await page.click('#scopeFull');
@@ -147,6 +161,7 @@ const legacy = !!process.env.BASELINE;
     assert.deepEqual(await selected(),[ids[2]]);
     await boxes.first().check();
     assert.deepEqual(await selected(),[ids[0]]);
+    await openSettings();
     await page.click('#scopeFull');
     assert.deepEqual(await selected(),[ids[2]]);
     assert.deepEqual(patches,[]);
@@ -154,6 +169,7 @@ const legacy = !!process.env.BASELINE;
   }
   if (!legacy) for(const kind of ['empty','spa']) {
     await connect(kind);
+    await page.waitForSelector('#manualCandidate');
     assert(await page.isVisible('#manualCandidate'));
     await page.click('#manualCandidate');
     await page.fill('#pageTitle','账户');
@@ -164,6 +180,7 @@ const legacy = !!process.env.BASELINE;
     await page.waitForFunction(()=>!inventoryBusy());
     assert(await page.evaluate(()=>project.pages.some(p=>p.priority==='manual'&&p.analysis_status==='ready')));
     await page.click('#inventoryNav');
+    if (!await page.isVisible('#analyzeBtn')) await page.click('#scanSettings > summary');
     const discoveryStarted = page.waitForResponse(r=>r.url().endsWith('/api/analyze/jobs'));
     await page.click('#analyzeBtn');
     await page.click('#interactionAccept');

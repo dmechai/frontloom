@@ -1,9 +1,9 @@
 import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=118';
+  button, run, views} from './core.js?v=119';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=118';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=118';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=119';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=119';
 
 function renderDesignTargets() {
   const picker = $('designTarget');
@@ -382,7 +382,7 @@ function designApprovalHelp(item) {
   if (!page) return tr('请先选择已保存功能文档的内容单元。', 'Choose a content unit with a saved functional brief first.');
   if (page.document_stale) return tr('请先复核并保存本页简报。','Review and save this page brief first.');
   if (!item && !page.document?.trim()) return tr(`「${page.title}」缺少功能文档。请先保存文档，再生成或导入。`, `“${page.title}” needs a functional brief before you can generate or import a draft.`);
-  if (!item) return tr(`「${page.title}」暂无设计稿。可生成或导入图片。`, `“${page.title}” has no draft. Generate one or import an image.`);
+  if (!item) return tr('尚无设计稿', 'No design yet');
   const label = `${page.title} · ${designVersionName(item)}`;
   if (!page.document?.trim()) return tr(`${label} 可预览。请先保存当前内容单元功能文档，再细修或确认。`, `${label} can be previewed. Save this content unit’s brief before refining or approving.`);
   if (item.id !== pageDesigns(page.id).at(-1)?.id) return isCurrentApproval(item)
@@ -477,12 +477,12 @@ function renderDesignSidebar(pages, page, versions, selected) {
   const list = $('designPageList');
   if (!page) list.closest('details').open = true;
   list.replaceChildren();
-  $('designPageCount').textContent = tr(`共 ${pages.length} 个内容单元`, `${pages.length} ${pages.length === 1 ? 'content unit' : 'content units'}`);
+  $('designPageCount').textContent = tr(`共 ${pages.length} 项`, `${pages.length} items`);
   if (!pages.length) list.append(node('li', tr('请先在 02 勾选设计内容单元。', 'Select content units in step 02 first.'), 'design-help'));
   for (const entry of pages) {
     const items = pageDesigns(entry.id);
     const hasBrief = Boolean(entry.document?.trim());
-    const state = !hasBrief ? tr('缺少文档', 'Brief needed') : items.length ? designVersionState(items.at(-1)) : tr('无设计稿', 'No designs');
+    const state = !hasBrief ? tr('缺少简报', 'Brief needed') : items.length ? designVersionState(items.at(-1)) : tr('无设计稿', 'No designs');
     const icon = node('span', '▤', 'design-page-icon');
     icon.setAttribute('aria-hidden', 'true');
     const label = entry === page ? tr(`${entry.title} · 当前目标`, `${entry.title} · Current target`) : entry.title;
@@ -490,7 +490,7 @@ function renderDesignSidebar(pages, page, versions, selected) {
   }
   const choices = $('designVersionList');
   choices.replaceChildren();
-  if (!versions.length) choices.append(node('li', page ? tr('当前模板暂无设计稿。', 'No designs for the current template.') : tr('请先选择目标模板。', 'Choose a target template first.'), 'design-help'));
+  if (!versions.length) choices.append(node('li', page ? tr('当前页暂无设计稿。', 'No designs for this page.') : tr('请先选择页面。', 'Choose a page first.'), 'design-help'));
   for (const item of [...versions].reverse()) {
     const name = designVersionName(item, versions);
     const thumb = node('img', '');
@@ -596,7 +596,9 @@ function renderOrphanDesignArchive() {
     thumb.alt = title;
     thumb.loading = 'lazy';
     thumb.src = imageURL(item);
-    row.append(thumb, node('strong', title), node('time', item.created_at?.slice(0, 10) || ''));
+    const date = [item.created_at, item.file_modified_at].find(value => typeof value === 'string' && value);
+    const stamp = item.created_at ? tr('创建', 'Created') : tr('文件日期', 'File date');
+    row.append(thumb, node('strong', title), node('time', date ? `${stamp} ${date.slice(0, 10)}` : tr('日期未记录', 'Date unknown')));
     row.append(button(tr('预览', 'Preview'), () => previewImage(item, title, false, document.body.dataset.workspaceStage === 'review'), 'quiet workspace-control'));
     const select = document.createElement('fieldset');
     select.className = 'orphan-design-targets';
@@ -722,14 +724,14 @@ function renderArtifacts() {
   for (const id of ['canvasPan', 'canvasZoomOut', 'canvasZoomIn', 'canvasFit', 'canvasFitCurrent']) $(id).disabled = !onCanvas.length;
   $('canvasEmpty').classList.toggle('hidden', Boolean(onCanvas.length));
   if (pages.length) views.delivery.implementationText('canvasEmptyMessage', page
-    ? !page.document?.trim() ? tr('尚无设计稿', 'No design yet') : designApprovalHelp(undefined)
+    ? tr('尚无设计稿', 'No design yet')
     : tr('请选择页面。', 'Choose a page.'));
   const count = onCanvas.filter(item => item.artifact).length;
-  const hint = ws.overview ? tr(`多内容单元画布 · ${count}/${pages.length} 个内容单元有设计稿`, `Multi-unit canvas · ${count}/${pages.length} content units have designs`)
+  const hint = ws.overview ? tr(`已有设计稿 ${count}/${pages.length}`, `${count}/${pages.length} with designs`)
     : page ? (compare
       ? tr(`${page.title} · ${designVersionName(selected)}（当前预览）与 ${designVersionName(compared)}`, `${page.title} · ${designVersionName(selected)} (current preview) vs ${designVersionName(compared)}`)
       : selected ? tr(`当前预览：${page.title} · ${designVersionName(selected)}`, `Current preview: ${page.title} · ${designVersionName(selected)}`)
-        : tr(`${page.title} · 暂无设计稿`, `${page.title} · No design drafts`))
+        : page.title)
       : tr('请先选择已保存功能文档的内容单元。', 'Choose a content unit with a saved brief first.');
   if ($('designHint').textContent !== hint) $('designHint').textContent = hint;
   const checkStatus = page?.self_check_status || (selected ? 'pending_review' : '');
@@ -878,7 +880,7 @@ function renderArtifacts() {
 $('pickDesignFile').onclick = () => {
   if (!$('importDesign').disabled) $('importDesign').click();
 };
-$('designSharedLink').onclick = () => {
+$('completeSharedDirection').onclick = $('designSharedLink').onclick = () => {
   updateBriefsDocumentView('shared', false);
   renderSharedDesignBrief();
 };

@@ -370,7 +370,7 @@ const validProposal = {
   project.deployment.status = 'failed';
   vm.runInContext('renderHandoff()', env);
   assert.match($('implementationDeployStatus').textContent, /未切换版本/);
-  assert.equal($('deployImplementation').textContent, '重新部署 8795');
+  assert.equal($('deployImplementation').textContent, '发布预览');
   assert.equal($('openDeployment').classList.contains('hidden'), true);
   project.deployment.status = 'succeeded';
   vm.runInContext('renderHandoff()', env);
@@ -380,12 +380,13 @@ const validProposal = {
   ws.implementationReceipt = {files: ['frontloom/static/style.css']};
   project.deployment = {enabled: false, reason: 'preview_owner_mismatch'};
   vm.runInContext('renderHandoff()', env);
-  assert.match($('implementationDeployStatus').textContent, /工作区指纹和项目 ID/);
+  assert.doesNotMatch($('implementationDeployStatus').textContent, /8795|工作区指纹|项目 ID/);
+  assert.match($('deploymentReason').textContent, /工作区指纹和项目 ID/);
   assert.equal($('deployImplementation').classList.contains('hidden'), true);
   project.deployment = {target: '8795', worker_ready: true, enabled: false,
     review: {fingerprint: 'approved', hashes: {'frontloom/static/style.css': 'verified'}}};
   vm.runInContext('renderHandoff()', env);
-  assert.equal($('deployImplementation').textContent, '重新部署 8795');
+  assert.equal($('deployImplementation').textContent, '发布预览');
   assert.equal($('deployImplementation').classList.contains('hidden'), false);
   const calls = [];
   env.api = async (path, options) => {

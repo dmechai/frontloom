@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=118';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=119';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=118';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=119';
 
 const inventoryBriefNotices = new Map();
 
@@ -544,7 +544,7 @@ function renderPages() {
     const type = node('div', '', 'inventory-type-body inventory-row-grid');
     const title = node('h4', '');
     title.id = `inventory-type-title-${body.children.length}`;
-    const name = node('label', page.title, 'inventory-name');
+    const name = node('label', inventoryTitle(page), 'inventory-name');
     name.htmlFor = `${title.id}-pick`;
     title.append(name);
     if (page.analysis_status === 'incomplete' || page.analysis_status === 'failed' || page.analysis_status === 'discovering') {

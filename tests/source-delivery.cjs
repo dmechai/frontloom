@@ -28,6 +28,7 @@ assert(base);
         await page.goto(base + '/#setup');
         await page.click('#scratchStart');
         if (upload) {
+          await page.click('details:has(#scratchFile) > summary');
           await page.setInputFiles('#scratchFile',{name:'account.html',mimeType:'text/html',buffer:Buffer.from('<title>账户</title><main>查看账户余额</main>')});
           await page.click('#scratchInspectUpload');
           await page.waitForFunction(() => !document.querySelector('#scratchFile').files.length);
@@ -45,7 +46,9 @@ assert(base);
           assert.equal(await page.textContent('#scratchFeedback'), '');
           assert.equal(await page.textContent('#scratchUploadFeedback'), '');
           assert.equal(await page.locator('#scratchDesignForm').isHidden(), true);
+          await page.click('#switchProject');
           await page.click('#scratchStart');
+          await page.click('details:has(#scratchFile) > summary');
           await page.setInputFiles('#scratchFile', {name:'new-account.html', mimeType:'text/html', buffer:Buffer.from('<title>新上传账户</title><main>查看账户余额</main>')});
           await page.click('#scratchInspectUpload');
           await page.waitForFunction(() => !document.querySelector('#scratchFile').files.length);

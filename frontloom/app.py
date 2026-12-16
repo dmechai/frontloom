@@ -489,6 +489,16 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
         artifact_view(item)
         for item in project.get('artifacts', []) if item.get('page_id') not in retired_ids | {'direction'}
     ]
+    # Old drafts have no creation timestamp. Report file dates separately, never persist them on GET.
+    if re.fullmatch(r'[a-f0-9]{12}', project_id):
+        for draft in project['artifacts']:
+            filename = draft.get('filename') or ''
+            if not draft.get('created_at') and re.fullmatch(r'[a-zA-Z0-9_-]+\.png', filename):
+                try:
+                    stamp = (workspace_data() / 'projects' / project_id / filename).stat().st_mtime
+                    draft['file_modified_at'] = datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+                except OSError:
+                    pass
     analysis = project.get('analysis', {})
     # 仍在跟踪的任务保留本轮诊断，旧记录只在响应副本上转换。
     if job_key(project_id) not in analysis_jobs:
@@ -2987,6 +2997,7 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     filename = f"{artifact_id}.png"
     (project_dir / filename).write_bytes(normalized.getvalue())
     artifact_metadata = dict(metadata)
+    artifact_metadata['created_at'] = datetime.now(timezone.utc).isoformat()
     linked_page_ids = artifact_metadata.pop("page_ids", [page_id])
     artifact = {"id": artifact_id, "page_id": page_id, "filename": filename, "prompt": prompt, "source": source, "approved": False, **artifact_metadata}
     members = {p['id']: p for p in project.get('pages', [])}

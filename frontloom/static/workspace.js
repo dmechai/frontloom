@@ -1,25 +1,25 @@
 import {$, ws, UserError, userError, designFailures, onImplementationReview, relay, relayConnected, relayReady,
-  notice, tr, enc, json, api, frontloomConfirm, node, translateModelLists, views} from './core.js?v=118';
+  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=119';
 import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
   inventoryBusy, filterInventoryHistory, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
-  renderPageSelectionActions, watchInventory} from './inventory.js?v=118';
-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=118';
+  renderPageSelectionActions, watchInventory} from './inventory.js?v=119';
+import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=119';
 import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=118';
-import {renderVersionReview, setReviewFit} from './review.js?v=118';
+  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=119';
+import {renderVersionReview, setReviewFit} from './review.js?v=119';
 import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
   updateImplementationControls, renderImplementationReview, renderHandoff,
-  restoreImplementation, loadEligibility} from './delivery.js?v=118';
-import * as briefsView from './briefs.js?v=118';
-import * as designView from './design.js?v=118';
-import * as reviewView from './review.js?v=118';
-import * as deliveryView from './delivery.js?v=118';
-import {publishTestBridge} from './test-bridge.js?v=118';
+  restoreImplementation, loadEligibility} from './delivery.js?v=119';
+import * as briefsView from './briefs.js?v=119';
+import * as designView from './design.js?v=119';
+import * as reviewView from './review.js?v=119';
+import * as deliveryView from './delivery.js?v=119';
+import {publishTestBridge} from './test-bridge.js?v=119';
 
 function resetScratchForm({hide = true} = {}) {
   const form = $('scratchDesignForm');
@@ -117,6 +117,7 @@ function updateBriefsNavigation() {
           : ['#implementation', '#handoff', '#implementationReview'].includes(hash) ? 'write' : 'inventory';
   const enteringDocs = stage === 'spec' && document.body.dataset.workspaceStage !== 'spec';
   document.body.dataset.workspaceStage = stage;
+  if (hash === '#connectPanel') $('switchProject').setAttribute('aria-expanded', 'true');
   document.body.dataset.projectConnected = String(Boolean(ws.project));
   const delivery = ws.project && projectSourceState(ws.project) !== 'readable';
   document.body.dataset.sourceState = projectSourceState(ws.project);
@@ -220,7 +221,9 @@ window.addEventListener('hashchange', () => {
       deliveryView.setDiffOpen(true);
       renderImplementationReview(updateImplementationControls());
     }
-    $(diff ? 'implementationReview' : 'implementationPlanTitle').focus();
+    if (diff) $('implementationReview').focus();
+    else if (document.activeElement?.matches(':focus-visible') && document.activeElement !== document.body) $('implementationPlanTitle').focus();
+    else $('implementationPlanTitle').scrollIntoView({block:'start'});
   }
 });
 
@@ -336,15 +339,20 @@ function renderAvailability() {
   if (ws.designScenario === 'auto') setDesignScenario(detectedExisting ? 'iterate' : 'new');
   const directionMissing = ws.designScenario === 'new' && !$('designDirectionChoices').querySelector('input[name=designDirection]:checked');
   $('generateBtn').disabled = !ws.project || !canGenerate || ws.generating || missingNotes || directionMissing || (ws.designMode === 'refine' && !ws.referenceId) || !Boolean(selectedPage?.selected && selectedPage.document?.trim());
+  const needsScope = !scratchProject() && ws.project?.analysis?.inventory_confirmed === false;
   const importing = Boolean(ws.designImportJob);
-  $('importDesign').disabled = $('pickDesignFile').disabled = $('designInspectorImport').disabled = !hasTarget || importing;
+  $('importDesign').disabled = $('pickDesignFile').disabled = $('designInspectorImport').disabled = needsScope || !hasTarget || importing;
   $('pickDesignFile').setAttribute('aria-busy', String(importing));
   const importScope = importing ? tr(`正在导入：${ws.designImportJob.title}`, `Importing: ${ws.designImportJob.title}`)
     : hasTarget ? tr(`导入目标：${selectedPage.title} · 将新增版本，无需图片模型。`, `Import into ${selectedPage.title} as a new version. No image model needed.`)
       : selectedPage ? tr(`导入前请保存「${selectedPage.title}」的功能文档。`, `Save the functional brief for “${selectedPage.title}” before importing.`)
         : tr('请先选择要导入图片的内容单元。', 'Select a content unit to import an image into.');
   $('designImportScope').hidden = !importing;
-  $('completeDesignBrief').hidden = !selectedPage || hasTarget;
+  $('confirmDesignScope').hidden = !needsScope;
+  const needsDirection = !needsScope && !hasSharedBrief && !!selectedPage;
+  $('completeSharedDirection').hidden = !needsDirection;
+  $('completeDesignBrief').hidden = needsScope || needsDirection || !selectedPage || hasTarget;
+  $('designPanel').toggleAttribute('data-needs-input', needsScope || needsDirection || !!selectedPage && !hasTarget);
   for (const id of ['designImportScope', 'designInspectorImportHelp']) {
     if ($(id).textContent !== importScope) $(id).textContent = importScope;
   }
@@ -608,14 +616,16 @@ function renderProjectForm() {
   const accessKnown = Boolean(ws.project && sourceState !== 'unreadable' && typeof ws.project.writable === 'boolean');
   $('connectedProjectAccess').dataset.state = accessKnown && ws.project.writable ? 'ready' : 'idle';
   implementationText('connectedProjectAccess', accessKnown ? projectAccessLabel(ws.project.writable) : unchecked);
+  $('requestWriteAccess').hidden = !readable || ws.project?.writable !== false || !ws.project?.write_access?.available;
+  $('requestWriteAccess').disabled = ws.projectConnecting;
   implementationText('projectWriteCheckHelp', accessKnown
     ? (ws.project.writable
       ? tr('可按需查看差异，写回前必须明确确认。', 'Viewing the diff is optional. Confirm before writing.')
     : !readable ? tr('当前无法读取项目源码，暂不能写回。', 'Source unreadable. Write-back is unavailable.')
       : ws.project.write_access?.available === false ? tr('服务器未开放该目录写入，当前为只读。', 'This directory is read-only.')
-        : tr('项目当前保存为只读，可重新勾选写入权限启用。', 'Enable write access to change this read-only project.'))
+        : tr('当前只读，需要写回时可申请写入权限。', 'Request write access to apply changes.'))
     : '');
-  $('projectNext').lastElementChild.textContent = scratchProject() ? tr('继续设计', 'Continue design') : tr('进入盘点', 'Open inventory');
+  $('projectNext').lastElementChild.textContent = scratchProject() ? tr('继续设计', 'Continue design') : tr('继续当前项目', 'Continue project');
   $('projectNext').disabled = ws.projectConnecting || !(readable || scratchProject());
   implementationText('projectNextHelp', ws.projectConnecting ? tr('请等待本次连接检查完成。', 'Wait for the connection checks to finish.')
     : readable || scratchProject() ? '' : ws.project ? retrySource : tr('请连接项目并确认源码可读。', 'Connect a project and verify source readability.'));
@@ -626,7 +636,6 @@ function renderProjectForm() {
   feedback.dataset.state = failed ? 'error' : state || '';
   let message = '';
   if (state === 'busy') message = ws.projectRequest.saved ? tr(`正在打开… ${target}`, `Opening… ${target}`) : tr(`正在连接… ${target}`, `Connecting… ${target}`);
-  if (state === 'success') message = ws.projectRequest?.writeNotice || '';
   if (state === 'source-error') message = tr(`无法读取此项目源码（${target}），请核对目录及读取权限后重试。`, `Cannot read the source for ${target}. ${retrySource}`);
   if (state === 'error') {
     const action = ws.projectRequest.saved ? tr('请重试打开项目。', 'Try opening the project again.') : tr('请检查路径与权限后重试。', 'Check the path and permissions, then retry.');
@@ -640,6 +649,22 @@ function renderProjectForm() {
   renderInventoryOverview();
 }
 
+$('requestWriteAccess').onclick = () => run($('requestWriteAccess'), async () => {
+  const project = ws.project;
+  if (!project?.write_access?.available || project.writable || ws.projectConnecting) return;
+  const result = await api(`/projects/${enc(project.id)}/access`, json('POST', {writable:true}));
+  if (ws.project !== project) return;
+  Object.assign(project, {writable:result.writable, write_access:result.write_access, deployment:result.deployment});
+  renderProjectForm();
+  renderAvailability();
+  void listProjects();
+}, $('accessFeedback'));
+$('switchProject').onclick = () => {
+  const control = $('switchProject');
+  const opening = control.getAttribute('aria-expanded') !== 'true';
+  control.setAttribute('aria-expanded', String(opening));
+  if (!opening && !$('scratchDesignForm').hidden) $('sourceStart').click();
+};
 $('projectOptionsToggle').onclick = () => {
   const options = $('projectOptions');
   options.hidden = !options.hidden;
@@ -649,7 +674,7 @@ $('projectOptionsToggle').onclick = () => {
 $('projectPath').oninput = () => {
   ws.projectRequest = undefined;
   $('projectPath').removeAttribute('aria-invalid');
-  $('projectWritable').checked = true;
+  $('projectWritable').checked = false;
   renderProjectForm();
 };
 let folderRequest;
@@ -766,7 +791,9 @@ $('projectConnectForm').onsubmit = event => {
     return;
   }
   $('projectPath').removeAttribute('aria-invalid');
-  connectProject({path, writable: $('projectWritable').checked}, $('submitProject'));
+  const writable = $('projectWritable').checked;
+  const saved = writable ? undefined : ws.savedProjects?.find(item => item.path === path);
+  connectProject({saved, path, writable}, $('submitProject'));
 };
 
 async function connectProject({saved, path, writable, restoringDesign = false}, trigger) {
@@ -776,20 +803,9 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
   renderProjectForm();
   renderAvailability();
   try {
-    let accessError;
-    let data;
-    if (saved) {
-      try {
-        data = await api(`/projects/${enc(saved.id)}/access`, json('POST', {writable: true}));
-      } catch (error) {
-        if (error.status !== 403) throw error;
-        accessError = error;
-        data = await api(`/projects/${enc(saved.id)}${restoringDesign ? '' : '?refresh=true'}`, {cache: 'no-store', signal: AbortSignal.timeout(30000)});
-      }
-    } else {
-      data = await api('/projects', json('POST', {path, writable}));
-    }
-    if (accessError) ws.projectRequest.writeNotice = tr('服务器未开放该目录写入，当前为只读。', 'The server mount is read-only, so this project remains read-only.');
+    const data = saved
+      ? await api(`/projects/${enc(saved.id)}`, {cache: 'no-store', signal: AbortSignal.timeout(30000)})
+      : await api('/projects', json('POST', {path, writable}));
     ws.projectRequest.path = data.path || ws.projectRequest.path;
     const sameProject = ws.project && ws.project.id === data.id;
     const reviewRestore = restoringDesign && document.body.dataset.workspaceStage === 'review';
@@ -801,7 +817,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
       if (sameProject) ws.invalidatedSourceProject = ws.project.id;
     } else {
       if (ws.invalidatedSourceProject === data.id) ws.invalidatedSourceProject = undefined;
-      const scan = !restoringDesign && projectSourceState(data) === 'readable' && !data.analysis?.scope && !data.pages?.length && data.inventory_job?.status !== 'running';
+      const scan = !saved && !restoringDesign && projectSourceState(data) === 'readable' && !data.analysis?.scope && !data.pages?.length && data.inventory_job?.status !== 'running';
       openProject(scan ? await api(`/projects/${enc(data.id)}/candidates`, json('POST', {})) : data);
       ws.projectRequest.state = 'success';
       try { localStorage.setItem(lastInventoryProjectKey, String(ws.project.id)); } catch { /* Storage is optional. */ }
@@ -823,6 +839,7 @@ async function connectProject({saved, path, writable, restoringDesign = false}, 
     renderProjectForm();
     renderProjectHistory();
     renderAvailability();
+    if (ws.projectRequest.state === 'success') $('switchProject').setAttribute('aria-expanded', 'false');
     if (!saved && ws.projectRequest.state === 'success') void listProjects();
     if (restoringDesign && ws.projectRequest.state === 'success' && designRoutes.has(location.hash)) focusDesignRoute(true);
     if (trigger && document.activeElement === document.body && document.body.dataset.workspaceStage === 'setup') {
@@ -837,7 +854,9 @@ function openProject(data) {
   if (ws.project?.id !== data.id) {
     $('archiveDrawer').close();
     $('implementationReceiptDetails').open = false;
-    document.querySelector('.check-details').open = !data.writable && data.source_mode !== 'scratch';
+    document.querySelector('.check-details').open = false;
+    $('accessFeedback').textContent = '';
+    $('deploymentDiagnostics').open = false;
     briefsView.rememberSpec();
     ws.designRulesSave = {projectId: data.id, pending: undefined, inFlight: false, revision: 0};
     updateBriefsDocumentView('shared', ws.sharedBriefDrafts.has(data.id));

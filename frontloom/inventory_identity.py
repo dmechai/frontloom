@@ -62,7 +62,12 @@ def subviews(index, local):
                 if '#' + key in info.get('hash_routes', {}):
                     continue
                 owners = [doc + href for href, region in info.get('regions', {}).items() if key in region.get('ids', [])]
-                yield dict(path=address(doc, key), route=doc, panelId=key, sources=[name], title=label,
+                parent = info.get('subview_parents', {}).get(key)
+                if parent in info.get('hash_routes', {}):
+                    owners = [doc + parent]
+                fallback = '用途待核对的弹窗' if kind == 'dialog' else '用途待核对的状态'
+                yield dict(path=address(doc, key), route=doc, panelId=key, sources=[name], title=label or fallback,
+                           requires_review=not label,
                            category=kind, parent_path=owners[0] if len(owners) == 1 else doc,
                            stable_key=digest((doc, key))[:24])
 
@@ -116,11 +121,12 @@ def discovered_pages(candidates, previous, archived=(), reviews=None, *, stage_n
         conflict = (not keys or any(counts[t] > 1 for t in keys) or len(matches) > 1 or
                     any(claims[i] > 1 or i in historical for i in matches) or
                     old and not consistent(old, candidate))
-        unverified = candidate.get('requires_review') and not matches
+        missing_label = candidate.get('category') in ('dialog', 'state') and candidate.get('requires_review')
+        unverified = candidate.get('requires_review') and (missing_label or not matches)
         if conflict or unverified or (not matches and stage_new):
             if reviews is not None:
                 reviews.append({'id': uuid4().hex, 'candidate': candidate, 'matches': sorted(matches),
-                                'reason': '身份冲突或已归档' if conflict else '缺少独立路由证据' if unverified else '新增或入口变更'})
+                                'reason': '身份冲突或已归档' if conflict else '缺少用途说明' if missing_label else '缺少独立路由证据' if unverified else '新增或入口变更'})
             continue
         title = candidate.get('model_title') or candidate.get('title')
         item = candidate | {'id': old.get('id') or uuid4().hex[:10], 'selected': bool(old.get('selected')),

@@ -23,7 +23,7 @@ MAX_FIRST_LINE_BYTES = 1000
 CODE_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".md", ".py"}
 SCRIPT = {".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"}
 STYLE = {".css", ".scss"}
-VERSION = 17
+VERSION = 18
 INVENTORY_STRATEGY_VERSION = "inventory-v2"
 
 # 旧版工作区导航没有别名标记，这几个入口由同一工作区的 hashchange 分派到已有阶段。
@@ -164,6 +164,7 @@ class Markup(HTMLParser):
         self.hash_aliases = {}
         self.home_label = self.home_region = ''
         self.subviews = {}
+        self.subview_parents = {}
         self.notes = []
         self.step_navigation = []
         self.panel_scopes = {}
@@ -191,6 +192,8 @@ class Markup(HTMLParser):
             self.home_label = a['data-inventory-home']
             self.home_region = a.get('data-inventory-home-region', '')
         if identifier:
+            if a.get('data-inventory-parent'):
+                self.subview_parents[identifier] = a['data-inventory-parent']
             if tag == 'dialog' or a.get('role') in ('dialog', 'alertdialog') or 'popover' in a:
                 self.subviews[identifier] = 'dialog'
             elif 'data-inventory-state' in a or a.get('role') == 'alert':
@@ -432,9 +435,16 @@ def structure(name, text):
         info['home_region'] = parser.home_region
         info['home_label'] = parser.home_label
         info['notes'] = parser.notes
-        info['subviews'] = {key: (kind, parser.id_aria_labels.get(key) or
-                                 ' '.join(' '.join(parser.id_text[r]) for r in parser.id_label_refs.get(key, [])).strip() or key)
-                            for key, kind in parser.subviews.items()}
+        info['subview_parents'] = parser.subview_parents
+        info['subviews'] = {}
+        for key, kind in parser.subviews.items():
+            label = parser.id_aria_labels.get(key) or ' '.join(
+                ' '.join(parser.id_text[r]) for r in parser.id_label_refs.get(key, [])).strip()
+            if not label and len(parser.id_text[key]) == 1:
+                label = parser.id_text[key][0].strip()
+            if label == key or len(label) > 64 or re.fullmatch(r'[\w$]*[_$][\w$]*|[a-z]+[A-Z]\w*', label):
+                label = ''
+            info['subviews'][key] = (kind, label)
         info["panel_scopes"] = parser.panel_scopes
         info["panel_in_main"] = parser.panel_in_main
         info["hash_routes"] = parser.hash_routes

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=118">
-<link rel="stylesheet" href="/static/workspace-layout.css?v=118">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=119">
+<link rel="stylesheet" href="/static/workspace-layout.css?v=119">
 </head>
 <body data-inventory-home="工作台首页" data-inventory-home-region="#setup" data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -44,6 +44,7 @@
   </div>
   <div class="setup-columns">
     <div class="setup-main">
+    <button type="button" id="switchProject" class="quiet workspace-control" aria-expanded="false" aria-controls="connectPanel scratchDesignForm" data-en="Connect another project">接入新项目</button>
     <div class="entry-options">
       <button id="sourceStart" class="quiet workspace-control" type="button" aria-pressed="true" aria-controls="connectPanel" data-en="Connect source">接入源码</button>
       <button id="scratchStart" class="quiet workspace-control" type="button" aria-expanded="false" aria-controls="scratchDesignForm" data-en="Start from scratch">从零设计</button>
@@ -64,8 +65,8 @@
             <span data-en="Connection options">接入选项</span><span class="setup-options-chevron" aria-hidden="true"></span>
           </button>
           <div id="projectOptions" class="setup-options" hidden>
-            <label><input id="projectWritable" type="checkbox" aria-describedby="projectWriteHelp" checked><span data-en="Enable write access by default">默认开启写入权限</span></label>
-            <p id="projectWriteHelp" class="setup-help" data-en="Write access is enabled when the server mount allows it. If not, the project stays read-only and the reason is shown below.">服务器挂载支持写入时默认开启；若目录只读或未开放写入，项目会保持只读并显示原因。</p>
+            <label><input id="projectWritable" type="checkbox" aria-describedby="projectWriteHelp"><span data-en="Request write access">申请写入权限</span></label>
+            <p id="projectWriteHelp" class="setup-help" data-en="Write access is only needed to apply changes.">仅写回源码时需要写入权限。</p>
           </div>
         </div>
         <noscript>请启用 JavaScript 以使用工作区。</noscript>
@@ -87,7 +88,7 @@
           <thead><tr><th scope="col" data-en="Check">检查项</th><th scope="col" data-en="State">状态</th><th scope="col" data-en="Details">说明</th></tr></thead>
           <tbody>
             <tr><th scope="row" data-en="Source readability">源码可读性</th><td colspan="2"><div class="setup-check-details"><span id="projectSourceCheck" class="workspace-badge">尚未检查</span><span id="projectSourceCheckHelp"></span></div></td></tr>
-            <tr><th scope="row" data-en="Project write permission">项目写权限</th><td colspan="2"><div class="setup-check-details"><span id="connectedProjectAccess" class="workspace-badge">尚未检查</span><span id="projectWriteCheckHelp"></span></div></td></tr>
+            <tr><th scope="row" data-en="Project write permission">项目写权限</th><td colspan="2"><div class="setup-check-details"><span id="connectedProjectAccess" class="workspace-badge">尚未检查</span><span id="projectWriteCheckHelp"></span><button type="button" id="requestWriteAccess" class="quiet workspace-control" hidden data-en="Request write access">申请写入权限</button><span id="accessFeedback" role="status" class="error hidden"></span></div></td></tr>
             <tr><th scope="row" data-en="Text model">文本模型</th><td colspan="2"><div class="setup-check-details"><span id="projectTextCheck" class="workspace-badge">尚未检查</span><div><span id="projectTextCheckHelp"></span> <button class="workspace-text-control" id="projectTextSettings" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button></div></div></td></tr>
             <tr><th scope="row" data-en="Image model">图片模型</th><td colspan="2"><div class="setup-check-details"><span id="projectImageCheck" class="workspace-badge">尚未检查</span><div><span id="projectImageCheckHelp"></span> <button class="workspace-text-control" id="projectImageSettings" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button></div></div></td></tr>
           </tbody>
@@ -152,7 +153,7 @@
   <div class="briefs-main">
   <div class="spec-only spec-intro spec-document-intro">
     <div><h1 id="specHeading" tabindex="-1" data-en="Page briefs">页面简报</h1>
-    <p id="sourcePreparation" role="status"></p><a id="specSourceRecoveryLink" class="workspace-text-control" href="#project" hidden>检查项目目录与权限</a><div id="specTask" data-state="idle"><span id="specElapsed"></span><button id="refreshSource" class="quiet" hidden>刷新状态</button><button id="cancelSource" class="quiet" hidden>取消</button><button id="retrySource" class="quiet" hidden>重试</button></div><a id="specPageRecovery" class="workspace-text-control" href="#inventory" hidden>返回盘点调整范围</a><p id="specSteps"></p><p id="specStorageWarning" role="alert" hidden>标签页存储不可用，请在刷新前保存草稿。</p></div>
+    <p id="sourcePreparation" role="status"></p><a id="specSourceRecoveryLink" class="workspace-text-control" href="#project" hidden>检查项目目录与权限</a><div id="specTask" data-state="idle"><span id="specElapsed"></span><button id="refreshSource" class="quiet" hidden>刷新状态</button><button id="cancelSource" class="quiet" hidden>取消</button><button id="retrySource" class="quiet" hidden>重试</button></div><a id="specPageRecovery" class="workspace-text-control" href="#inventory" hidden>返回盘点调整范围</a><p id="specSteps"></p><p id="specStorageWarning" aria-label="简报草稿存储提醒" data-inventory-parent="#spec" role="alert" hidden>标签页存储不可用，请在刷新前保存草稿。</p></div>
     <div class="spec-counts" role="status" aria-atomic="true"><span id="specPageCount" class="workspace-badge" hidden></span><span id="specMissingCount" class="workspace-badge" data-state="attention" hidden></span></div>
     <ol class="spec-review-sequence">
       <li><span data-en="Check selected documents">核对入选文档</span></li>
@@ -232,7 +233,7 @@
           <div id="analysisProgress" data-state="idle"><p id="analysisProgressText" role="status" aria-atomic="true">连接项目后，选择分析范围并启动盘点。</p><progress id="briefsAnalysisMeter" class="hidden" max="100" aria-label="源码盘点进度"></progress><button id="stopAnalysis" class="quiet" type="button" hidden aria-label="停止盘点">停止盘点</button></div>
           <p id="briefsElapsed" class="briefs-meta"></p>
           <p id="inventoryLastAnalysis" class="briefs-meta" role="status" aria-live="polite"></p>
-          <p id="briefsAnalysisError" class="briefs-error" role="alert"></p>
+          <p id="briefsAnalysisError" aria-label="源码分析失败" data-inventory-parent="#inventory" class="briefs-error" role="alert"></p>
           <button id="retryDesignBriefFromInventory" class="quiet hidden" type="button" data-en="Open and regenerate the shared design brief">跳转并重新生成设计总纲</button>
           <p id="inventoryPageChangeNotice" class="inventory-page-change-notice" role="status" hidden></p>
         </div>
@@ -315,7 +316,9 @@
 
       <div id="inventoryResultLine" class="inventory-result-line" role="status" hidden></div>
       <div id="inventoryCategories" class="inventory-only"></div>
+      <div id="inventoryDisclosures" class="inventory-only">
       <details id="inventorySkippedPanels" class="inventory-result-line" hidden><summary id="inventorySkippedSummary"></summary><ul id="inventorySkippedList"></ul></details>
+      </div>
       <div class="inventory-list-tools">
         <div id="inventorySearchField" class="inventory-search" hidden><label for="inventorySearch" data-en="Search by name or path">按名称或路径搜索</label><input class="workspace-control" id="inventorySearch" type="search" aria-controls="pageList" autocomplete="off"></div>
         <button id="manualCandidate" class="quiet workspace-control" type="button" data-en="Add page">添加页面</button>
@@ -326,7 +329,7 @@
       <div id="pageList" role="region" aria-labelledby="briefsListTitle"></div>
       <button class="quiet workspace-control workspace-disclosure inventory-more" id="inventoryMore" type="button" aria-controls="pageList" aria-expanded="false" hidden></button>
       <div class="inventory-filter-empty"><p id="briefsFilteredEmpty" class="briefs-empty hidden" role="status"></p><button id="inventoryClearFilter" class="quiet workspace-control" type="button" hidden></button></div><button id="selectRecommendedPages" class="quiet workspace-control hidden" type="button">将 AI 推荐全部选入</button>
-      <p id="briefsSelectionError" class="briefs-error" role="alert"></p>
+      <p id="briefsSelectionError" aria-label="页面选择保存失败" data-inventory-parent="#inventory" class="briefs-error" role="alert"></p>
     </section>
     <section id="inventoryProgress" class="briefs-card inventory-progress" aria-labelledby="inventoryProgressTitle" hidden>
       <div class="briefs-heading"><h3 id="inventoryProgressTitle" data-en="Current progress">当前进度</h3></div>
@@ -344,11 +347,11 @@
         </div>
       </div>
         <p class="spec-meta" data-en="Shared navigation, visual and accessibility rules.">各页共用的导航、视觉与无障碍规则。</p>
-        <div id="sharedBriefAutoFailure" class="shared-brief-auto-failure" role="alert" hidden>
+        <div id="sharedBriefAutoFailure" aria-label="共享方向生成失败" data-inventory-parent="#spec" class="shared-brief-auto-failure" role="alert" hidden>
           <p id="sharedBriefAutoFailureText"></p>
           <button id="retrySharedBriefAutoFailure" class="quiet workspace-control" type="button">重试生成设计总纲</button>
         </div>
-        <p id="sharedDesignBriefError" class="briefs-error hidden" role="alert"></p>
+        <p id="sharedDesignBriefError" aria-label="共享方向保存失败" data-inventory-parent="#spec" class="briefs-error hidden" role="alert"></p>
         <div id="briefsSharedPreview" class="briefs-preview" role="region" aria-labelledby="sharedDesignBriefTitle" tabindex="0"></div>
         <div id="briefsSharedEdit" class="hidden">
           <label class="briefs-editor-label" for="sharedDesignBrief" data-en="Shared direction (Markdown)">共享方向（Markdown）</label>
@@ -415,7 +418,7 @@
         <p id="reviewCoverage" role="status"></p><h1 id="versionReviewTitle" tabindex="-1" data-en="Design version review">设计稿版本审阅</h1>
       </div>
       <div class="button-row">
-        <a class="quiet workspace-control" href="#design" data-en="Back to canvas">返回画布</a>
+        <a id="reviewBack" hidden class="quiet workspace-control" href="#design" data-en="Back to canvas">返回画布</a>
         <button id="reviewPrepare" class="primary workspace-control" type="button" aria-describedby="reviewDecisionHelp" hidden data-en="Prepare code proposal">准备代码方案</button>
       </div>
     </div>
@@ -479,7 +482,7 @@
         <p id="reviewDecisionHelp" class="review-help"></p>
         <p class="review-help" data-en="Approving a draft does not write source files or deploy the project.">批准设计稿不会写入源码，也不会部署项目。</p>
         <p id="reviewReceipt" role="status" aria-atomic="true"></p>
-        <p id="reviewApprovalError" role="alert"></p>
+        <p id="reviewApprovalError" aria-label="设计稿确认失败" data-inventory-parent="#design-review" role="alert"></p>
         <p id="reviewGenerationState" class="review-help" role="status" aria-atomic="true"></p>
       </div>
       <div class="review-decision-actions">
@@ -518,6 +521,8 @@
     <section class="design-surface design-command" aria-labelledby="designCurrentTitle">
       <div class="design-basis-copy">
         <div class="design-basis-line"><h3 class="design-heading" id="designCurrentTitle">当前目标模板</h3><code id="designTargetPath" hidden></code></div>
+        <a id="confirmDesignScope" class="workspace-text-control" href="#inventory" hidden data-en="Confirm page selection">先确认页面范围</a>
+        <a id="completeSharedDirection" class="workspace-text-control" href="#briefsSharedPanel" hidden data-en="Save shared direction first">先保存共享方向</a>
         <a id="completeDesignBrief" class="workspace-text-control" href="#briefsPagePanel" hidden data-en="Complete page brief">填写本页简报</a>
       </div>
       <details class="workspace-evidence design-basis-details">
@@ -556,7 +561,7 @@
             <span id="designToolbarLabel" class="briefs-sr" data-en="Design canvas tools">设计画布工具</span>
             <div class="canvas-controls">
               <button id="canvasPan" class="quiet workspace-control" type="button" aria-controls="canvasViewport"><span aria-hidden="true">✥</span><span data-en="Pan">平移</span></button>
-              <button id="canvasFitCurrent" class="quiet workspace-control" type="button"><span data-en="Fit preview width">适配预览宽度</span></button>
+              <button id="canvasFitCurrent" class="quiet workspace-control" type="button"><span data-en="Fit width">适宽</span></button>
             </div>
             <div class="canvas-controls design-zoom-controls" role="group" aria-labelledby="designZoomLabel">
               <span id="designZoomLabel" class="briefs-sr" data-en="Canvas zoom">画布缩放</span>
@@ -564,13 +569,13 @@
               <output id="canvasZoom" aria-live="polite">100%</output>
               <button id="canvasZoomIn" class="quiet workspace-control" type="button"><span aria-hidden="true">+</span><span class="briefs-sr" data-en="Zoom in">放大</span></button>
             </div>
-            <button id="canvasFit" class="quiet workspace-control" type="button"><span aria-hidden="true">⛶</span><span data-en="Fit viewport">适配视口</span></button>
+            <button id="canvasFit" class="quiet workspace-control" type="button"><span aria-hidden="true">⛶</span><span data-en="Fit viewport">全图</span></button>
           </div>
           </div>
           <div class="design-canvas-meta">
             <div class="design-view-modes" id="designViewModes" role="group" aria-labelledby="designModesLabel">
               <span id="designModesLabel" class="briefs-sr" data-en="Canvas view">画布视图</span>
-              <button id="canvasOverview" class="hidden" type="button" aria-pressed="false" data-en="Multi-unit canvas">多内容单元画布</button>
+              <button id="canvasOverview" class="hidden" type="button" aria-pressed="false" data-en="Overview">总览</button>
               <button id="canvasCompare" type="button" aria-pressed="false" data-en="Compare versions">版本对比</button>
               <button id="canvasSingle" type="button" aria-pressed="false" data-en="Single version">单版本查看</button>
             </div>
@@ -591,7 +596,7 @@
         <details class="workspace-evidence design-scope-details" open><summary><span data-en="Design scope">设计范围</span> <span id="designPageCount"></span></summary><ul id="designPageList" class="design-list"></ul></details>
         <section id="orphanDesignArchive" tabindex="-1" class="orphan-design-archive hidden" aria-labelledby="orphanDesignTitle">
           <button type="button" class="quiet workspace-control" id="openArchive" aria-haspopup="dialog"></button>
-          <dialog id="archiveDrawer" aria-labelledby="orphanDesignTitle">
+          <dialog id="archiveDrawer" data-inventory-parent="#design" aria-labelledby="orphanDesignTitle">
           <div class="drawer-heading"><h3 id="orphanDesignTitle" class="design-heading" data-en="Unlinked designs">待关联设计稿</h3><button type="button" class="quiet" data-close="archiveDrawer" data-en="Close">关闭</button></div>
           <p id="orphanDesignHelp" data-en="Preview and link to a selected page with a saved brief. Review again after linking.">选择已有简报的页面。关联后需重新审阅。</p>
           <ul id="orphanDesignList" class="design-list"></ul>
@@ -650,7 +655,7 @@
       <div><h3 id="designNextTitle" class="design-heading">下一步：版本审阅</h3><p id="designNextHelp"></p></div>
       <div class="design-actions"><button class="quiet workspace-control" id="designExportApproved" type="button" hidden data-en="Export approved designs">导出批准稿资料</button><a class="quiet workspace-control" id="designPendingLink" href="#design-review" data-inventory-route="设计审阅" hidden data-en="Review remaining designs">审阅剩余设计稿</a><a class="quiet workspace-control" id="designNextLink" href="#design-review" hidden>继续审阅 →</a></div>
     </section>
-    <dialog id="canvasInspector" class="design-inspector design-surface" aria-labelledby="canvasInspectorTitle">
+    <dialog id="canvasInspector" data-inventory-parent="#design" class="design-inspector design-surface" aria-labelledby="canvasInspectorTitle">
           <div class="design-side-heading"><h3 class="design-heading" id="canvasInspectorTitle">当前内容单元设置</h3><button id="closeCanvasInspector" class="quiet" type="button" data-close="canvasInspector" data-en="Close">关闭</button></div>
           <span class="design-target-label" data-en="content unit to generate or refine">生图或细修的内容单元</span>
           <div class="design-target-card"><strong id="designTargetName">尚未选择内容单元</strong><small id="designTargetRecommendation">AI 会依据当前设计范围推荐目标</small><button id="changeDesignTarget" class="quiet" type="button" aria-haspopup="dialog" aria-controls="designTargetDialog">更换目标</button></div>
@@ -658,12 +663,12 @@
           <fieldset class="design-scenario"><legend>设计场景</legend><label><input type="radio" name="designScenario" id="designScenarioNew" value="new"><span><strong>全新设计</strong><small>无现有前端或准备推翻重做</small></span></label><label><input type="radio" name="designScenario" id="designScenarioIterate" value="iterate"><span><strong>迭代改版</strong><small id="designScenarioRecommendation">自动判断项目状态</small></span></label></fieldset>
           <button id="generateDesignDirections" type="button" class="quiet" aria-describedby="designDirectionsStatus" hidden>生成设计方向</button><p id="designDirectionsStatus" role="status"></p><fieldset id="designDirectionChoices" class="design-direction-choices" hidden><legend>选择一个设计方向</legend></fieldset>
           <fieldset class="design-mode"><legend data-en="Design reference">设计稿依据</legend><label class="design-mode-card"><input type="radio" name="designMode" id="designModeCreate" value="create" checked><span aria-hidden="true">✦</span><span><strong data-en="Generate without a reference">不引用已有设计稿</strong><small>AI 推荐：没有底稿时从零生成</small></span></label><label class="design-mode-card" id="designModeRefineCard"><input type="radio" name="designMode" id="designModeRefine" value="refine"><span aria-hidden="true">↗</span><span><strong data-en="Refine an existing design">基于已有设计稿细修</strong><small>基于选定的已有设计稿进行迭代</small><small id="designRefineAvailability">需先选择已有设计稿</small></span></label></fieldset>
-          <details class="design-additions"><summary>保留规则与自由发挥（可选）</summary><label for="preservationRules">明确要保留的元素（每行一项）</label><textarea id="preservationRules" rows="2" placeholder="例如：保留品牌配色、顶部导航和提交交互"></textarea><label for="creativeFreedom">自由发挥区</label><textarea id="creativeFreedom" rows="2" placeholder="描述允许 AI 自主设计的区域"></textarea><label for="designStrictness">规则严格度</label><select id="designStrictness"><option value="loose">宽松：仅约束共享元素</option><option value="standard" selected>标准：共享元素 + 推荐遵守页面设计</option><option value="strict">严格：报告所有偏差</option></select><p id="designRulesFeedback" class="feedback hidden" role="alert"></p><button id="retryDesignRules" type="button" class="quiet" data-en="Retry saving rules" hidden>重试保存规则</button></details>
+          <details class="design-additions"><summary>保留规则与自由发挥（可选）</summary><label for="preservationRules">明确要保留的元素（每行一项）</label><textarea id="preservationRules" rows="2" placeholder="例如：保留品牌配色、顶部导航和提交交互"></textarea><label for="creativeFreedom">自由发挥区</label><textarea id="creativeFreedom" rows="2" placeholder="描述允许 AI 自主设计的区域"></textarea><label for="designStrictness">规则严格度</label><select id="designStrictness"><option value="loose">宽松：仅约束共享元素</option><option value="standard" selected>标准：共享元素 + 推荐遵守页面设计</option><option value="strict">严格：报告所有偏差</option></select><p id="designRulesFeedback" aria-label="保留规则保存反馈" data-inventory-parent="#design" class="feedback hidden" role="alert"></p><button id="retryDesignRules" type="button" class="quiet" data-en="Retry saving rules" hidden>重试保存规则</button></details>
           <details class="design-additions"><summary>设计补充（可选）</summary><label for="designNotes" id="designNotesLabel" data-en="Content-unit-specific style additions or exceptions (optional)">当前内容单元风格补充/例外（可选）</label><textarea id="designNotes" rows="3" maxlength="500" data-placeholder-en="Optional: describe this content unit’s visual exception or emphasis" placeholder="可选：描述本页的风格补充或例外，不会修改全局总纲"></textarea></details>
           <p id="designModeHelp" class="design-help" role="status"></p>
           <p id="revisionBase" class="analysis-summary hidden" role="status"></p>
           <p id="designStyleSummary" class="design-help" role="status"></p>
-          <p id="designStyleConflict" class="design-help design-style-conflict hidden" role="alert"></p>
+          <p id="designStyleConflict" aria-label="设计风格冲突" data-inventory-parent="#design" class="design-help design-style-conflict hidden" role="alert"></p>
           <p id="designProviderNotice" class="design-help"></p>
           <p id="designGenerateHelp" class="design-help"></p>
           <p id="designInspectorImportHelp" class="design-help"></p>
@@ -738,7 +743,7 @@
           <button id="planModelSettings" class="quiet workspace-control" type="button" aria-haspopup="dialog" aria-controls="modelSettings" hidden data-en="Model settings">模型设置</button>
         </div>
         <p id="planTask" role="status" aria-atomic="true"></p>
-        <p id="planError" role="alert" aria-atomic="true"></p>
+        <p id="planError" aria-label="代码方案生成失败" data-inventory-parent="#implementation" role="alert" aria-atomic="true"></p>
       </section>
       <details class="panel"><summary id="planMaterialsTitle" data-en="Inputs and permissions">交接材料、权限与模型</summary>
         <dl class="plan-materials">
@@ -814,16 +819,18 @@
       <div class="write-actions"><button class="primary workspace-control" id="applyImplementation" type="button" disabled aria-haspopup="dialog" aria-controls="implementationConfirm" aria-describedby="implementationWriteScope implementationWriteHelp implementationWriteError">写入项目源码…</button></div>
     </div>
     <p id="targetMismatch" role="status"></p>
-    <p id="implementationWriteError" role="alert"></p>
+    <p id="implementationWriteError" aria-label="源码写回失败" data-inventory-parent="#implementation" role="alert"></p>
   </section>
   <div id="writeOutcome" hidden><p id="receiptImpact"></p>
-  <aside class="write-verify" aria-labelledby="implementationVerifyTitle"><strong id="implementationVerifyTitle"><span aria-hidden="true">ⓘ</span> <span data-en="Verify in the target project">下一步：在目标项目中验证</span></strong><p data-en="Run a build or test in the target project. Writing is not verification.">请在目标项目中构建或运行测试。写入不代表验证通过。</p></aside>
   <section class="impl-card" aria-labelledby="implementationRecordTitle">
-    <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><details id="implementationReceiptDetails" class="hidden"><summary data-en="Pages and files">涉及页面与文件</summary><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></details><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployFeedback" data-en="Redeploy current project">重新部署当前项目</button><p id="implementationDeployStatus" role="status" aria-atomic="true"></p><button id="openDeployment" class="quiet impl-action hidden" type="button">打开已部署版本</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
+    <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><details id="implementationReceiptDetails" class="hidden"><summary data-en="Pages and files">涉及页面与文件</summary><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></details><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployFeedback" data-en="Redeploy current project">重新部署当前项目</button><p id="implementationDeployStatus" role="status" aria-atomic="true"></p>
+    <p id="verifyLocally" data-en="Writing files does not run tests. Build and test in the target project, then compare desktop and mobile views.">写入文件不会自动运行测试。请在目标项目构建并运行测试，再对照确认稿检查电脑和手机页面。</p>
+    <details id="deploymentDiagnostics" hidden><summary data-en="Technical details">技术详情</summary><p id="deploymentReason"></p></details>
+    <button id="openDeployment" class="quiet impl-action hidden" type="button">打开已部署版本</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
   </section>
 
   </div>
-  <dialog id="implementationConfirm" aria-labelledby="implementationConfirmTitle" aria-describedby="implementationConfirmHelp implementationConfirmProject">
+  <dialog id="implementationConfirm" data-inventory-parent="#implementation" aria-labelledby="implementationConfirmTitle" aria-describedby="implementationConfirmHelp implementationConfirmProject">
     <h3 id="implementationConfirmTitle" data-en="Confirm writing to source">确认写回源码</h3><p id="implementationConfirmProject"></p><p id="implementationConfirmHelp" data-en="Apply this proposal to the project below? This modifies the listed source files and does not run build, tests, or deployment.">要将方案写回以下项目吗？此操作会修改所列源码，不会执行构建、测试或部署。</p><ul id="implementationConfirmFiles" class="impl-paths" tabindex="0" aria-labelledby="implementationConfirmTitle"></ul>
     <div class="actions"><button class="quiet impl-action" type="button" data-close="implementationConfirm" autofocus data-en="Cancel">取消</button><button class="primary impl-action" id="implementationConfirmApply" type="button" data-en="Write to source">写回源码</button></div>
   </dialog>
@@ -831,7 +838,7 @@
 </section>
 <p id="feedback" class="analysis-summary hidden" role="status"></p>
 </main>
-<dialog id="folderDialog" aria-labelledby="folderDialogTitle">
+<dialog id="folderDialog" data-inventory-parent="#setup" aria-labelledby="folderDialogTitle">
   <h3 id="folderDialogTitle" data-en="Choose a server directory">选择服务器目录</h3>
   <p class="folder-location"><span data-en="Current location:">当前位置：</span> <code id="folderBreadcrumbs"></code></p>
   <div class="folder-navigation">
@@ -844,7 +851,7 @@
   <p id="folderSelection" class="setup-help" role="status" aria-atomic="true"></p>
   <div class="actions"><button type="button" class="quiet workspace-control" data-close="folderDialog" autofocus data-en="Cancel">取消</button><button type="button" class="primary workspace-control" id="connectFolder" aria-describedby="folderSelection" disabled data-en="Use this directory">使用此目录</button></div>
 </dialog>
-<dialog id="pageDialog" aria-labelledby="addPageTitle">
+<dialog id="pageDialog" data-inventory-parent="#inventory" aria-labelledby="addPageTitle">
   <form id="addPageForm"><h3 id="addPageTitle" data-en="Add page">添加页面</h3>
     <label><span data-en="Type">类型</span><select id="pageCategory"><option value="page" data-en="Page">独立页面</option><option value="dialog" data-en="Dialog">弹窗 / 小窗</option><option value="state" data-en="State">状态</option></select></label>
     <label hidden><span data-en="Parent page">所属页面</span><select id="pageParent"></select></label>
@@ -856,7 +863,7 @@
     <p id="pageError" class="error" role="status"></p>
   </form>
 </dialog>
-<dialog id="imageDialog" aria-labelledby="imageTitle">
+<dialog id="imageDialog" aria-label="设计稿预览" data-inventory-parent="#design" aria-labelledby="imageTitle">
   <div class="preview-heading"><h3 id="imageTitle"></h3><button class="quiet" data-close="imageDialog" data-en="Close">关闭</button></div>
   <div id="reviewImageTools" class="button-row" hidden>
     <button id="reviewImageOut" class="quiet workspace-control" type="button" data-en="Zoom out">缩小</button>
@@ -873,7 +880,7 @@
       <button id="imageReviewApprove" class="primary workspace-control" type="button" aria-describedby="imageReviewState">批准此版本作为实现参考</button>
     </div>
     <p id="imageReviewModel" class="design-help"></p>
-    <p id="imageReviewFeedback" class="error hidden" role="alert"></p>
+    <p id="imageReviewFeedback" aria-label="图片审阅反馈" data-inventory-parent="#design-review" class="error hidden" role="alert"></p>
   </div>
 </dialog>
 <dialog id="modelSettings" aria-labelledby="modelSettingsTitle" aria-describedby="modelSettingsIntro">
@@ -942,16 +949,16 @@
   </div>
   <form method="dialog" class="model-footer"><p id="relayStatus" role="status" class="hidden"></p><button class="primary" data-en="Done">完成</button></form>
 </dialog>
-<dialog id="designTargetDialog" class="design-choice-dialog" aria-labelledby="designTargetDialogTitle">
+<dialog id="designTargetDialog" data-inventory-parent="#design" class="design-choice-dialog" aria-labelledby="designTargetDialogTitle">
   <div class="design-dialog-head"><h3 id="designTargetDialogTitle">更换生图目标</h3><button type="button" class="quiet" data-close="designTargetDialog">关闭</button></div>
   <p>请选择当前设计范围内的内容单元。</p><div id="designTargetOptions" class="design-target-options"></div>
   <div class="actions"><button type="button" class="quiet" data-close="designTargetDialog">取消</button><button type="button" class="primary" id="applyDesignTarget" disabled>应用目标</button></div>
 </dialog>
-<dialog id="designConfirmDialog" class="design-choice-dialog" aria-labelledby="designConfirmTitle">
+<dialog id="designConfirmDialog" data-inventory-parent="#design" class="design-choice-dialog" aria-labelledby="designConfirmTitle">
   <h3 id="designConfirmTitle">确认启动生图</h3><p id="designConfirmSummary"></p><details id="designConfirmDetails"><summary>查看分组明细</summary><div id="designConfirmDetailText"></div></details><p id="designConfirmProvider"></p>
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
-<dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=118"></script>
+<dialog id="interactionDialog" aria-label="操作确认" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
+<script type="module" src="/static/app.js?v=119"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

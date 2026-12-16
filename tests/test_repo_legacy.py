@@ -18,6 +18,20 @@ STAGES = ['/#setup', '/#inventory', '/#spec', '/#design', '/#implementation', '/
 OLD = ['/#briefs', '/#projectHistory']
 
 
+def test_legacy_draft_file_date_is_read_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.settings, 'data_dir', tmp_path / 'data')
+    pid = '123456abcdef'
+    draft = service.workspace_data() / 'projects' / pid / 'old.png'
+    draft.parent.mkdir(parents=True)
+    draft.write_bytes(b'legacy')
+    service.save_projects({pid: dict(name='旧档', source_mode='scratch', pages=[], analysis={},
+                                    artifacts=[dict(id='old', page_id='old-root', filename='old.png', created_at=None)])})
+    index = service.projects_file()
+    before = index.stat().st_mtime_ns, index.read_bytes()
+    assert service.get_project(pid)['artifacts'][0]['file_modified_at']
+    assert before == (index.stat().st_mtime_ns, index.read_bytes())
+
+
 def test_repo_legacy_inventory(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.setattr(service.settings, 'allowed_project_roots', str(root))
@@ -34,6 +48,14 @@ def test_repo_legacy_inventory(tmp_path, monkeypatch):
         result = asyncio.run(service.static_candidates(pid))
         assert {p['path'] for p in result['pages'] if p.get('category') == 'page'} == set(STAGES)
         assert {p['path'] for p in result['pages'] if p['selected']} == set(STAGES)
+        children = {p['panelId']: p for p in result['pages'] if p.get('category') in ('dialog', 'state')}
+        assert sum(p['category'] == 'dialog' for p in children.values()) == 10
+        assert sum(p['category'] == 'state' for p in children.values()) == 11
+        assert children['specStorageWarning']['title'] == '简报草稿存储提醒'
+        assert children['specStorageWarning']['parent_path'] == '/#spec'
+        assert children['imageDialog']['title'] == '设计稿预览'
+        assert children['interactionDialog']['title'] == '操作确认'
+        assert all(key != child['title'] for key, child in children.items())
         archived = result['archived_pages']
         assert {p['path']: p['merged_into'] for p in archived} == dict(zip(OLD, ['p1', 'p0']))
         assert all(p['selected'] is False and p['discovery'] == 'legacy_excluded' for p in archived)

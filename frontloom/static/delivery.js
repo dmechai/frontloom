@@ -1,11 +1,11 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=118';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=118';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=119';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=119';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=118';
-import {reviewBriefVersion} from './review.js?v=118';
+  renderArtifacts} from './design.js?v=119';
+import {reviewBriefVersion} from './review.js?v=119';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -825,25 +825,27 @@ function renderHandoff() {
   const deployReason = deployInfo?.reason || (ws.config?.deployment_enabled === false ? 'disabled' : deployEnabled ? 'ready' : 'unknown');
   const deployState = !ws.project ? 'neutral' : canDeploy ? 'ready' : deployEnabled ? 'pending' : 'disabled';
   const deployText = !ws.project ? ''
-    : deployReason === 'preview_owner_mismatch' ? tr('当前项目未获 8795 发布授权。请运维核对工作区指纹和项目 ID，无需重新写回。', 'Ask operations to verify the workspace fingerprint and project ID for 8795. No rewrite needed.')
-    : selfDeploy && !deployInfo.worker_ready ? tr('8795 的持久发布目录尚未就绪，请联系运维。', '8795 release storage is unavailable.')
-    : selfDeploy && deployReason === 'readonly' ? tr('当前项目只读，不能部署到 8795。', 'This project is read-only.')
-    : selfDeploy && ws.implementationReceipt?.preview_unsupported ? tr('写回包含不支持的文件，8795 只能发布前端静态文件。', 'Only frontend assets can be published to 8795.')
-    : review ? tr('运维已核验写回文件。请核对清单，确认后将一次性部署到本工作区的 8795 首页。', 'Check the reviewed files before publishing once to your 8795 homepage.')
-    : selfDeploy && deployReason === 'consumed' && deployInfo.status !== 'succeeded' ? tr('本次授权已使用，不能再次部署旧回执。', 'This one-time authorization has been used.')
-    : selfDeploy && !canDeploy && ws.implementationReceipt && deployInfo.status !== 'succeeded' ? tr('旧回执缺少部署凭据或文件校验，不能直接发布到 8795。请保留源码，联系运维核验。', 'Legacy receipt lacks authorization or file checks. Keep the source and contact operations.')
+    : deployReason === 'preview_owner_mismatch' ? tr('当前项目尚未获得预览发布授权，无需重新写回。', 'Preview publishing is not authorized. No rewrite needed.')
+    : selfDeploy && !deployInfo.worker_ready ? tr('预览服务暂不可用，请稍后重试。', 'Preview unavailable. Try again later.')
+    : selfDeploy && deployReason === 'readonly' ? tr('项目只读，不能发布预览。', 'This project is read-only.')
+    : selfDeploy && ws.implementationReceipt?.preview_unsupported ? tr('预览仅支持前端静态文件，此次写入包含其他文件。', 'Only frontend assets can be published.')
+    : review ? tr('请核对文件清单，确认后将发布到当前工作区的预览首页。', 'Check the reviewed files before publishing to your preview homepage.')
+    : selfDeploy && deployReason === 'consumed' && deployInfo.status !== 'succeeded' ? tr('本次授权已使用，不能重复发布。', 'This one-time authorization has been used.')
+    : selfDeploy && !canDeploy && ws.implementationReceipt && deployInfo.status !== 'succeeded' ? tr('旧回执无法验证，暂不能发布预览。请保留源码。', 'The old receipt cannot be verified. Keep the source.')
     : selfDeploy && deployInfo.status === 'succeeded' ? tr('已部署。刷新原域名首页查看效果；在原域名打开 /?workbench=1 可返回新版工作台。', 'Published. Refresh the original homepage; use /?workbench=1 for the current workbench.')
-    : selfDeploy && deployInfo.status === 'failed' ? tr('8795 发布失败，未切换版本。请核对快照文件、基线和发布目录后重试。', 'Publish failed. Check the snapshot, baseline and storage, then retry.')
-    : selfDeploy ? (canDeploy ? tr('已写回，可发布到当前工作区的 8795 首页。', 'Ready to publish to this workspace on 8795.') : tr('写回静态文件后可在此部署到 8795。', 'Write frontend assets before deploying to 8795.'))
+    : selfDeploy && deployInfo.status === 'failed' ? tr('预览发布失败，未切换版本。', 'Publish failed. The previous version is still live.')
+    : selfDeploy ? (canDeploy ? tr('可以发布到当前工作区的预览首页。', 'Ready to publish to your preview homepage.') : tr('写回静态文件后可发布预览。', 'Write frontend assets before publishing.'))
     : canDeploy ? tr('部署状态：已支持在线部署，可点击下方「重新部署当前项目」触发发布。', 'Deployment: ready. Click “Redeploy current project” below to trigger a deployment.')
       : deployEnabled ? (ws.implementationReceipt
-        ? tr('部署状态：本次写回记录未包含部署凭据，请重新写回源码后再触发部署。', 'Deployment: this write receipt has no deployment token. Write to source again to enable redeployment.')
+        ? tr('这次写入没有发布授权。', 'Publishing is not authorized for these changes.')
         : tr('部署状态：写回源码完成后，此处将显示「重新部署当前项目」按钮。', 'Deployment: the “Redeploy current project” button will appear here after writing changes to source.'))
-        : deployReason === 'worker_unavailable' ? tr('部署状态：当前环境部署服务未就绪（缺少部署队列目录），暂不可在线部署。', 'Deployment: the deployment worker is unavailable in this environment.')
+        : deployReason === 'worker_unavailable' ? tr('部署状态：当前环境部署服务未就绪，暂不可在线部署。', 'Deployment: the deployment worker is unavailable in this environment.')
           : deployReason === 'project_not_configured' ? tr('部署状态：当前项目未配置在线部署入口，写回源码后请在目标项目中手动验证或发布。', 'Deployment: not configured for this project. Verify or deploy in the target project after writing.')
             : tr('部署状态：当前环境未启用在线部署，写回源码后请按环境流程手动验证或发布。', 'Deployment: disabled in this environment. Verify or publish manually after writing to source.');
   implementationCondition('implementationDeployStatus', selfDeploy && deployInfo.status === 'failed' ? 'warning' : deployState, deployText);
-  $('deployImplementation').textContent = selfDeploy ? tr('重新部署 8795', 'Redeploy 8795') : tr('重新部署当前项目', 'Redeploy current project');
+  $('deploymentDiagnostics').hidden = deployReason !== 'preview_owner_mismatch';
+  implementationText('deploymentReason', deployReason === 'preview_owner_mismatch' ? tr('请管理员核对预览环境的工作区指纹和项目 ID。', 'Check workspace fingerprint and project ID with an administrator.') : '');
+  $('deployImplementation').textContent = selfDeploy ? tr('发布预览', 'Publish preview') : tr('重新部署当前项目', 'Redeploy current project');
   $('openDeployment').classList.toggle('hidden', !selfDeploy || deployInfo.status !== 'succeeded');
   $('deployImplementation').classList.toggle('hidden', !canDeploy && !review);
   $('deployImplementation').disabled = Boolean(ws.deploymentJob);
@@ -1315,7 +1317,7 @@ $('deployImplementation').onclick = () => run($('deployImplementation'), async (
   const review = selfDeploy && ws.project.deployment.review;
   if (review) {
     const list = Object.entries(review.hashes).map(([path, hash]) => `${path} · ${hash.slice(0, 12)}`).join('\n');
-    const question = tr('确认授权并立即部署以下已核验文件到本工作区的 8795 首页？不会重新生成或覆盖源码。', 'Authorize and publish these verified files to your 8795 homepage now? Source files will not be overwritten.');
+    const question = tr('确认授权并立即部署以下已核验文件到本工作区的预览首页？不会重新生成或覆盖源码。', 'Authorize and publish these verified files to your preview homepage now? Source files will not be overwritten.');
     if (!await frontloomConfirm(`${question}\n\n${list}\n\nSHA-256: ${review.fingerprint}`)
         || ws.project?.id !== id || ws.implementationReceipt !== receipt || ws.project.deployment.review !== review) return;
     const signed = await api(`/implementation/${enc(id)}/confirm-preview`, json('POST', {fingerprint: review.fingerprint, confirmed: true}));
@@ -1323,7 +1325,7 @@ $('deployImplementation').onclick = () => run($('deployImplementation'), async (
     receipt = ws.implementationReceipt = ws.project.write_receipt = signed;
     Object.assign(ws.project.deployment, {enabled: true, reason: 'ready', review: undefined});
   } else {
-    const prompt = selfDeploy ? tr('将写回的前端发布到本工作区的 8795 首页？', 'Publish this frontend to your 8795 homepage?')
+    const prompt = selfDeploy ? tr('将写回的前端发布到本工作区的预览首页？', 'Publish this frontend to your preview homepage?')
       : tr(`重新部署当前项目「${ws.project.name}」？`, `Redeploy the current project “${ws.project.name}”?`);
     if (!await frontloomConfirm(prompt) || ws.project?.id !== id || receipt !== ws.implementationReceipt) return;
   }
@@ -1354,12 +1356,12 @@ $('deployImplementation').onclick = () => run($('deployImplementation'), async (
         notice(feedback, tr('当前项目部署成功。请刷新该项目的访问页面验证效果。', 'Project deployment succeeded. Refresh the project site to verify the result.'));
         return;
       }
-      if (result?.status === 'failed') throw new UserError(tr('部署失败。请查看部署服务日志。', 'Deployment failed. Check the deployment service logs.'));
+      if (result?.status === 'failed') throw new UserError(tr('部署失败，请联系管理员。', 'Deployment failed. Contact an administrator.'));
       notice(feedback, result?.status === 'building'
         ? tr('正在构建新版…', 'Building the new version…')
         : tr('部署处理中，服务重启时可能短暂断开…', 'Deploying. The service may briefly disconnect during restart…'));
     }
-    if (current()) notice(feedback, tr('部署仍未返回结果，请查看部署服务日志。', 'Deployment status timed out. Check the deployment service logs.'));
+    if (current()) notice(feedback, tr('尚未收到发布结果，请稍后查看。', 'Publishing is taking longer than expected. Check again later.'));
   } finally {
     if (ws.deploymentJob === job) ws.deploymentJob = undefined;
   }

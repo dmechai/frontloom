@@ -33,7 +33,7 @@ const server = http.createServer((req,res)=>{
     }
     return;
   }
-  const routes = {'/api/version':{},'/api/config':{ai_configured:true,image_configured:true},'/api/projects':[project],'/api/projects/demo/access':project,
+  const routes = {'/api/version':{},'/api/config':{ai_configured:true,image_configured:true},'/api/projects':[project],'/api/projects/demo':project,
     '/api/implementation/demo/jobs':{status:'idle'},'/api/implementation/demo/eligibility':{pages:pages.map(p=>({page_id:p.id,can_generate:true})),file_owners:{}}};
   if(!routes[file]) res.statusCode=404;
   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(routes[file] || {}));
@@ -44,6 +44,8 @@ async function run(browser,width,height) {
   page.setDefaultTimeout(4000);
   page.on('pageerror',error=>errors.push(error.message));
   page.on('console',msg=>{if(msg.type()==='error') errors.push(msg.text());});
+  const access=[];
+  page.on('request',r=>{if(r.url().endsWith('/access')) access.push(r);});
   page.on('response',r=>{if(r.status()>=400) errors.push(r.url());});
   const base=`http://127.0.0.1:${server.address().port}/`;
   await page.addInitScript(()=>localStorage.setItem('frontloom-last-project','demo'));
@@ -64,14 +66,34 @@ async function run(browser,width,height) {
     await snap(name);
   };
   await go('root');await firstScreen(page,'projectNext');
+  assert(!await page.isVisible('#connectPanel'));
+  await click('#setupNav');await page.waitForURL('**#setup');await snap('connected');
+  await click('#switchProject');assert(await page.isVisible('#connectPanel'));
   await go('setup');await firstScreen(page,'submitProject');await click('#scratchStart');await snap('scratch');
   await page.fill('#scratchTitle','保留草稿');await click('#sourceStart');await click('#scratchStart');
   assert.equal(await page.inputValue('#scratchTitle'),'保留草稿');
   await go('inventory');
   assert(await page.locator('#scanSettings').evaluate(el=>!el.open));
   await firstScreen(page,'confirmInventoryScope');
-  assert((await page.locator('.inventory-type:visible').first().boundingBox()).y < height - 80);
+  const original={...pages[6],id:'old-root',discovery_exclusion_reason:'默认入口已合并到 /#setup'};
+  const conflict={id:'root-review',candidate:{title:'工作台首页',path:'/'},matches:['root','old-root'],reason:'同一入口'};
+  const children = ['dialog','state'].flatMap((category,i)=>Array.from({length:10+i},(_,n)=>({
+    category, id:n ? `${category}-${n}` : category, title:category==='dialog' ? `添加页面 ${n+1}` : `简报保存提醒 ${n+1}`,
+    path:`/#${category}${n}`, parent_path:'/#inventory', selected:false
+  })));
+  await page.evaluate(data=>{openProject(data);scrollTo(0,0);},{...project,pages:[...pages,...children],archived_pages:[original],inventory_reviews:[conflict],inventory_skipped_panels:[{path:'#info',title:'说明',kind:'anchor',reason:'页内说明'}]});
+  await snap('rescanned');
+  const first = await page.locator('.inventory-type:visible').first().boundingBox();
+  assert(first.y + first.height <= (await page.locator('.inventory-handoff').boundingBox()).y);
+  assert.match(await page.innerText('#inventoryCategories'),/独立页面已选 7\/7/);
+  assert.match(await page.innerText('#selectAllPageTypes'),/取消全选独立页面/);
   assert(await page.isVisible('[data-page-id=inventory] .page-actions'));
+  await click('.pending-reviews > summary');
+  await page.locator('.inventory-compare').first().scrollIntoViewIfNeeded();await snap('match');
+  const match=await page.innerText('.pending-reviews');
+  assert.match(match,/当前活跃档/);assert.match(match,/历史归档/);assert.match(match,/已确认稿 1/);
+  assert.doesNotMatch(match,/默认入口已合并/);
+  await click('.pending-reviews > summary');
   await click('#manualCandidate');await snap('add');await page.selectOption('#pageCategory','dialog');await snap('child');
   assert(await page.isVisible('#pageParent'));await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'manualCandidate');
@@ -108,13 +130,34 @@ async function run(browser,width,height) {
   await click('.orphan-design-target:first-of-type input >> nth=0');await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'openArchive');
   const incomplete={...pages[0],document:''};
+  await page.evaluate(data=>{openProject(data);scrollTo(0,0);},{...project,pages:[incomplete,...pages.slice(1)],artifacts:[],analysis:{...project.analysis,inventory_confirmed:false}});
+  await snap('scope-first');assert(await page.isVisible('#confirmDesignScope'));assert(!await page.isVisible('#completeDesignBrief'));
+  assert(!await page.isVisible('.design-batch > summary'));
+  assert(await page.locator('#designPageList').evaluate(el=>el.scrollHeight<=el.clientHeight+1));
   await page.evaluate(data=>{openProject(data);scrollTo(0,0);},{...project,pages:[incomplete],artifacts:[],write_receipt:null});
   await snap('empty');assert(await page.isVisible('#completeDesignBrief'));await click('#completeDesignBrief');
   await page.waitForSelector('#briefsMarkdown:visible');
   await go('design-review');assert(!await page.isVisible('#reviewCompareToggle'));
   assert((await page.locator('#reviewPreviews').boundingBox()).y<height-100);
+  await page.evaluate(data=>openProject(data),{...project,pages:[{...pages[6],title:'Front Loom — 前端设计工作台'}],artifacts:[]});
+  await snap('no-review');
+  assert.equal(await page.locator('.version-review a[href="#design"]:visible').count(),1);
+  assert(!await page.isVisible('#reviewCurrentVersion'));assert(!await page.isVisible('#reviewApprovedVersion'));
   await go('implementation');assert(!await page.isVisible('#implementationReceiptFiles'));
+  assert.doesNotMatch(await page.innerText('body'),/8795|工作区指纹|项目 ID/);
+  assert(await page.isVisible('#verifyLocally'));
+  assert(!await page.locator('#implementationPlanTitle').evaluate(el=>el.matches(':focus')));
   await click('#implementationReceiptDetails summary');assert(await page.isVisible('#implementationReceiptFiles'));
+  await page.route('**/api/projects/demo',route=>route.fulfill({json:{...project,pages:[],writable:false,write_access:{available:true},artifacts:[],analysis:{}}}));
+  await page.goto(base+'?view=empty-project');
+  await page.waitForSelector('body[data-project-connected=true]');
+  assert.equal(access.length,0);
+  await page.route('**/api/projects/demo/access',route=>route.fulfill({json:{writable:true,write_access:{available:true}}}));
+  await click('.check-details summary');
+  const request=page.waitForRequest(r=>r.url().endsWith('/access'));
+  await click('#requestWriteAccess');assert.deepEqual((await request).postDataJSON(),{writable:true});
+  await page.waitForSelector('#requestWriteAccess',{state:'hidden'});
+  assert.equal(access.length,1);
   await page.close();console.log(width,JSON.stringify(errors));return errors;
 }
 (async()=>{

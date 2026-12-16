@@ -84,6 +84,16 @@ def test_conflicting_evidence_and_multiple_claims_do_not_merge():
     assert identity.discovered_pages([dict(path='/', title='same')], [manual])[0]['id'] != 'm'
 
 
+def test_unnamed_subviews_require_review(tmp_path):
+    (tmp_path / 'index.html').write_text('<main>首页</main><dialog id="rawDialog"></dialog>'
+                                         '<p role="alert" id="errorBox" aria-label="internalError"></p>')
+    index = Index.scan(tmp_path)
+    children = list(identity.subviews(index, index.entries()))
+    reviews = []
+    assert not identity.discovered_pages(children, [], reviews=reviews)
+    assert {r['candidate']['title'] for r in reviews} == {'用途待核对的弹窗', '用途待核对的状态'}
+
+
 def test_classification_routes_navigation_subviews_and_actions(tmp_path):
     (tmp_path / 'index.html').write_text('''<title>Home</title><main>
         <a href="#setup" data-inventory-route="Setup">Setup</a>

@@ -29,7 +29,7 @@ const path = require('node:path');
       }
       if (file === '/api/config') return route.fulfill({json: {ai_configured: true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
-      if (file === '/api/projects/scan/access') return route.fulfill({json: project});
+      if (file === '/api/projects/scan') return route.fulfill({json: project});
       if (file === '/api/projects/scan/page-selection' && request.method() === 'POST') {
         const {page_ids, selected} = request.postDataJSON();
         assert.deepEqual(page_ids, project.pages.map(p => p.id));
@@ -70,8 +70,9 @@ const path = require('node:path');
     }
     await open('待选范围');
     assert.equal(await mark.getAttribute('data-state'), 'neutral');
-    assert.equal(await page.locator('#inventoryCategories button').first().innerText(), '独立页面 7');
-    assert.equal(await page.locator('#selectAllPageTypes').innerText(), '全选当前筛选（7）');
+    assert.match(await page.innerText('#inventoryCategories'), /上次盘点结果/);
+    assert.equal(await page.locator('#inventoryCategories button').first().innerText(), '上次结果已选 0/7');
+    assert.equal(await page.locator('#selectAllPageTypes').innerText(), '全选上次结果（7）');
     assert.match(await help.innerText(), /请先勾选页面/);
     assert(await confirm.isDisabled());
     await checkLayout('待选');

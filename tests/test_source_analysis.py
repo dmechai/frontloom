@@ -615,7 +615,7 @@ def test_semantic_page_and_controlled_panel_titles_precede_short_labels_and_site
 
 def test_inventory_skipped_rows_render_a_separator_between_route_and_reason():
     script = (Path(__file__).parents[1] / 'frontloom/static/inventory.js').read_text()
-    assert "node('span', ` · ${item.reason}`)" in script
+    assert "node('span', ` · ${reason}`)" in script
 
 
 def test_unverified_aliases_and_independent_hash_routes_are_preserved(tmp_path):

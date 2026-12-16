@@ -20,7 +20,7 @@ const path = require('node:path');
       if (file === '/' || file.startsWith('/static/')) return route.fulfill({path: path.join(__dirname, '../frontloom/static', file === '/' ? 'index.html' : file.slice(8))});
       if (file === '/api/config') return route.fulfill({json: {ai_configured: false, channel_configurable: true, image_configured: true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
-      if (file === '/api/projects/test/access') return route.fulfill({json: project});
+      if (file === '/api/projects/test') return route.fulfill({json: project});
       if (file === '/api/projects/test/design-directions') {
         const headers = route.request().headers();
         assert.equal(headers['x-frontloom-text-base-url'], 'https://relay.test');
