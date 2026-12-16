@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     allowed_project_roots: str = "/workspace"
     writable_project_roots: str = ""
     deployment_projects: str = ""
+    deployment_preview_urls: dict[str, str] = {}
     preview_project_id: str = ""
     preview_workspace_sha256: str = ""
     preview_review_sha256: str = ""
@@ -507,7 +508,7 @@ def get_project(project_id: str, refresh: bool = False) -> dict[str, Any]:
     if project.get("source_mode") == "scratch":
         return {"id": project_id, **project, "writable": False, "inventory_job": {"status": "not_applicable"},
                 "source_read_status": {"state": "not_applicable"},
-                "deployment": deployment.deployment_status_info(None),
+                "deployment": {"enabled": False, "configured": False, "worker_ready": False, "reason": "disabled"},
                 "pages": [page_view(page, project.get("analysis", {}).get("design_brief", ""), page_preservation_rules(project, page)) for page in project.get("pages", [])],
                 "source": {"readable": False, "indexed_files": 0},
                 "analysis": project.get("analysis", {}) | {"design_brief_stale": False}}
@@ -4283,9 +4284,23 @@ def logged_apply(project_id, payload, row):
                     if temporary not in rollback_preserve:
                         temporary.unlink(missing_ok=True)
         files = list(plan["files"])
-        receipt = {"files": files, "pages": plan.get("coverage", []), "skipped": (plan.get('validation') or {}).get('skipped', []), "at": datetime.now(timezone.utc).isoformat()}
+        receipt = {"files": files, "pages": plan.get("coverage") or [], "skipped": (plan.get('validation') or {}).get('skipped', []), "at": datetime.now(timezone.utc).isoformat()}
         deployment.issue_token(root, receipt, project_id, project, plan['files'])
         store(project_id, {"write_receipt": receipt})
+        # 仅保留逐页范围和文件摘要，不复制源码、模型原文或部署凭据。
+        stored_pages = [{key: page[key] for key in ('page_id', 'title', 'files', 'file_impact', 'self_check_status') if key in page}
+                        for page in receipt['pages'] if isinstance(page, dict)]
+        summary = {
+            'at': receipt['at'], 'task_id': task_id,
+            'pages': stored_pages,
+            'files': {name: {'before': change['before'], 'after': sha256(change['after'].encode()).hexdigest()}
+                      for name, change in plan['files'].items()},
+        }
+        summary_path = plan_path.with_name('implementation-summary.json')
+        try:
+            project_storage.atomic_text(summary_path, json.dumps(summary, ensure_ascii=False, indent=2))
+        except OSError:
+            implementation_log('summary_write_failed', task_id=task_id)
     implementation_jobs.pop(implementation_job_key(project_id), None)
     implementation_progress[plan_path] = {"status": "complete", "stage": "complete", "completed": len(files), "total": len(files), "task_id": task_id}
     implementation_log("write_completed", stage="write", http_status=200, written_file_count=len(files), page_count=len(receipt["pages"]))

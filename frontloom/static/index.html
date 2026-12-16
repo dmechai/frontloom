@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=124">
-<link rel="stylesheet" href="/static/workspace-layout.css?v=124">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=125">
+<link rel="stylesheet" href="/static/workspace-layout.css?v=125">
 </head>
 <body data-inventory-home="工作台首页" data-inventory-home-region="#setup" data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -825,10 +825,9 @@
   </section>
   <div id="writeOutcome" hidden><p id="receiptImpact"></p>
   <section class="impl-card" aria-labelledby="implementationRecordTitle">
-    <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><details id="implementationReceiptDetails" class="hidden"><summary data-en="Pages and files">涉及页面与文件</summary><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></details><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployFeedback" data-en="Redeploy current project">重新部署当前项目</button><p id="implementationDeployStatus" role="status" aria-atomic="true"></p>
+    <h3 id="implementationRecordTitle" data-en="Write receipt">写回记录</h3><p id="implementationReceipt" role="status" aria-atomic="true"></p><details id="implementationReceiptDetails" class="hidden"><summary data-en="Pages and files">涉及页面与文件</summary><p id="implementationReceiptPages"></p><ul id="implementationReceiptFiles" class="impl-paths"></ul></details><button class="quiet impl-action hidden" id="deployImplementation" type="button" aria-describedby="implementationDeployStatus" data-en="Deploy and refresh">部署并刷新</button><p id="implementationDeployStatus" role="status" aria-atomic="true"></p>
     <p id="verifyLocally" data-en="Writing files does not run tests. Build and test in the target project, then compare desktop and mobile views.">写入文件不会自动运行测试。请在目标项目构建并运行测试，再对照确认稿检查电脑和手机页面。</p>
-    <details id="deploymentDiagnostics" hidden><summary data-en="Technical details">技术详情</summary><p id="deploymentReason"></p></details>
-    <button id="openDeployment" class="quiet impl-action hidden" type="button">打开已部署版本</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
+    <button id="openDeployment" class="quiet impl-action hidden" type="button" data-en="Open preview">打开预览</button><p id="implementationDeployFeedback" role="status" class="hidden"></p>
   </section>
 
   </div>
@@ -961,6 +960,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" aria-label="操作确认" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=124"></script>
+<script type="module" src="/static/app.js?v=125"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

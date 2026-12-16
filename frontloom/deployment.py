@@ -66,7 +66,11 @@ def deployment_status_info(root: Path | None, project_id=None, project=None) -> 
     worker_ready = bool(queue.is_dir() and os.access(queue, os.W_OK | os.X_OK))
     if not worker_ready:
         return {"enabled": False, "configured": True, "worker_ready": False, "reason": "worker_unavailable"}
-    return {"enabled": True, "configured": True, "worker_ready": True, "reason": "ready"}
+    result = {"enabled": True, "configured": True, "worker_ready": True, "reason": "ready"}
+    url = settings.deployment_preview_urls.get(deployment_recipe(root), '')
+    if re.fullmatch(r'https?://[^\s/@?#]+(?:/[^\s]*)?', url):
+        result['preview_url'] = url
+    return result
 
 
 def issue_token(root: Path, receipt: dict, project_id=None, project=None, changes=None) -> None:
@@ -79,6 +83,8 @@ def issue_token(root: Path, receipt: dict, project_id=None, project=None, change
             if previous.get('preview_review') and info['reason'] != 'consumed':
                 previous = {}
             preview.bind(receipt, changes, previous)
+            if receipt.get('deployment_token'):
+                receipt['preview_project'] = project_id
     elif info['enabled']:
         receipt["deployment_token"] = uuid4().hex
 
@@ -87,7 +93,7 @@ def confirm_preview(project_id: str, payload: ReviewConfirmation) -> dict:
     from .app import implementation_lock, project_path, project_record, store
 
     if not payload.confirmed or not preview.owner(project_id):
-        raise HTTPException(403, '需要原工作区确认本次核验。')
+        raise HTTPException(403, '历史核验仅对原绑定工作区有效。')
     with implementation_lock, project_storage.write_lock():
         project = project_record(project_id)
         review = preview.info(project_path(project_id), project_id, project).get('review')
@@ -111,6 +117,8 @@ def request_deployment(project_id: str, payload: ApplyImplementationInput) -> di
             return preview.publish(project_path(project_id), project_id, project)
 
     project = project_record(project_id)
+    if project.get('source_mode', 'server') != 'server':
+        raise HTTPException(403, '上传分析不提供服务器部署。')
     recipe = deployment_recipe(project_path(project_id))
     if (not recipe or not project.get("writable") or (project.get('write_receipt') or {}).get('preview_hashes')
             or not payload.token or (project.get("write_receipt") or {}).get("deployment_token") != payload.token):

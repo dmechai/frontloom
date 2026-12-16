@@ -1346,6 +1346,13 @@ class WorkspaceTests(unittest.TestCase):
                 receipt = client.post(f"/api/implementation/{project}/apply", json={"token": proposal["token"]}).json()
                 self.assertEqual(receipt["files"], ["index.html"])
                 self.assertEqual(len(receipt["pages"]), 2)
+                summary_path, = (root / 'data').rglob('implementation-summary.json')
+                self.assertFalse(summary_path.with_name('implementation.json').exists())
+                summary = module.json.loads(summary_path.read_text())
+                self.assertEqual([p['page_id'] for p in summary['pages']], [p['page_id'] for p in receipt['pages']])
+                self.assertEqual(summary['files']['index.html']['after'], module.sha256(source.read_bytes()).hexdigest())
+                self.assertNotIn(proposal['token'], summary_path.read_text())
+                self.assertNotIn('feature-grid', summary_path.read_text())
                 self.assertIn('class="hero"', source.read_text())
                 self.assertIn('class="feature-grid"', source.read_text())
                 if large:

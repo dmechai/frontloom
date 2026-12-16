@@ -59,6 +59,18 @@ def test_project_deployment_status_and_half_open_worker_guard(monkeypatch, tmp_p
         assert view['deployment'] == {'enabled': True, 'configured': True, 'worker_ready': True, 'reason': 'ready'}
 
 
+def test_public_upload_cannot_use_server_deployment(monkeypatch, tmp_path):
+    monkeypatch.setattr(app.settings, 'deployment_projects', f'{tmp_path}=fixture')
+    monkeypatch.setattr(app.settings, 'deployment_queue', tmp_path)
+    monkeypatch.setattr(app.settings, 'deployment_preview_urls', {'fixture': 'https://example.org/preview'})
+    assert deployment.deployment_status_info(tmp_path)['preview_url'] == 'https://example.org/preview'
+    monkeypatch.setattr(app, 'project_record', lambda _: {'source_mode': 'scratch', 'writable': True,
+                                                        'write_receipt': {'deployment_token': 'old'}})
+    with TestClient(app.app) as client:
+        assert client.post('/api/implementation/p/deploy', json={'token': 'old'}).status_code == 403
+    assert not (tmp_path / 'pending').exists()
+
+
 def test_only_configured_projects_queue_and_pending_is_exclusive(monkeypatch, tmp_path):
     monkeypatch.setattr(app.settings, 'deployment_projects', f'{tmp_path}=fixture')
     monkeypatch.setattr(app.settings, 'deployment_queue', tmp_path)

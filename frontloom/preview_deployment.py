@@ -1,4 +1,4 @@
-"""8795 单工作区静态发布。永不执行快照代码，也不使用宿主机部署队列。"""
+"""8795 按浏览器工作区隔离静态发布。永不执行快照代码，也不使用宿主机部署队列。"""
 import json
 import os
 import re
@@ -28,18 +28,34 @@ def configured():
     return settings.deployment_projects.strip() == f'{SOURCE}={RECIPE}'
 
 
-def owner(project_id=None):
+def workspace_key():
     from .app import browser_workspace, settings
     workspace = browser_workspace.get()
-    return (configured() and settings.isolate_browser_workspaces and workspace
-            and sha256(workspace.encode()).hexdigest() == settings.preview_workspace_sha256
+    if configured() and settings.isolate_browser_workspaces and workspace:
+        return sha256(workspace.encode()).hexdigest()
+    return None
+
+
+def owner(project_id=None):
+    # 仅用于兼容已离线核验的历史回执，普通写回与发布不依赖预设身份。
+    from .app import settings
+    return (workspace_key() == settings.preview_workspace_sha256
             and re.fullmatch('[a-f0-9]{12}', settings.preview_project_id)
             and project_id in (None, settings.preview_project_id))
 
 
 def directory():
     from .app import settings
-    return PUBLISH / settings.preview_workspace_sha256 / settings.preview_project_id
+    # 离线回退工具传入的已经是工作区摘要，不应再次哈希。
+    key = workspace_key() or settings.preview_workspace_sha256
+    if not re.fullmatch('[a-f0-9]{64}', key):
+        raise ValueError('缺少工作区。')
+    folder = PUBLISH / key
+    if key == settings.preview_workspace_sha256 and re.fullmatch('[a-f0-9]{12}', settings.preview_project_id):
+        legacy = folder / settings.preview_project_id
+        if (legacy / 'state.json').is_file() and not (folder / 'state.json').exists():
+            return legacy
+    return folder
 
 
 def state():
@@ -53,10 +69,9 @@ def state():
 def info(root, project_id, project):
     from .app import writable_root
     from . import preview_review
-    if root != SOURCE or not project_id:
+    if (root != SOURCE or not project_id or not workspace_key()
+            or project.get('source_mode', 'server') != 'server'):
         return dict(enabled=False, configured=False, worker_ready=False, reason='project_not_configured')
-    if not owner(project_id):
-        return dict(enabled=False, configured=False, worker_ready=False, reason='preview_owner_mismatch')
     ready = PUBLISH.is_dir() and os.access(PUBLISH, os.W_OK | os.X_OK)
     writable = bool(project.get('writable') and writable_root(root))
     result = dict(target='8795', configured=True, enabled=ready and writable, worker_ready=ready,
@@ -71,17 +86,19 @@ def info(root, project_id, project):
         result.update(enabled=False, reason='unverified')
     current = state()
     spent = current.get('consumed_review')
-    if result['reason'] == 'unverified' and not spent:
+    if receipt.get('preview_project', project_id) != project_id:
+        result.update(enabled=False, reason='unverified')
+    if result['reason'] == 'unverified' and not spent and owner(project_id):
         review = preview_review.approved(project)
         if review:
             result.update(review=review, reason='confirmation_required')
     if receipt.get('preview_review'):
         if spent:
             result.update(enabled=False, reason='consumed')
-        elif not preview_review.matches_signed(receipt):
+        elif not owner(project_id) or not preview_review.matches_signed(receipt):
             result.update(enabled=False, reason='unverified')
-    if current.get('receipt') and current['receipt'] == identity(receipt):
-        result.update(job=current.get('job'), status=current.get('status'))
+    if current.get('receipt') and current['receipt'] == identity(receipt) and current.get('project', project_id) == project_id:
+        result.update(job=current.get('job'), status=current.get('status'), error=current.get('error'))
     return result
 
 
@@ -126,8 +143,11 @@ def bundle(root, hashes, *, legacy=False):
 
 
 def publish(root, project_id, project):
-    if not info(root, project_id, project)['enabled']:
-        raise HTTPException(403, '当前工作区、项目或回执未获 8795 发布授权。')
+    details = info(root, project_id, project)
+    if details['reason'] == 'worker_unavailable':
+        raise HTTPException(503, '预览目录暂不可用，请恢复后重试。')
+    if not details['enabled']:
+        raise HTTPException(403, '请检查当前项目的写回记录与读写状态。')
     receipt = project['write_receipt']
     key = identity(receipt)
     prior = state()
@@ -135,7 +155,7 @@ def publish(root, project_id, project):
         return {'job': prior['job']}
     job = uuid4().hex
     output = directory() / job
-    record = dict(job=job, receipt=key, active=prior.get('active'), previous=prior.get('previous'),
+    record = dict(job=job, project=project_id, receipt=key, active=prior.get('active'), previous=prior.get('previous'),
                   consumed_review=prior.get('consumed_review'), status='failed')
     # 先原子记录保守结果。即使进程在构建中被终止，下次也只读到失败和旧版本。
     pointer = directory() / 'state.json'
@@ -152,25 +172,31 @@ def publish(root, project_id, project):
                 subprocess.run(['node', '--input-type=module', '--check'], input=text.encode(), check=True,
                                timeout=5, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             (output / name).write_text(text, encoding='utf-8')
+        completed = dict(record, active=job, previous=prior.get('active'), status='succeeded')
         if receipt.get('preview_review'):
-            record['consumed_review'] = receipt['preview_review']
-        record.update(active=job, previous=prior.get('active'), status='succeeded')
-        atomic_text(pointer, json.dumps(record))
-    except (ValueError, OSError, subprocess.SubprocessError):
+            completed['consumed_review'] = receipt['preview_review']
+        atomic_text(pointer, json.dumps(completed))
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         shutil.rmtree(output, ignore_errors=True)
+        record['error'] = ('syntax' if isinstance(exc, subprocess.SubprocessError) else
+                           'integrity' if isinstance(exc, (ValueError, RuntimeError)) else 'storage')
+        try:
+            atomic_text(pointer, json.dumps(record))
+        except OSError:
+            pass  # 初始失败记录仍指向旧版本。
     return {'job': job}
 
 
 def status(job):
-    if owner():
+    if workspace_key():
         current = state()
         if current.get('job') == job:
-            return {'status': current['status']}
+            return {'status': current['status'], **({'error': current['error']} if current.get('error') else {})}
     raise HTTPException(404, 'Deployment not found.')
 
 
 def active():
-    if owner():
+    if workspace_key():
         job = state().get('active')
         if isinstance(job, str) and re.fullmatch('[a-f0-9]{32}', job):
             return job
@@ -188,7 +214,7 @@ def home():
 
 def asset(path, version):
     if path in ASSETS and version and re.fullmatch('[a-f0-9]{32}', version):
-        current = state() if owner() else {}
+        current = state() if workspace_key() else {}
         if version in (current.get('active'), current.get('previous')):
             return FileResponse(directory() / version / path, headers=PRIVATE)
         raise HTTPException(404, headers=PRIVATE)

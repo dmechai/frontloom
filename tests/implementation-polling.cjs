@@ -343,7 +343,7 @@ const validProposal = {
   // 半开状态（队列目录未就绪）
   project.deployment = {enabled: false, configured: true, worker_ready: false, reason: 'worker_unavailable'};
   vm.runInContext('renderHandoff()', env);
-  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.equal($('deployImplementation').classList.contains('hidden'), false);
   assert.match($('implementationDeployStatus').textContent, /部署服务未就绪/);
 
   // 已启用部署（如 8794）：写回前明确告知写回完成后出现部署按钮
@@ -352,7 +352,7 @@ const validProposal = {
   vm.runInContext('renderHandoff()', env);
   assert.equal($('deployImplementation').classList.contains('hidden'), true);
   assert.equal($('implementationDeployStatus').dataset.state, 'pending');
-  assert.match($('implementationDeployStatus').textContent, /写回源码完成后，此处将显示「重新部署当前项目」按钮/);
+  assert.match($('implementationDeployStatus').textContent, /写回源码后即可部署/);
 
   // 已启用部署：写回成功后展示部署按钮与就绪提示
   ws.implementationReceipt = {at: '2026-12-15T12:00:00Z', files: ['index.html'], pages: [{title: '首页'}], deployment_token: 'live-tok'};
@@ -360,7 +360,13 @@ const validProposal = {
   assert.equal($('deployImplementation').classList.contains('hidden'), false);
   assert.equal($('deployImplementation').disabled, false);
   assert.equal($('implementationDeployStatus').dataset.state, 'ready');
-  assert.match($('implementationDeployStatus').textContent, /已支持在线部署/);
+  assert.match($('implementationDeployStatus').textContent, /目标服务器/);
+  assert.equal($('deployImplementation').textContent, '部署到目标服务器');
+  project.source_mode = 'scratch';
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  assert.match($('implementationDeployStatus').textContent, /分析/);
+  project.source_mode = 'server';
 
   project.deployment.target = '8795';
   vm.runInContext('renderHandoff()', env);
@@ -370,24 +376,16 @@ const validProposal = {
   project.deployment.status = 'failed';
   vm.runInContext('renderHandoff()', env);
   assert.match($('implementationDeployStatus').textContent, /未切换版本/);
-  assert.equal($('deployImplementation').textContent, '发布预览');
-  assert.equal($('openDeployment').classList.contains('hidden'), true);
+  assert.equal($('deployImplementation').textContent, '重试部署');
   project.deployment.status = 'succeeded';
   vm.runInContext('renderHandoff()', env);
   assert.equal($('openDeployment').classList.contains('hidden'), false);
-  assert.match($('implementationDeployStatus').textContent, /刷新原域名/);
-
-  ws.implementationReceipt = {files: ['frontloom/static/style.css']};
-  project.deployment = {enabled: false, reason: 'preview_owner_mismatch'};
-  vm.runInContext('renderHandoff()', env);
-  assert.doesNotMatch($('implementationDeployStatus').textContent, /8795|工作区指纹|项目 ID/);
-  assert.match($('deploymentReason').textContent, /工作区指纹和项目 ID/);
+  assert.match($('implementationDeployStatus').textContent, /部署完成/);
   assert.equal($('deployImplementation').classList.contains('hidden'), true);
   project.deployment = {target: '8795', worker_ready: true, enabled: false,
     review: {fingerprint: 'approved', hashes: {'frontloom/static/style.css': 'verified'}}};
   vm.runInContext('renderHandoff()', env);
-  assert.equal($('deployImplementation').textContent, '发布预览');
-  assert.equal($('deployImplementation').classList.contains('hidden'), false);
+  assert.equal($('deployImplementation').textContent, '部署并刷新');
   const calls = [];
   env.api = async (path, options) => {
     calls.push(path);
@@ -400,11 +398,11 @@ const validProposal = {
     assert.equal(options.body.confirmed, true);
     return {...ws.implementationReceipt, deployment_token: 'signed', preview_hashes: project.deployment.review.hashes, preview_review: 'approved'};
   };
-  env.frontloomConfirm = async () => false;
+  const pending = $('deployImplementation').onclick();
+  assert.equal($('deployImplementation').disabled, true);
+  assert.equal($('deployImplementation').textContent, '正在部署…');
   await $('deployImplementation').onclick();
-  assert.equal(calls.length, 0);
-  env.frontloomConfirm = async text => text.includes('frontloom/static/style.css') && text.includes('approved');
-  await $('deployImplementation').onclick();
+  await pending;
   assert.deepEqual(calls, [`/implementation/${project.id}/confirm-preview`, `/implementation/${project.id}/deploy`, '/deployments/release']);
   assert.equal($('deployImplementation').classList.contains('hidden'), true);
   assert.equal($('openDeployment').classList.contains('hidden'), false);
@@ -412,6 +410,22 @@ const validProposal = {
   assert.equal(env.location.href, '/');
   assert.equal(ws.implementationReceipt.deployment_token, 'signed');
 
+  project.deployment.status = undefined;
+  vm.runInContext('renderHandoff()', env);
+  env.api = async path => path.endsWith('/deploy') ? {job:'retry'} : {status:'failed',error:'integrity'};
+  await $('deployImplementation').onclick();
+  assert.equal($('deployImplementation').textContent, '重试部署');
+  assert.match($('implementationDeployStatus').textContent, /静态文件/);
+  env.api = async path => path.endsWith('/deploy') ? {job:'retry'} : {status:'succeeded'};
+  Object.defineProperty(env.location, 'href', {set() {throw Error('blocked');}, configurable:true});
+  await $('deployImplementation').onclick();
+  assert.equal($('openDeployment').classList.contains('hidden'), false);
+  assert.equal($('deployImplementation').classList.contains('hidden'), true);
+  delete env.location.href;
+  project.deployment = {enabled:true, preview_url:'https://example.org/preview'};
+  vm.runInContext('renderHandoff()', env);
+  await $('deployImplementation').onclick();
+  assert.equal(env.location.href, project.deployment.preview_url);
   console.log('IMPLEMENTATION_POLLING_OK');
 })().catch(error => {
   console.error(error);

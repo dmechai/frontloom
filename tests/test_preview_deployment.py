@@ -78,7 +78,7 @@ def test_private_static_release_survives_restart_and_failed_retry(site):
     original = path.read_bytes()
     path.write_text('modified outside receipt')
     failed = client.post(url, json=payload).json()['job']
-    assert client.get('/api/deployments/' + failed).json()['status'] == 'failed'
+    assert client.get('/api/deployments/' + failed).json() == {'status': 'failed', 'error': 'integrity'}
     assert client.get('/api/projects/' + pid).json()['deployment']['status'] == 'failed'
     assert job in client.get('/').text
     path.write_bytes(original)
@@ -90,6 +90,36 @@ def test_private_static_release_survives_restart_and_failed_retry(site):
     preview_rollback.rollback(retry)
     assert job in client.get('/').text
     assert client.get('/api/deployments/' + retry).json()['status'] == 'failed'
+
+
+def test_other_workspace_and_project_publish_to_separate_state(site, monkeypatch):
+    client, root, pid, project, index = site
+    monkeypatch.setattr(app.settings, 'preview_workspace_sha256', '')
+    monkeypatch.setattr(app.settings, 'preview_project_id', '')
+    first = client.post(f'/api/implementation/{pid}/deploy', json=write(site)).json()['job']
+    workspace, other = 'b' * 64, 'abcdef123456'
+    other_index = index.parent.parent / workspace / 'projects.json'
+    other_index.parent.mkdir()
+    with TestClient(app.app) as second:
+        second.cookies.set('frontloom_workspace', workspace)
+        payload = write((second, root, other, dict(project, write_receipt=None), other_index))
+        url = f'/api/implementation/{other}/deploy'
+        assert client.post(url, json=payload).status_code == 404
+        job = second.post(url, json=payload).json()['job']
+        assert job in second.get('/').text and first not in second.get('/').text
+        assert second.get('/api/deployments/' + first).status_code == 404
+        assert (preview.PUBLISH / sha256(workspace.encode()).hexdigest() / job / 'index.html').is_file()
+    assert first in client.get('/').text and job not in client.get('/').text
+    assert client.get('/api/deployments/' + job).status_code == 404
+
+
+def test_failed_publish_reports_reason_and_retains_previous_release(site):
+    client, _, pid, _, _ = site
+    url = f'/api/implementation/{pid}/deploy'
+    first = client.post(url, json=write(site)).json()['job']
+    failed = client.post(url, json=write(site, 'app.js', '\nconst = ;')).json()['job']
+    assert client.get('/api/deployments/' + failed).json() == {'status': 'failed', 'error': 'syntax'}
+    assert first in client.get('/').text
 
 
 def test_interrupted_publish_retains_last_release(site, monkeypatch):
@@ -186,7 +216,7 @@ def test_new_write_survives_unavailable_storage_and_stale_review(site, monkeypat
     token = write(site)
     assert 'wrong' not in project['write_receipt']['preview_hashes']
     url = f'/api/implementation/{pid}/deploy'
-    assert client.post(url, json=token).status_code == 403
+    assert client.post(url, json=token).status_code == 503
     preview.PUBLISH.mkdir()
     before = index.stat().st_mtime_ns, index.read_bytes()
     assert client.get('/api/projects/' + pid).json()['deployment']['enabled']
@@ -200,10 +230,10 @@ def test_wrong_project_disabled_worker_and_source_drift(site, monkeypatch):
     url = f'/api/implementation/{pid}/deploy'
     other = '123456789abd'
     index.write_text(json.dumps({pid: project, other: project}))
-    assert client.get('/api/projects/' + other).json()['deployment']['reason'] == 'preview_owner_mismatch'
+    assert client.get('/api/projects/' + other).json()['deployment']['reason'] == 'unverified'
     assert client.post(f'/api/implementation/{other}/deploy', json=payload).status_code == 403
     preview.PUBLISH.rmdir()
-    assert client.post(url, json=payload).status_code == 403
+    assert client.post(url, json=payload).status_code == 503
     preview.PUBLISH.mkdir()
     path = root / 'frontloom/static/core.js'
     path.write_text('not authorized')

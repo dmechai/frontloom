@@ -1,11 +1,11 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=124';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=124';
+  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=125';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=125';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=124';
-import {reviewBriefVersion} from './review.js?v=124';
+  renderArtifacts} from './design.js?v=125';
+import {reviewBriefVersion} from './review.js?v=125';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -861,40 +861,37 @@ function renderHandoff() {
   implementationText('deliverySourceState', $('implementationRead').textContent);
   implementationText('deliveryWriteState', $('implementationAccess').textContent);
   implementationText('deliveryTaskState', $('writeHeaderTask').textContent);
-  const deployInfo = ws.project?.deployment;
-  const deployEnabled = deployInfo
-    ? Boolean(deployInfo.enabled)
-    : ws.config?.deployment_enabled !== false && Boolean(ws.implementationReceipt?.deployment_token);
-  const selfDeploy = deployInfo?.target === '8795';
-  const review = selfDeploy && deployInfo.review;
-  const canDeploy = Boolean(deployEnabled && ws.implementationReceipt?.deployment_token && (!selfDeploy || (deployInfo.worker_ready && ws.implementationReceipt.preview_hashes)));
-  const deployReason = deployInfo?.reason || (ws.config?.deployment_enabled === false ? 'disabled' : deployEnabled ? 'ready' : 'unknown');
-  const deployState = !ws.project ? 'neutral' : canDeploy ? 'ready' : deployEnabled ? 'pending' : 'disabled';
-  const deployText = !ws.project ? ''
-    : deployReason === 'preview_owner_mismatch' ? tr('当前项目尚未获得预览发布授权，无需重新写回。', 'Preview publishing is not authorized. No rewrite needed.')
-    : selfDeploy && !deployInfo.worker_ready ? tr('预览服务暂不可用，请稍后重试。', 'Preview unavailable. Try again later.')
-    : selfDeploy && deployReason === 'readonly' ? tr('项目只读，不能发布预览。', 'This project is read-only.')
-    : selfDeploy && ws.implementationReceipt?.preview_unsupported ? tr('预览仅支持前端静态文件，此次写入包含其他文件。', 'Only frontend assets can be published.')
-    : review ? tr('请核对文件清单，确认后将发布到当前工作区的预览首页。', 'Check the reviewed files before publishing to your preview homepage.')
-    : selfDeploy && deployReason === 'consumed' && deployInfo.status !== 'succeeded' ? tr('本次授权已使用，不能重复发布。', 'This one-time authorization has been used.')
-    : selfDeploy && !canDeploy && ws.implementationReceipt && deployInfo.status !== 'succeeded' ? tr('旧回执无法验证，暂不能发布预览。请保留源码。', 'The old receipt cannot be verified. Keep the source.')
-    : selfDeploy && deployInfo.status === 'succeeded' ? tr('已部署。刷新原域名首页查看效果；在原域名打开 /?workbench=1 可返回新版工作台。', 'Published. Refresh the original homepage; use /?workbench=1 for the current workbench.')
-    : selfDeploy && deployInfo.status === 'failed' ? tr('预览发布失败，未切换版本。', 'Publish failed. The previous version is still live.')
-    : selfDeploy ? (canDeploy ? tr('可以发布到当前工作区的预览首页。', 'Ready to publish to your preview homepage.') : tr('写回静态文件后可发布预览。', 'Write frontend assets before publishing.'))
-    : canDeploy ? tr('部署状态：已支持在线部署，可点击下方「重新部署当前项目」触发发布。', 'Deployment: ready. Click “Redeploy current project” below to trigger a deployment.')
-      : deployEnabled ? (ws.implementationReceipt
-        ? tr('这次写入没有发布授权。', 'Publishing is not authorized for these changes.')
-        : tr('部署状态：写回源码完成后，此处将显示「重新部署当前项目」按钮。', 'Deployment: the “Redeploy current project” button will appear here after writing changes to source.'))
-        : deployReason === 'worker_unavailable' ? tr('部署状态：当前环境部署服务未就绪，暂不可在线部署。', 'Deployment: the deployment worker is unavailable in this environment.')
-          : deployReason === 'project_not_configured' ? tr('部署状态：当前项目未配置在线部署入口，写回源码后请在目标项目中手动验证或发布。', 'Deployment: not configured for this project. Verify or deploy in the target project after writing.')
-            : tr('部署状态：当前环境未启用在线部署，写回源码后请按环境流程手动验证或发布。', 'Deployment: disabled in this environment. Verify or publish manually after writing to source.');
-  implementationCondition('implementationDeployStatus', selfDeploy && deployInfo.status === 'failed' ? 'warning' : deployState, deployText);
-  $('deploymentDiagnostics').hidden = deployReason !== 'preview_owner_mismatch';
-  implementationText('deploymentReason', deployReason === 'preview_owner_mismatch' ? tr('请管理员核对预览环境的工作区指纹和项目 ID。', 'Check workspace fingerprint and project ID with an administrator.') : '');
-  $('deployImplementation').textContent = selfDeploy ? tr('发布预览', 'Publish preview') : tr('重新部署当前项目', 'Redeploy current project');
-  $('openDeployment').classList.toggle('hidden', !selfDeploy || deployInfo.status !== 'succeeded');
-  $('deployImplementation').classList.toggle('hidden', !canDeploy && !review);
-  $('deployImplementation').disabled = Boolean(ws.deploymentJob);
+  const info = ws.project?.deployment || {};
+  const receipt = ws.implementationReceipt;
+  const preview = info.target === '8795';
+  const local = ws.project?.source_mode && ws.project.source_mode !== 'server';
+  const busy = Boolean(ws.deploymentJob);
+  const done = info.status === 'succeeded';
+  const failed = info.status === 'failed';
+  const ready = !local && receipt && (preview && info.review || receipt.deployment_token &&
+    (info.enabled || info.reason === 'worker_unavailable') && (!preview || receipt.preview_hashes));
+  const target = preview ? '/' : info.preview_url;
+  const message = !ws.project ? ''
+    : local ? tr('上传脚本仅用于分析。请导出设计资料，在本机项目中实现并发布。', 'Uploads are for analysis only. Export the design and publish locally.')
+    : busy ? tr('正在部署…', 'Deploying…')
+    : done ? info.refreshing ? tr('部署完成，正在刷新预览', 'Deployed. Refreshing preview…')
+      : target ? tr('部署完成，可打开预览。', 'Deployed. Open the preview.') : tr('部署完成，请在目标服务器打开项目验证。', 'Deployed. Verify on the target server.')
+    : failed ? deploymentError(info.error)
+    : info.reason === 'worker_unavailable' ? tr('部署服务未就绪，请恢复服务后重试。', 'Deployment service unavailable. Restore it and retry.')
+    : info.reason === 'readonly' ? tr('请恢复项目读写连接后重试。', 'Restore write access and retry.')
+    : receipt?.preview_unsupported ? tr('仅支持预览前端静态文件，请在目标项目手动验证。', 'Only frontend assets are supported. Verify in the target project.')
+    : ready ? preview ? tr('将更新当前工作区的预览首页。', 'Updates this workspace’s preview.')
+      : tr('将部署到已连接的目标服务器。', 'Deploys to the connected server.')
+    : receipt && (preview || info.enabled) ? tr('旧回执缺少校验记录，请在目标项目核验改动或重新生成并写回。', 'Missing verification data. Verify the source or generate and write again.')
+    : info.enabled ? tr('写回源码后即可部署。', 'Deploy after writing changes.')
+    : tr('当前环境未启用在线部署，请在目标项目中验证或手动发布。', 'Online deployment is disabled. Publish manually.');
+  implementationCondition('implementationDeployStatus', failed ? 'warning' : ready || done ? 'ready' : info.enabled ? 'pending' : 'disabled', message);
+  const action = $('deployImplementation');
+  action.textContent = busy ? tr('正在部署…', 'Deploying…') : failed ? tr('重试部署', 'Retry deployment')
+    : preview || target ? tr('部署并刷新', 'Deploy and refresh') : tr('部署到目标服务器', 'Deploy to server');
+  action.classList.toggle('hidden', !ready || done);
+  action.disabled = busy || !ready || done;
+  $('openDeployment').classList.toggle('hidden', Boolean(local || !done || !target || info.refreshing));
   $('implementationReceiptDetails').classList.toggle('hidden', !ws.implementationReceipt);
   const {at, files: receiptFiles, pages: receiptPages} = ws.implementationReceipt ?? {};
   const files = Array.isArray(receiptFiles) ? receiptFiles.filter(path => typeof path === 'string') : [];
@@ -1337,10 +1334,11 @@ $('implementationConfirmApply').onclick = async () => {
     $('implementationProgress').classList.add('hidden');
     $('implementationFeedback').classList.add('hidden');
     ws.implementationReceipt = ws.project.write_receipt = receipt;
+    ws.deploymentJob = undefined;
+    if (ws.project.deployment) Object.assign(ws.project.deployment, {status: undefined, error: undefined, refreshing: false});
     if (ws.project.deployment?.target === '8795') {
       delete ws.project.deployment.review;
-      ws.project.deployment.reason = 'ready';
-      ws.project.deployment.status = undefined;
+      ws.project.deployment.reason = ws.project.deployment.worker_ready ? 'ready' : 'worker_unavailable';
       ws.project.deployment.enabled = Boolean(ws.project.deployment.worker_ready && receipt.deployment_token);
       $('implementationDeployFeedback').classList.add('hidden');
     }
@@ -1354,64 +1352,74 @@ $('implementationConfirmApply').onclick = async () => {
     renderHandoff();
   }
 };
-$('openDeployment').onclick = () => { location.href = '/'; };
-$('deployImplementation').onclick = () => run($('deployImplementation'), async () => {
-  if (ws.deploymentJob) return;
-  const id = ws.project.id;
-  let receipt = ws.implementationReceipt;
-  const selfDeploy = ws.project.deployment?.target === '8795';
-  const review = selfDeploy && ws.project.deployment.review;
-  if (review) {
-    const list = Object.entries(review.hashes).map(([path, hash]) => `${path} · ${hash.slice(0, 12)}`).join('\n');
-    const question = tr('确认授权并立即部署以下已核验文件到本工作区的预览首页？不会重新生成或覆盖源码。', 'Authorize and publish these verified files to your preview homepage now? Source files will not be overwritten.');
-    if (!await frontloomConfirm(`${question}\n\n${list}\n\nSHA-256: ${review.fingerprint}`)
-        || ws.project?.id !== id || ws.implementationReceipt !== receipt || ws.project.deployment.review !== review) return;
-    const signed = await api(`/implementation/${enc(id)}/confirm-preview`, json('POST', {fingerprint: review.fingerprint, confirmed: true}));
-    if (ws.project?.id !== id || ws.implementationReceipt !== receipt || ws.project.deployment.review !== review) return;
-    receipt = ws.implementationReceipt = ws.project.write_receipt = signed;
-    Object.assign(ws.project.deployment, {enabled: true, reason: 'ready', review: undefined});
-  } else {
-    const prompt = selfDeploy ? tr('将写回的前端发布到本工作区的预览首页？', 'Publish this frontend to your preview homepage?')
-      : tr(`重新部署当前项目「${ws.project.name}」？`, `Redeploy the current project “${ws.project.name}”?`);
-    if (!await frontloomConfirm(prompt) || ws.project?.id !== id || receipt !== ws.implementationReceipt) return;
+function deploymentError(code) {
+  switch (code) {
+    case 'integrity': return tr('静态文件与写回记录不符，未切换版本。请恢复文件后重试。', 'Assets do not match. Restore them and retry.');
+    case 'syntax': return tr('脚本语法检查失败，未切换版本。请检查脚本及检查服务。', 'Script validation failed. Check the script and validator.');
+    case 'storage': case 503: return tr('发布目录或服务不可用，请恢复后重试。', 'Restore deployment storage or service and retry.');
+    case 403: return tr('项目或写回记录已变化，请重新打开项目核对。', 'Reopen the project to check the write receipt.');
+    case 409: return tr('已有部署正在处理，请稍后重试。', 'Deployment in progress. Retry later.');
+    case 'worker': return tr('目标服务器部署失败，请检查构建记录后重试。', 'Check the server build logs and retry.');
+    case 'unknown': return tr('未收到部署结果，请检查连接后重试。', 'No result. Check the connection and retry.');
+    default: return tr('预览发布中断，未切换版本。请重试。', 'Preview interrupted. Previous release retained. Retry.');
   }
-  const current = () => ws.project?.id === id && ws.implementationReceipt === receipt;
-  const {job} = await api(`/implementation/${enc(id)}/deploy`, json('POST', {token: receipt.deployment_token})).catch(error => {
-    if (!current()) return {};
-    if (error.status === 409) throw new UserError(tr('已有部署处理中，请稍后查看状态。', 'A deployment is in progress.'));
-    throw error;
-  });
-  if (!current()) return;
-  ws.deploymentJob = job;
-  const feedback = $('implementationDeployFeedback');
+}
+
+$('openDeployment').onclick = () => {
+  const info = ws.project?.deployment;
+  if (info?.status === 'succeeded') location.href = info.target === '8795' ? '/' : info.preview_url;
+};
+$('deployImplementation').onclick = async () => {
+  const project = ws.project;
+  const info = project?.deployment;
+  let receipt = ws.implementationReceipt;
+  if (!info || !receipt || ws.deploymentJob || $('deployImplementation').disabled) return;
+  const request = ws.deploymentJob = {};
+  const current = () => ws.deploymentJob === request && ws.project === project && ws.implementationReceipt === receipt;
+  const preview = info.target === '8795';
+  const path = `/implementation/${enc(project.id)}`;
+  renderHandoff();
   try {
+    if (preview && info.review) {
+      const signed = await api(path + '/confirm-preview', json('POST', {fingerprint: info.review.fingerprint, confirmed: true}));
+      if (!current()) return;
+      receipt = ws.implementationReceipt = project.write_receipt = signed;
+      Object.assign(info, {enabled: true, reason: 'ready', review: undefined});
+    }
+    const {job} = await api(path + '/deploy', json('POST', {token: receipt.deployment_token}));
     for (let attempt = 0; attempt < 300 && current(); attempt++) {
-      if (!selfDeploy || attempt) await new Promise(resolve => setTimeout(resolve, 2000));
+      if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!current()) return;
       const result = await api(`/deployments/${enc(job)}`).catch(() => null);
       if (!current()) return;
-      if (selfDeploy && ['succeeded', 'failed'].includes(result?.status)) {
-        ws.project.deployment.status = result.status;
-        if (receipt.preview_review && result.status === 'succeeded') {
-          Object.assign(ws.project.deployment, {enabled: false, reason: 'consumed'});
-        }
-        feedback.classList.add('hidden');
-        renderHandoff();
+      if (result?.status === 'failed') {
+        Object.assign(info, {status: 'failed', error: preview ? result.error : 'worker'});
         return;
       }
       if (result?.status === 'succeeded') {
-        notice(feedback, tr('当前项目部署成功。请刷新该项目的访问页面验证效果。', 'Project deployment succeeded. Refresh the project site to verify the result.'));
+        Object.assign(info, {status: 'succeeded', refreshing: Boolean(preview || info.preview_url)});
         return;
       }
-      if (result?.status === 'failed') throw new UserError(tr('部署失败，请联系管理员。', 'Deployment failed. Contact an administrator.'));
-      notice(feedback, result?.status === 'building'
-        ? tr('正在构建新版…', 'Building the new version…')
-        : tr('部署处理中，服务重启时可能短暂断开…', 'Deploying. The service may briefly disconnect during restart…'));
+      if (preview && !result) break;
     }
-    if (current()) notice(feedback, tr('尚未收到发布结果，请稍后查看。', 'Publishing is taking longer than expected. Check again later.'));
+    if (current()) Object.assign(info, {status: 'failed', error: 'unknown'});
+  } catch (error) {
+    if (current()) Object.assign(info, {status: 'failed', error: error.status || 'unknown'});
   } finally {
-    if (ws.deploymentJob === job) ws.deploymentJob = undefined;
+    if (current()) {
+      ws.deploymentJob = undefined;
+      renderHandoff();
+      if (info.refreshing) {
+        setTimeout(() => {
+          if (ws.project !== project || ws.implementationReceipt !== receipt || !info.refreshing) return;
+          try { $('openDeployment').onclick(); } catch { /* 浏览器阻止导航时保留后备入口。 */ }
+          info.refreshing = false;
+          renderHandoff();
+        }, 350);
+      }
+    } else if (ws.deploymentJob === request) ws.deploymentJob = undefined;
   }
-}, $('implementationDeployFeedback'));
+};
 async function downloadExport(approvedOnly) {
   if (!ws.project) return;
   const id = ws.project.id;
