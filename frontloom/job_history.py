@@ -46,4 +46,6 @@ def recover_code(plan):
     proposal = {key: data.get(key) for key in ('token', 'diff', 'validation', 'coverage')}
     if isinstance(data.get('basis_summary'), dict):
         proposal['basis'] = data['basis_summary']
+    if data.get('render_check'):
+        proposal['render_check'] = data['render_check']
     return {'status': 'ready', 'proposal': proposal}

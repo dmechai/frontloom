@@ -29,12 +29,16 @@ def inventory_reply(messages, inventory, features):
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
-        self.render_gate = patch.object(module.render_gate, "check_project", side_effect=lambda root, names, changes: {
-            "candidate_sha256": module.render_gate._canonical_digest({"ok": "test"}),
-            "status": "passed", "checked": [{"entry": "index.html"}], "issues": []
-        })
-        self.render_gate.start()
-        self.addCleanup(self.render_gate.stop)
+        # 单独隔离浏览器与视觉模型；仍执行写前、写后凭证复核。
+        async def inspect(pid, key, root, project, designs, images, changes, *args):
+            files, workspace = module.visual_gate.bundle(root, changes)
+            proof = module.visual_gate.proof(root, files, workspace, project, designs, images)
+            pages = [dict(page_id=i, entry=e, status='passed', issues=[]) for e, i in proof['routes'].items()]
+            return dict(version='test', proof=proof, status='passed', pages=pages)
+        for name, fake in [('inspect_batch', inspect), ('scenes', lambda files, ws, pages, ids: {i: i for i in ids})]:
+            mock = patch.object(module.visual_gate, name, fake)
+            mock.start()
+            self.addCleanup(mock.stop)
 
     def test_workspace_module_graph(self):
         from frontloom.source_index import source_paths
@@ -1820,6 +1824,7 @@ class WorkspaceTests(unittest.TestCase):
             try:
                 with patch.object(module, "implementation_project", return_value=(project, root, [])), \
                      patch.object(module, "implementation_plan_file", return_value=plan_path), \
+                     patch.object(module.visual_gate, 'require'), \
                      patch.object(Path, "replace", fail_write_and_rollback):
                     with self.assertRaises(module.HTTPException) as failed:
                         module.logged_apply("real-restore-project", module.ApplyImplementationInput(token="apply-token"), None)

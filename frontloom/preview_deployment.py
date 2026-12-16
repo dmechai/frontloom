@@ -142,6 +142,10 @@ def bundle(root, hashes, *, legacy=False):
     return result
 
 
+def versioned(text, job):
+    return re.sub(r'(?<=\.js)\?v=[a-zA-Z0-9]+|(?<=\.css)\?v=[a-zA-Z0-9]+', '?v=' + job, text)
+
+
 def publish(root, project_id, project):
     details = info(root, project_id, project)
     if details['reason'] == 'worker_unavailable':
@@ -149,6 +153,8 @@ def publish(root, project_id, project):
     if not details['enabled']:
         raise HTTPException(403, '请检查当前项目的写回记录与读写状态。')
     receipt = project['write_receipt']
+    from . import visual_gate
+    visual_gate.authorize_release(project_id, project, root)
     key = identity(receipt)
     prior = state()
     if prior.get('receipt') == key and prior.get('status') == 'succeeded':
@@ -167,13 +173,13 @@ def publish(root, project_id, project):
         assets = bundle(root, receipt['preview_hashes'], legacy=bool(receipt.get('preview_review')))
         output.mkdir(parents=True)
         for name, text in assets.items():
-            text = re.sub(r'(?<=\.js)\?v=[a-zA-Z0-9]+|(?<=\.css)\?v=[a-zA-Z0-9]+', '?v=' + job, text)
+            text = versioned(text, job)
             if name.endswith('.js') and PREFIX + name in receipt['preview_hashes']:
                 subprocess.run(['node', '--input-type=module', '--check'], input=text.encode(), check=True,
                                timeout=5, env={}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             (output / name).write_text(text, encoding='utf-8')
-        from . import render_gate
-        render_gate.check_files({name: (output / name).read_text(encoding='utf-8') for name in ASSETS}, ['index.html'])
+        visual_gate.verify_output(receipt, assets, output, job)
+        visual_gate.authorize_release(project_id, project, root)
         completed = dict(record, active=job, previous=prior.get('active'), status='succeeded')
         if receipt.get('preview_review'):
             completed['consumed_review'] = receipt['preview_review']

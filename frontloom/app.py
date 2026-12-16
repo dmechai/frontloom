@@ -27,7 +27,7 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from . import deployment, jobs, project_storage, job_history, render_gate
+from . import deployment, jobs, project_storage, job_history, render_gate, visual_gate, visual_repair, write_recovery
 from .deployment import ApplyImplementationInput, deployment_recipe, deployment_status, request_deployment
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -51,7 +51,7 @@ from .design_helpers import (
 )
 from .implementation_excerpt import ExcerptParseCache, MAX_JS_CONTEXT_CHARS
 from .implementation_sources import (
-    EditMatchError, MergeConflictError,
+    EditMatchError, MergeConflictError, UnsafePresentation, UnsafeEdit,
     implementation_file, validate_implementation, apply_model_edits, apply_page_model_edits,
     resolve_model_edits, resolve_page_model_edits,
     page_evidence_paths, implementation_file_hash, implementation_source_hash,
@@ -313,6 +313,7 @@ class GenerateInput(BaseModel):
 
 
 class ImplementationPlanInput(BaseModel):
+    auto_repair: bool = True
     page_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     shared_file_policy: Literal["include_shared", "page_only"] = "include_shared"
 
@@ -427,7 +428,8 @@ async def inspect_uploaded_source(request: Request) -> dict[str, Any]:
     if routes:
         purpose = (purpose + "。" if purpose else "") + "识别到页面入口：" + "、".join(routes)
     return {"filename": Path(filename).name, "title": title[:120], "suggestion": purpose[:1000],
-            "route_count": len(routes), "processed": True}
+            "route_count": len(routes), "processed": True, "render_verified": False,
+            "render_check": {"status": "unverified", "label": "未验证", "message": visual_gate.issue('upload')['message']}}
 
 
 @app.post("/api/projects/scratch")
@@ -3451,15 +3453,25 @@ async def plan_implementation(
     project_id: str, request: Request, payload: ImplementationPlanInput | None = None,
 ) -> dict[str, Any]:
     options = payload or ImplementationPlanInput()
+    key = implementation_job_key(project_id)
+    if jobs.active(implementation_jobs, key) or implementation_progress.get(implementation_plan_file(project_id), {}).get('status') == 'stopping':
+        raise HTTPException(409, '已有检查正在进行，请查看当前进度。')
+    plan_key = implementation_plan_file(project_id)
+    implementation_progress[plan_key] = dict(status='running', stage='starting', completed=0, total=0)
+    task = jobs.start(implementation_jobs, key, generate_implementation_plan(
+        project_id, channel(request, 'text'), page_ids=options.page_ids,
+        shared_file_policy=options.shared_file_policy, **({} if options.auto_repair else {'auto_repair': False}),
+    ))
     try:
-        return await generate_implementation_plan(
-            project_id, channel(request, "text"), page_ids=options.page_ids,
-            shared_file_policy=options.shared_file_policy,
-        )
+        return await task
+    except asyncio.CancelledError:
+        raise HTTPException(409, '已停止检查，原文件未改动。') from None
     except HTTPException as exc:
         if exc.status_code < 500:
             raise
         raise HTTPException(exc.status_code, implementation_error_advice(str(exc.detail))) from exc
+    finally:
+        jobs.discard(implementation_jobs, key, task)
 
 
 implementation_generation_locks: dict[tuple[Path, str], asyncio.Lock] = {}
@@ -3467,7 +3479,7 @@ implementation_generation_locks: dict[tuple[Path, str], asyncio.Lock] = {}
 
 async def generate_implementation_plan(
     project_id: str, text_channel: ChannelConfig, *, page_ids: list[str] | None = None,
-    shared_file_policy: str = "include_shared",
+    shared_file_policy: str = "include_shared", auto_repair=True,
 ) -> dict[str, Any]:
     # Direct /plan and background jobs share one per-project proposal writer.
     lock_key = (workspace_data(), project_id)
@@ -3476,13 +3488,13 @@ async def generate_implementation_plan(
         with run_span('代码生成', project_id, 'plan', model=text_channel[2]) as row:
             return await logged_implementation_plan(
                 project_id, text_channel, row, page_ids=page_ids,
-                shared_file_policy=shared_file_policy,
+                shared_file_policy=shared_file_policy, auto_repair=auto_repair,
             )
 
 
 async def logged_implementation_plan(
     project_id, text_channel, row, *, page_ids: list[str] | None = None,
-    shared_file_policy: str = "include_shared",
+    shared_file_policy: str = "include_shared", auto_repair=True,
 ):
     project, root, designs = implementation_project(project_id, require_write=False, page_ids=page_ids)
     source_version = await asyncio.to_thread(verify_generation, project_id, project, root)
@@ -3512,13 +3524,7 @@ async def logged_implementation_plan(
             if not paths_by_page[page["id"]]:
                 raise HTTPException(422, f"页面「{page['title']}」没有符合“仅页面专属改动”策略的源码文件。")
 
-    page_images: dict[str, str] = {}
-    for page, design in zip(pages, designs):
-        with Image.open(workspace_data() / "projects" / project_id / design["filename"]) as image:
-            image.thumbnail((1280, 1280))
-            output = io.BytesIO()
-            image.save(output, "PNG")
-            page_images[page["id"]] = base64.b64encode(output.getvalue()).decode("ascii")
+    page_images = visual_gate.design_images(project_id, designs)
 
     analysis = project.get("analysis", {})
     shared_context = {
@@ -3664,6 +3670,10 @@ async def logged_implementation_plan(
                         if unit is not None:
                             unit['proposed_paths'] = list(page_changes)
                         break
+                    except UnsafeEdit as exc:
+                        raise UnsafePresentation(422, '检测到运行时样式注入，已拦截。') from exc
+                    except UnsafePresentation:
+                        raise
                     except HTTPException as exc:
                         if "upstream relay returned http" in str(exc.detail).lower():
                             raise HTTPException(422, "文本模型拒绝本次请求，请检查模型设置或减少选中页面。") from exc
@@ -3973,6 +3983,19 @@ async def logged_implementation_plan(
         source_context=full_originals,
     )
     files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
+    def validate_candidate(candidate):
+        return validate_implementation({n: {'before': full_originals[n], 'after': f['after']} for n, f in candidate.items()},
+                                       source_context=full_originals)
+
+    files, report = await visual_repair.check(project_id, key, root, project, designs, page_images, files,
+                                             coverage_report, text_channel, implementation_progress[key],
+                                             validate_candidate, auto=auto_repair)
+    if asyncio.current_task().cancelling() or implementation_progress[key].get('status') in ('stopping', 'cancelled'):
+        raise asyncio.CancelledError
+    implementation_progress[key].update(status='ready', stage='review_ready', completed=len(pages), total=len(pages),
+                                        render_check=report)
+    if report['rounds']:
+        validation = validate_candidate(files)
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     basis_summary = proposal_basis_summary(project, designs, source_version or "", root)
@@ -3982,7 +4005,7 @@ async def logged_implementation_plan(
         plan_path.parent.mkdir(parents=True, exist_ok=True)
         with run_logs.measure('write_ms'):
             project_storage.atomic_text(plan_path, json.dumps({
-                'diff': diff, 'validation': validation,
+                'diff': diff, 'validation': validation, 'render_check': report,
                 "basis": basis_summary["basis"],
                 "basis_summary": basis_summary,
                 "shared_file_policy": shared_file_policy,
@@ -4001,6 +4024,7 @@ async def logged_implementation_plan(
     return {
         "token": token,
         "diff": diff,
+        "render_check": report,
         "validation": validation,
         "coverage": coverage_report,
         "basis": basis_summary,
@@ -4052,6 +4076,8 @@ async def start_implementation_job(
     project, _, designs = implementation_project(project_id, require_write=False, page_ids=options.page_ids)
     key = implementation_job_key(project_id)
     plan_key = implementation_plan_file(project_id)
+    if implementation_progress.get(plan_key, {}).get('status') == 'stopping':
+        raise HTTPException(409, '正在停止上一次检查。')
     if not jobs.active(implementation_jobs, key):
         text_channel = channel(request, "text")
         pages = [page for page in project["pages"] if page["id"] in {item["page_id"] for item in designs}]
@@ -4063,7 +4089,7 @@ async def start_implementation_job(
         history = job_history.code_file(plan_key)
         job_history.save(history, task_id, 'running')
         task = jobs.start(implementation_jobs, key, run_implementation_job(
-            project_id, text_channel, task_id, options.page_ids, options.shared_file_policy,
+            project_id, text_channel, task_id, options.page_ids, options.shared_file_policy, options.auto_repair,
         ))
 
         def finish(done):
@@ -4076,7 +4102,7 @@ async def start_implementation_job(
 
 async def run_implementation_job(
     project_id: str, text_channel: ChannelConfig, task_id=None,
-    page_ids: list[str] | None = None, shared_file_policy: str = "include_shared",
+    page_ids: list[str] | None = None, shared_file_policy: str = "include_shared", auto_repair=True,
 ) -> dict[str, Any]:
     task_id = task_id or uuid4().hex
     token = implementation_task_context.set(task_id)
@@ -4085,8 +4111,11 @@ async def run_implementation_job(
     implementation_log("generation_job_started", stage="generating")
     try:
         return {"status": "ready", "proposal": await generate_implementation_plan(
-            project_id, text_channel, page_ids=page_ids, shared_file_policy=shared_file_policy,
+            project_id, text_channel, page_ids=page_ids, shared_file_policy=shared_file_policy, auto_repair=auto_repair,
         )}
+    except UnsafePresentation:
+        return {'status': 'failed', 'detail': '发现高风险布局、越界样式或功能锚点变更，请调整方案后重新生成。',
+                'source_state': 'unchanged', 'preview_state': 'unchanged'}
     except HTTPException as exc:
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
         return {"status": "failed", "detail": implementation_error_advice(str(exc.detail))}
@@ -4097,19 +4126,117 @@ async def run_implementation_job(
         implementation_task_context.reset(token)
 
 
+class PageRepairInput(BaseModel):
+    token: str
+    page_id: str
+
+
+@app.get('/api/implementation/{project_id}/images/{version}/{ref}')
+def comparison_image(project_id: str, version: str, ref: str):
+    project_record(project_id)
+    return visual_gate.image_response(implementation_plan_file(project_id), version, ref)
+
+
+@app.get('/api/implementation/{project_id}/delivery-state')
+def delivery_state(project_id: str):
+    return write_recovery.delivery_state(project_id)
+
+
+@app.post('/api/implementation/{project_id}/restore-source')
+def restore_source(project_id: str, payload: ApplyImplementationInput):
+    return write_recovery.restore_source(project_id, payload.token)
+
+
+@app.post('/api/implementation/{project_id}/restore-preview')
+def restore_preview(project_id: str, payload: ApplyImplementationInput):
+    return write_recovery.restore_preview(project_id, payload.token)
+
+
+@app.post('/api/implementation/{project_id}/repair-page', status_code=202)
+async def repair_page(project_id: str, request: Request, payload: PageRepairInput):
+    project_record(project_id)
+    key = implementation_plan_file(project_id)
+    job_key = implementation_job_key(project_id)
+    if jobs.active(implementation_jobs, job_key) or implementation_progress.get(key, {}).get('status') == 'stopping':
+        raise HTTPException(409, '本批仍在检查，请等待结果。')
+    plan = job_history.read(key)
+    previous = plan.get('render_check') or {}
+    if (not payload.token or plan.get('token') != payload.token or payload.page_id not in (plan.get('page_ids') or [])
+            or job_history.read(job_history.code_file(key)).get('status') != 'ready'
+            or not any(p['page_id'] == payload.page_id and p['status'] in ('layout', 'design', 'minor')
+                       for p in previous.get('pages', [])) or not verify_proposal_status(project_id, plan)[0]['valid']):
+        raise HTTPException(409, '该页面没有可定向修复的当前方案，请重新检查。')
+    text_channel = channel(request, 'text')
+    task_id = uuid4().hex
+    progress = dict(status='running', stage='repairing', task_id=task_id, rounds=previous['rounds'],
+                    completed=0, total=len(previous['pages']), source_state='unchanged', preview_state='unchanged')
+    implementation_progress[key] = progress
+    history = job_history.code_file(key)
+    job_history.save(history, task_id, 'running')
+
+    async def retry():
+        lock = implementation_generation_locks.setdefault((workspace_data(), project_id), asyncio.Lock())
+        try:
+            async with lock:
+                project, root, designs = implementation_project(project_id, require_write=False, page_ids=plan['page_ids'])
+                images = visual_gate.design_images(project_id, designs)
+                assets, ws = visual_gate.bundle(root, plan['files'])
+                if previous.get('proof') != visual_gate.proof(root, assets, ws, project, designs, images):
+                    raise ValueError
+                originals = {n: implementation_file(root, n).read_text(encoding='utf-8') for n in plan['files']}
+                context = implementation_sources(root, inventory(root)[0], project['pages'])
+
+                def validate(files):
+                    return validate_implementation({n: dict(before=originals[n], after=f['after']) for n, f in files.items()},
+                                                   source_context=context)
+
+                validate(plan['files'])
+                files, report = await visual_repair.check(project_id, key, root, project, designs, images,
+                    plan['files'], plan['coverage'], text_channel, progress, validate, auto=previous.get('auto_repair', True),
+                    previous=previous, page_id=payload.page_id)
+                if progress['status'] != 'running' or asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError
+                diff = '\n'.join(line for n, f in files.items() for line in difflib.unified_diff(
+                    originals[n].splitlines(), f['after'].splitlines(), f'a/{n}', f'b/{n}', lineterm=''))
+                with implementation_lock:
+                    if job_history.read(key) != plan or not verify_proposal_status(project_id, plan)[0]['valid']:
+                        raise ValueError
+                    plan.update(token=uuid4().hex, task_id=task_id, files=files, diff=diff,
+                                validation=validate(files), render_check=report)
+                    project_storage.atomic_text(key, json.dumps(plan))
+                    job_history.save(history, task_id, 'ready')
+                return job_history.recover_code(key)
+        except Exception:
+            if job_history.read(history).get('id') == task_id:
+                job_history.save(history, task_id, 'failed')
+            return {'status': 'failed', 'detail': '无法完成本页修复，请核对版本后重新检查。'}
+
+    jobs.start(implementation_jobs, job_key, retry())
+    return {'status': 'running'}
+
+
 @app.post("/api/implementation/{project_id}/jobs/cancel")
 async def cancel_implementation_job(project_id: str) -> dict[str, str | int]:
     project_record(project_id)
     key = implementation_plan_file(project_id)
     task = implementation_jobs.get(implementation_job_key(project_id))
     if not task or task.done():
-        raise HTTPException(409, "No active code generation to stop.")
+        with implementation_lock:
+            history = job_history.code_file(key)
+            record = job_history.read(history)
+            if record.get('status') != 'ready' or not key.exists():
+                raise HTTPException(409, '没有可停止的方案。')
+            job_history.save(history, record['id'], 'cancelled')
+            implementation_jobs.pop(implementation_job_key(project_id), None)
+            implementation_progress[key] = dict(status='cancelled', stage='cancelled')
+            return {'status': 'cancelled', 'source_state': 'unchanged', 'preview_state': 'unchanged'}
     progress = implementation_progress[key]
     progress.update(status="stopping", stage="stopping")
     await jobs.cancel_and_wait(task)
     progress.update(status="cancelled", stage="cancelled")
+    job_history.save(job_history.code_file(key), progress.get('task_id') or uuid4().hex, 'cancelled')
     implementation_log("generation_job_cancelled", stage="cancelled", completed=progress.get("completed", 0), total=progress.get("total", 0))
-    return {"status": "cancelled", "completed": progress.get("completed", 0), "total": progress.get("total", 0)}
+    return {'status': 'cancelled', 'completed': progress.get('completed', 0), 'total': progress.get('total', 0)}
 
 
 @app.post("/api/implementation/{project_id}/restore")
@@ -4172,8 +4299,8 @@ def restore_partial_write(project_id: str) -> dict[str, Any]:
 async def implementation_job_status(project_id: str) -> dict[str, Any]:
     project_record(project_id)
     progress = implementation_progress.get(implementation_plan_file(project_id), {})
-    if progress.get("status") in {"writing", "complete", "write_failed", "partial_failure"}:
-        return progress
+    if progress.get('status') in {'writing', 'complete', 'write_failed', 'partial_failure', 'restored'}:
+        return {k: v for k, v in progress.items() if k not in ('recovery_backups', 'recovery_hashes')}
     task = implementation_jobs.get(implementation_job_key(project_id))
     if task is None:
         result = await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))
@@ -4183,7 +4310,11 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
     if task.cancelled():
         return progress or {"status": "cancelled"}
     if task.done():
+        if task.exception():
+            return {'status': 'failed', 'detail': '方案未生成，请核对模型和设计依据后重试。'}
         result = task.result()
+        if isinstance(result, dict) and result.get('token'):
+            result = {'status': 'ready', 'proposal': result}
         if isinstance(result, dict) and result.get("status") == "ready":
             result = await asyncio.to_thread(verify_recovered_proposal, project_id, result)
         return result
@@ -4210,8 +4341,7 @@ def logged_apply(project_id, payload, row):
         return implementation_project(project_id, **({"page_ids": requested_ids} if requested_ids is not None else {}))
     initial, source_root, _ = load_implementation_scope()
     checked = checked_source(project_id, source_root)
-    render_result = None
-    plan_digest = None
+    plan_digest = sha256(plan_path.read_bytes()).hexdigest() if plan_path.is_file() else None
     if not plan_path.is_file():
         raise HTTPException(409, "Generate and review a code proposal first.")
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
@@ -4219,19 +4349,10 @@ def logged_apply(project_id, payload, row):
         raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
     if plan.get('source_version') and checked[1] != plan['source_version']:
         raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
-    frontend_changes = {
-        name: change for name, change in stored_plan.get("files", {}).items()
-        if Path(name).suffix.lower() in {
-            ".html", ".css", ".scss", ".less", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte"
-        }
-    }
-    if frontend_changes and stored_plan.get("token") == payload.token:
-        if initial.get("source_mode", "server") != "server":
-            raise HTTPException(422, "公网或临时上传模式只允许静态风险检查，禁止执行用户代码；真实渲染未验证，已拦截写回。")
-        plan_digest = sha256(plan_path.read_bytes()).hexdigest()
-        source_names, _ = inventory(source_root)
-        render_result = render_gate.check_project(source_root, source_names, frontend_changes)
     with implementation_lock, project_storage.write_lock():
+        if (has_active_implementation_job(project_id) or
+                job_history.read(job_history.code_file(plan_path)).get('status') in ('cancelled', 'running', 'failed')):
+            raise HTTPException(409, '方案正在检查或已停止，不能写回。')
         project, root, designs = load_implementation_scope()
         if project != initial or source_metadata(root, strong=True)[0] != checked[0]:
             raise HTTPException(409, '核查期间项目或源码已变化，请重新生成。')
@@ -4246,6 +4367,8 @@ def logged_apply(project_id, payload, row):
             raise HTTPException(409, "The proposal or confirmed designs changed. Generate a new proposal.")
         if plan.get('source_version') and checked[1] != plan['source_version']:
             raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
+        report = plan.get('render_check')
+        visual_gate.require(report, root, project, designs, project_id, plan['files'], payload.accept_minor_version)
         task_id = plan.get("task_id") or uuid4().hex
         implementation_task_context.set(task_id)
         implementation_page_context.set(None)
@@ -4290,7 +4413,10 @@ def logged_apply(project_id, payload, row):
                         pair.append(temporary)
                         tmp.write(content)
                     temporary.chmod(path.stat().st_mode & 0o777)
+            write_recovery.save(plan_path, task_id, root, staged, plan['files'])
             for path, (backup, replacement) in staged:
+                if implementation_file_hash(path) != plan['files'][path.relative_to(root).as_posix()]['before']:
+                    raise OSError('写入期间源码发生变化')
                 with run_logs.measure('write_ms'):
                     replacement.replace(path)
                 applied.append((path, backup))
@@ -4298,8 +4424,21 @@ def logged_apply(project_id, payload, row):
                 change = plan["files"][name]
                 implementation_log("file_write_completed", file=name, page_ids=page_by_file.get(name, []), stage="written", http_status=200, elapsed_ms=round((time.monotonic() - file_started[name]) * 1000), input_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(path.read_bytes()).hexdigest())
                 implementation_progress[plan_path].update({"stage": "writing", "completed": len(applied), "total": len(plan["files"]), "file": name, "task_id": task_id, "status": "writing"})
-            plan_path.unlink()
-            job_history.save(job_history.code_file(plan_path), task_id, 'complete')
+            try:
+                visual_gate.require(report, root, project, designs, project_id, {}, payload.accept_minor_version)
+                files = list(plan['files'])
+                receipt = dict(files=files, pages=plan.get('coverage') or [],
+                               skipped=(plan.get('validation') or {}).get('skipped', []),
+                               at=datetime.now(timezone.utc).isoformat(), task_id=task_id,
+                               source_state='written', preview_state='unchanged',
+                               render_check=dict(report, source_state='written', accepted_version=(
+                                   payload.accept_minor_version if report['status'] == 'minor' else None)))
+                deployment.issue_token(root, receipt, project_id, project, plan['files'])
+                plan_path.unlink()
+                job_history.save(job_history.code_file(plan_path), task_id, 'complete')
+                store(project_id, {'write_receipt': receipt})
+            except Exception as exc:
+                raise OSError('写后核对或回执保存失败') from exc
             if row is not None:
                 row.update(paths=[str(path) for path, _ in applied], task_id=task_id)
         except HTTPException as exc:
@@ -4312,6 +4451,9 @@ def logged_apply(project_id, payload, row):
             recovery_hashes = {}
             for path, backup in reversed(applied):
                 try:
+                    name = path.relative_to(root).as_posix()
+                    if path.read_bytes() != plan['files'][name]['after'].encode():
+                        raise OSError('外部修改，保留双方内容')
                     backup.replace(path)
                 except OSError:
                     name = path.relative_to(root).as_posix()
@@ -4331,13 +4473,12 @@ def logged_apply(project_id, payload, row):
                 for temporary in pair:
                     if temporary not in rollback_preserve:
                         temporary.unlink(missing_ok=True)
-        files = list(plan["files"])
-        receipt = {"files": files, "pages": plan.get("coverage") or [], "skipped": (plan.get('validation') or {}).get('skipped', []), "at": datetime.now(timezone.utc).isoformat()}
-        if render_result is not None:
-            receipt["render_check"] = {"status": "passed", "candidate_sha256": render_result["candidate_sha256"],
-                                       "checked": len(render_result.get("checked", [])), "viewports": render_gate.RENDERED_VIEWPORTS}
-        deployment.issue_token(root, receipt, project_id, project, plan['files'])
-        store(project_id, {"write_receipt": receipt})
+        previous_id = (initial.get('write_receipt') or {}).get('task_id')
+        if isinstance(previous_id, str) and previous_id != task_id:
+            try:
+                write_recovery.backup_path(plan_path, previous_id).unlink(missing_ok=True)
+            except OSError:
+                implementation_log('backup_cleanup_failed', task_id=task_id)
         # 仅保留逐页范围和文件摘要，不复制源码、模型原文或部署凭据。
         stored_pages = [{key: page[key] for key in ('page_id', 'title', 'files', 'file_impact', 'self_check_status') if key in page}
                         for page in receipt['pages'] if isinstance(page, dict)]
@@ -4353,7 +4494,9 @@ def logged_apply(project_id, payload, row):
         except OSError:
             implementation_log('summary_write_failed', task_id=task_id)
     implementation_jobs.pop(implementation_job_key(project_id), None)
-    implementation_progress[plan_path] = {"status": "complete", "stage": "complete", "completed": len(files), "total": len(files), "task_id": task_id}
+    implementation_progress[plan_path] = {'status': 'complete', 'stage': 'complete', 'completed': len(files),
+                                          'total': len(files), 'task_id': task_id, 'source_state': 'written',
+                                          'preview_state': 'unchanged'}
     implementation_log("write_completed", stage="write", http_status=200, written_file_count=len(files), page_count=len(receipt["pages"]))
     return receipt
 

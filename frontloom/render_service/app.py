@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from urllib.parse import quote, urlsplit
 import hashlib
 import json
 import os
@@ -29,6 +31,8 @@ SLOTS = asyncio.Semaphore(1)
 
 
 class CheckRequest(BaseModel):
+    capture: bool = False
+    workspace: bool = False
     files: dict[str, str] = Field(min_length=1, max_length=MAX_FILES)
     entries: list[str] = Field(min_length=1, max_length=32)
     candidate_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -55,18 +59,55 @@ def _safe_files(files: dict[str, str]) -> dict[str, str]:
     return safe
 
 
-async def _inspect_page(page, url: str, width: int, height: int) -> dict[str, Any]:
+STAGES = {'setup': 'setup', 'inventory': 'inventory', 'spec': 'spec', 'design': 'design',
+          'design-review': 'review', 'implementation': 'write'}
+DEMO = dict(id='demo', name='示例项目', path='/demo', writable=True, source={'readable': True},
+            pages=[dict(id='home', title='首页', path='/', selected=True, purpose='展示项目概览',
+                        evidence=[], document='首页概览', design_notes='')], artifacts=[],
+            analysis=dict(scope='full', inventory_confirmed=True, confirmed_page_ids=['home']))
+
+
+async def _route(route, origin, workspace):
+    url = route.request.url
+    if workspace and url.startswith('https://fonts.googleapis.com/css2?'):
+        return await route.fulfill(body='', content_type='text/css')
+    if not url.startswith(origin + '/') or route.request.method != 'GET':
+        return await route.abort()
+    path = urlsplit(url).path
+    if workspace and path.startswith('/api/'):
+        return await route.fulfill(json={'/api/projects': [DEMO], '/api/projects/demo': DEMO,
+                                         '/api/config': {'ai_configured': False}}.get(path, {}))
+    if workspace and path.startswith('/static/'):
+        return await route.continue_(url=origin + url[len(origin + '/static'):])
+    await route.continue_()
+
+
+async def _inspect_page(page, url: str, width: int, height: int, stage='') -> dict[str, Any]:
     await page.set_viewport_size({"width": width, "height": height})
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append("page_error"))
+    if stage and stage != 'home':
+        await page.add_init_script("localStorage.setItem('frontloom-last-project','demo')")
+    page.on('response', lambda res: errors.append('missing_resource') if res.status >= 400 and
+            res.request.resource_type in ('document', 'image', 'stylesheet', 'script', 'font') else None)
+    page.on('requestfailed', lambda req: errors.append('missing_resource') if
+            req.resource_type in ('document', 'image', 'stylesheet', 'script', 'font') else None)
     await page.goto(url, wait_until="networkidle", timeout=12_000)
+    await page.evaluate('document.fonts.ready.then(()=>true)')
+    if stage == 'home':
+        await page.wait_for_selector('body[data-workspace-stage="setup"][data-project-connected="false"]', timeout=2500)
+    elif stage:
+        await page.wait_for_selector(f'body[data-workspace-stage="{stage}"][data-project-connected="true"]', timeout=2500)
+    if page.url != url:
+        raise ValueError('入口发生跳转')
     await page.wait_for_timeout(100)
     return await page.evaluate("""() => {
       const vw = document.documentElement.clientWidth || innerWidth;
       const vh = document.documentElement.clientHeight || innerHeight;
       const visible = el => { const r=el.getBoundingClientRect(), s=getComputedStyle(el);
-        return r.width>0 && r.height>0 && s.display!=='none' && s.visibility!=='hidden' && Number(s.opacity)>0; };
-      const primary = [...document.querySelectorAll('main,[role=main],article,#app,#root')].filter(visible)
+        return el.checkVisibility({opacityProperty:true,visibilityProperty:true}) && r.width>0 && r.height>0 && s.display!=='none' && s.visibility!=='hidden' && Number(s.opacity)>0; };
+      const stageMain = document.querySelector('body[data-workspace-stage="inventory"] #pagesPanel .briefs-main,body[data-workspace-stage="spec"] #pagesPanel .briefs-main');
+      const primary = (stageMain && visible(stageMain) ? stageMain : null) || [...document.querySelectorAll('main,[role=main],article,#app,#root,#pagesPanel,#designPanel,#implementation')].filter(visible)
         .sort((a,b)=>b.getBoundingClientRect().width*b.getBoundingClientRect().height-a.getBoundingClientRect().width*a.getBoundingClientRect().height)[0];
       const r = primary?.getBoundingClientRect();
       const parent = primary?.parentElement;
@@ -78,27 +119,41 @@ async def _inspect_page(page, url: str, width: int, height: int) -> dict[str, An
       const walker=document.createTreeWalker(primary || document.body, NodeFilter.SHOW_TEXT);
       while(walker.nextNode()){
         const node=walker.currentNode, value=(node.nodeValue||'').trim();
-        if(value.length<6) continue;
+        if(value.length<6 || !node.parentElement.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+           node.parentElement.closest('details:not([open])') && !node.parentElement.closest('summary')) continue;
         const range=document.createRange(); range.selectNodeContents(node);
         const rects=[...range.getClientRects()];
         const font=parseFloat(getComputedStyle(node.parentElement).fontSize)||16;
-        if(rects.some(box=>box.width<font*1.45 && box.height>font*4)) narrowText.push(value.slice(0,40));
+        if(rects.some(box=>box.width<font*1.45 && box.height>font*4) ||
+            (rects.length>=6 && rects.every(box=>box.width<font*1.45) &&
+             node.parentElement.getBoundingClientRect().height>font*4)) narrowText.push(value.slice(0,40));
       }
       const collapsed=[...(primary || document.body).querySelectorAll('section,article,form,[role=region]')]
         .filter(el=>visible(el) && (el.getBoundingClientRect().width<2 || el.getBoundingClientRect().height<2))
         .map(el=>el.tagName.toLowerCase()).slice(0,8);
       const blocked=[];
       for(const el of controls){ const b=el.getBoundingClientRect();
-        if(b.bottom<=0||b.top>=vh||b.right<=0||b.left>=vw) continue;
-        const x=Math.max(0,Math.min(vw-1,b.left+b.width/2)), y=Math.max(0,Math.min(vh-1,b.top+b.height/2));
+        if(el.matches(':disabled') || el.closest('[inert]') || b.bottom<=0||b.top>=vh||b.right<=0||b.left>=vw) continue;
+        let left=Math.max(0,b.left), right=Math.min(vw,b.right), top=Math.max(0,b.top), bottom=Math.min(vh,b.bottom);
+        for(let parent=el.parentElement;parent;parent=parent.parentElement){
+          const style=getComputedStyle(parent), box=parent.getBoundingClientRect();
+          if(style.overflowX!=='visible'){left=Math.max(left,box.left);right=Math.min(right,box.right);}
+          if(style.overflowY!=='visible'){top=Math.max(top,box.top);bottom=Math.min(bottom,box.bottom);}
+        }
+        if(right<=left || bottom<=top) continue;
+        const x=(left+right)/2, y=(top+bottom)/2;
         const hit=document.elementFromPoint(x,y);
         if(hit && hit!==el && !el.contains(hit)) blocked.push((el.innerText||el.getAttribute('aria-label')||el.tagName).slice(0,60));
       }
-      const narrow=!!(r && r.width < vw*.35 && hasText && (vw-r.right) > vw*.35 && r.left < vw*.1);
+      const available = parent?.getBoundingClientRect();
+      const narrow=!!(r && hasText && ((r.width < vw*.35 && (vw-r.right) > vw*.35 && r.left < vw*.1) ||
+        (primary===stageMain && r.width<available.width*.35 && available.right-r.right>available.width*.35 &&
+          ![...parent.children].some(el=>el!==primary && visible(el) && el.getBoundingClientRect().left>=r.right))));
       const overflow=document.documentElement.scrollWidth > vw+2 || document.body.scrollWidth > vw+2;
       const visibleText=(document.body.innerText||'').trim();
       return {viewport:{width:vw,height:vh}, title:document.title, bodyTextLength:visibleText.length,
         primary: r ? {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)} : null,
+        controls:controls.length, regions:document.querySelectorAll('main,section,article,aside,nav').length,
         gridColumns, horizontalOverflow:overflow, narrowPrimary:narrow, narrowText:narrowText.slice(0,8), collapsedElements:collapsed,
         blockedControls:blocked.slice(0,12), emptyPage:visibleText.length===0, pageWidth:document.documentElement.scrollWidth};
     }""") | {"pageErrors": errors}
@@ -163,7 +218,8 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
     _auth(authorization)
     files = _safe_files(payload.files)
     entries = payload.entries
-    if any(e not in files or not e.endswith(".html") for e in entries):
+    if any(e.partition('#')[0] not in files or not e.partition('#')[0].endswith('.html')
+           or ('#' in e and (not payload.workspace or e.split('#', 1)[1] not in STAGES)) for e in entries):
         raise HTTPException(422, "体检入口必须是候选中的 HTML 文件。")
     digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if digest != payload.candidate_sha256:
@@ -185,6 +241,7 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
                 target.write_bytes(data)
             runner, port = await _serve(directory)
             results = []
+            image_bytes = 0
             async with async_playwright() as playwright:
                 browser = await playwright.chromium.launch(
                     headless=True, chromium_sandbox=True,
@@ -197,9 +254,22 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
                             if remaining <= 0:
                                 raise asyncio.TimeoutError()
                             context = await browser.new_context(viewport={"width": width, "height": height}, service_workers="block", accept_downloads=False)
-                            await context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(f"http://127.0.0.1:{port}/") else route.abort())
+                            origin = f'http://127.0.0.1:{port}'
+                            await context.route('**/*', lambda route: _route(route, origin, payload.workspace))
                             page = await context.new_page()
-                            result = await asyncio.wait_for(_inspect_page(page, f"http://127.0.0.1:{port}/{entry}", width, height), timeout=min(15, remaining))
+                            path, _, fragment = entry.partition('#')
+                            url = origin + '/' + quote(path) + ('#' + fragment if fragment else '')
+                            stage = STAGES.get(fragment, 'home') if payload.workspace else ''
+                            result = await asyncio.wait_for(_inspect_page(page, url, width, height, stage), timeout=min(15, remaining))
+                            result['viewport'] = dict(width=width, height=height)
+                            if payload.capture and width in (1440, 390):
+                                png = await page.screenshot(animations='disabled', timeout=4000)
+                                image_bytes += len(png)
+                                if image_bytes > 12_000_000:
+                                    raise HTTPException(413, '截图总量超限。')
+                                result['png'] = base64.b64encode(png).decode('ascii')
+                            if time.monotonic() - started > MAX_REQUEST_SECONDS:
+                                raise asyncio.TimeoutError
                             result.update(entry=entry)
                             results.append(result)
                             await context.close()

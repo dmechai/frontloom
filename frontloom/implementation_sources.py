@@ -37,6 +37,14 @@ _HINT_LINE_WINDOW = 20
 _MAX_CANONICALIZE_LINES = 120
 
 
+class UnsafeEdit(ValueError):
+    """保留原有编辑解析器的 ValueError 契约。"""
+
+
+class UnsafePresentation(HTTPException):
+    """静态禁项不能退回模型尝试绕过。"""
+
+
 class MergeConflictError(ValueError):
     """Raised when a concurrently drafted page conflicts with staged shared-file edits."""
 
@@ -134,7 +142,7 @@ def _validate_html_anchor_contract(path: str, before: str, after: str, source_co
             details.append("id=" + ", ".join(sorted(missing_ids)))
         if missing_data:
             details.append("data 属性=" + ", ".join(sorted(missing_data)))
-        raise HTTPException(422, f"{path}: 检测到移除了仍被现有脚本/页面结构依赖的 DOM 锚点（{'；'.join(details)}）；请保留锚点或同步更新所有依赖后重试。")
+        raise UnsafePresentation(422, f"{path}: 检测到移除了仍被现有脚本/页面结构依赖的 DOM 锚点（{'；'.join(details)}）；请保留锚点或同步更新所有依赖后重试。")
 
 
 def _layout_risk_rules(css: str) -> list[tuple[str, str]]:
@@ -164,20 +172,24 @@ def _layout_risk_rules(css: str) -> list[tuple[str, str]]:
 def _validate_css_page_isolation(before: str, after: str) -> None:
     """Reject newly changed global layout/visibility rules in shared stylesheets."""
     rule = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
-    prior: dict[str, str] = {}
+    # 同一选择器在基础样式和响应式断点中可多次出现，不能用最后一条覆盖先前证据。
+    prior: dict[str, list[str]] = {}
     for selector, body in rule.findall(before):
-        for item in selector.split(","):
-            prior[item.strip()] = body.strip()
+        for item in selector.split(','):
+            prior.setdefault(item.strip(), []).append(body.strip())
+    for bodies in prior.values():
+        bodies.reverse()
     sensitive = re.compile(r"\b(?:display|visibility|position|width|min-width|max-width|height|min-height|max-height|grid-template(?:-columns|-rows)?|grid-column|grid-row|flex(?:-basis)?|overflow|float|margin(?:-left|-right)?|padding(?:-left|-right)?)\s*:", re.I)
     generic = re.compile(r"^(?:html|body|main|section|article|header|footer|nav|aside|#(?:app|root|pagesPanel)|\.(?:container|content|layout|workspace|sidebar|side-nav|card|button|btn))(?:$|[\s.#:[>+~])", re.I)
     page_scope = re.compile(r"(?:^|[\s>+~])(?:\.[\w-]*(?:page|screen|view|inventory|brief|design|dashboard|workspace|delivery|review|canvas)[\w-]*|#(?:inventory|briefs|design|dashboard|workspace)[\w-]*|\[data-page)", re.I)
     for selector, body in rule.findall(after):
         for item in (part.strip() for part in selector.split(",")):
-            if prior.get(item) == body.strip() or not sensitive.search(body):
+            previous = prior[item].pop() if prior.get(item) else None
+            if previous == body.strip() or not sensitive.search(body):
                 continue
             # `body .inventory-page ...` is scoped; `body ...` alone is not.
             if generic.match(item) and not page_scope.search(item):
-                raise HTTPException(422, "共享样式包含未限定到页面的全局/通用容器布局或显隐规则；请为具体页面根节点加作用域，避免串改其他页面。")
+                raise UnsafePresentation(422, "共享样式包含未限定到页面的全局/通用容器布局或显隐规则；请为具体页面根节点加作用域，避免串改其他页面。")
 
 
 
@@ -194,11 +206,13 @@ def validate_implementation(
         before = change.get("before")
         after = change["after"]
         if before is not None:
+            if len(_STYLE_INJECTION_RE.findall(after)) > len(_STYLE_INJECTION_RE.findall(before)):
+                raise UnsafePresentation(422, '检测到运行时样式注入，已拦截。')
             forbidden = ((re.compile(r"display\s*:\s*contents\b", re.I), "display: contents"),
                          (re.compile(r":has\s*\(", re.I), ":has()"))
             for pattern, label in forbidden:
                 if len(pattern.findall(after)) > len(pattern.findall(before)):
-                    raise HTTPException(422, f"{name}: 不要新增 {label} 等脆弱布局规则；请用明确的容器/子元素结构实现设计。")
+                    raise UnsafePresentation(422, f"{name}: 不要新增 {label} 等脆弱布局规则；请用明确的容器/子元素结构实现设计。")
             zero_track = re.compile(r"(?:^|[\s,])0(?:px|rem|em|%|fr)?(?:[\s,)]|$)", re.I)
             def has_zero_column(value: str) -> bool:
                 def keep_nonzero_minmax(match):
@@ -210,10 +224,10 @@ def validate_implementation(
             if sum(has_zero_column(value) for value in grid_columns.findall(after)) > sum(
                 has_zero_column(value) for value in grid_columns.findall(before)
             ):
-                raise HTTPException(422, f"{name}: 不要新增零宽网格列或空栏占位。")
+                raise UnsafePresentation(422, f"{name}: 不要新增零宽网格列或空栏占位。")
             empty_placeholders = re.compile(r"\.(?:spacer|empty|placeholder|blank)[\w-]*\s*[{,]", re.I)
             if len(empty_placeholders.findall(after)) > len(empty_placeholders.findall(before)):
-                raise HTTPException(422, f"{name}: 不要新增空白占位布局。")
+                raise UnsafePresentation(422, f"{name}: 不要新增空白占位布局。")
         suffix = Path(name).suffix.lower()
         text = after
         if suffix == ".py":
@@ -247,7 +261,7 @@ def validate_implementation(
             introduced_risks = [risk for risk in _layout_risk_rules(after) if risk not in before_risks]
             if introduced_risks:
                 selector, reason = introduced_risks[0]
-                raise HTTPException(422, f"{name}: {reason}（窄固定网格列或主容器轨道，选择器 {selector}），可能挤压本页或误伤其他页面；请改用可收缩的 minmax(0, 1fr)、min-width: 0、内容驱动宽度或页面作用域选择器后重试。")
+                raise UnsafePresentation(422, f"{name}: {reason}（窄固定网格列或主容器轨道，选择器 {selector}），可能挤压本页或误伤其他页面；请改用可收缩的 minmax(0, 1fr)、min-width: 0、内容驱动宽度或页面作用域选择器后重试。")
             # Backward-compatible concise guard for unclassified fixed tracks.
             def narrow_content_tracks(value: str) -> list[str]:
                 findings = []
@@ -258,7 +272,7 @@ def validate_implementation(
             introduced_tracks = narrow_content_tracks(after)
             prior_tracks = narrow_content_tracks(before or "")
             if any(track not in prior_tracks for track in introduced_tracks):
-                raise HTTPException(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
+                raise UnsafePresentation(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
             _validate_css_page_isolation(before or "", text)
             if not is_within_parse_limit(text):
                 skipped.append(name)
@@ -619,7 +633,7 @@ def resolve_page_model_edits(
     )
     for name, text in changes.items():
         if len(_STYLE_INJECTION_RE.findall(text)) > len(_STYLE_INJECTION_RE.findall(source[name])):
-            raise ValueError("do not inject runtime global styles; edit the relevant page markup or existing stylesheet")
+            raise UnsafeEdit("do not inject runtime global styles; edit the relevant page markup or existing stylesheet")
     if not changes:
         raise ValueError("model proposed no source changes for this page")
     if allowed_paths is not None and not set(changes).issubset(allowed_paths):
@@ -843,13 +857,15 @@ def merge_page_edits_transactionally(
 
     for name, after_text in candidate_full.items():
         if len(_STYLE_INJECTION_RE.findall(after_text)) > len(_STYLE_INJECTION_RE.findall(candidate_originals[name])):
-            raise MergeConflictError(name, "merged edits introduced runtime style injection")
+            raise UnsafePresentation(422, '检测到运行时样式注入，已拦截。')
 
     try:
         validate_implementation(
             {name: {"before": candidate_originals[name], "after": text} for name, text in candidate_full.items()},
             parse_cache=parse_cache,
         )
+    except UnsafePresentation:
+        raise
     except HTTPException as exc:
         if exc.status_code == 422:
             raise MergeConflictError(touched_order[0], str(exc.detail)) from exc

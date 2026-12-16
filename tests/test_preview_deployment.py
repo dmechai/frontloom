@@ -23,9 +23,9 @@ def site(monkeypatch, tmp_path):
                            preview_project_id=project_id, preview_workspace_sha256=sha256(workspace.encode()).hexdigest(),
                            deployment_projects=f'{root}=frontloom-8795', deployment_queue=tmp_path / 'never').items():
         monkeypatch.setattr(app.settings, key, value)
-    monkeypatch.setattr(app.render_gate, 'check_files', lambda files, entries: {
-        'candidate_sha256': app.render_gate._canonical_digest(files), 'status': 'passed',
-        'checked': [{'entry': entry} for entry in entries], 'issues': []})
+    # 这里隔离发布指针、旧记录和文件完整性；真实凭证另由视觉门禁集成测试覆盖。
+    monkeypatch.setattr(app.visual_gate, 'authorize_release', lambda *args: None)
+    monkeypatch.setattr(app.visual_gate, 'verify_output', lambda *args: None)
     project = {'name': 'self', 'writable': True, 'path': str(root), 'pages': [], 'artifacts': []}
     index = app.settings.data_dir / workspace / 'projects.json'
     index.parent.mkdir(parents=True)

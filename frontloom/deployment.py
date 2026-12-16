@@ -14,6 +14,7 @@ from . import preview_deployment as preview, preview_review, project_storage
 
 class ApplyImplementationInput(BaseModel):
     token: str
+    accept_minor_version: str | None = None
 
 
 class ReviewConfirmation(BaseModel):
@@ -99,6 +100,8 @@ def confirm_preview(project_id: str, payload: ReviewConfirmation) -> dict:
         review = preview.info(project_path(project_id), project_id, project).get('review')
         if not review or review['fingerprint'] != payload.fingerprint:
             raise HTTPException(409, '旧回执、授权或文件已变化，请重新核验。')
+        from .visual_gate import authorize_release
+        authorize_release(project_id, project, project_path(project_id))
         receipt = dict(project['write_receipt'], preview_hashes=review['hashes'],
                        preview_review=payload.fingerprint, deployment_token=uuid4().hex)
         store(project_id, {'write_receipt': receipt})
@@ -118,10 +121,9 @@ def request_deployment(project_id: str, payload: ApplyImplementationInput) -> di
 
     project = project_record(project_id)
     receipt = project.get('write_receipt') or {}
-    frontend_files = [name for name in receipt.get('files', []) if isinstance(name, str)
-                      and Path(name).suffix.lower() in {'.html', '.css', '.scss', '.less', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.vue', '.svelte'}]
-    if frontend_files and (receipt.get('render_check') or {}).get('status') != 'passed':
-        raise HTTPException(403, '当前写回记录未通过浏览器布局体检，无法发布。')
+    if receipt.get('files'):
+        from .visual_gate import authorize_release
+        authorize_release(project_id, project, project_path(project_id))
     if project.get('source_mode', 'server') != 'server':
         raise HTTPException(403, '上传分析不提供服务器部署。')
     recipe = deployment_recipe(project_path(project_id))

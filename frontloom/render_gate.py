@@ -64,14 +64,18 @@ def encode_project(root: Path, names: list[str], changes: dict[str, Any]) -> tup
         raise HTTPException(422, "本期无法安全运行该框架项目，未经过真实渲染验证，已拦截写回。")
     if any(Path(name).suffix.lower() not in allowed for name in changed):
         raise HTTPException(422, "本期真实渲染仅支持静态 HTML/CSS/JavaScript 项目；框架项目未验证，已拦截写回。")
-    return files, entries[:32]
+    if len(entries) > 32:
+        raise HTTPException(422, '入口过多，无法完成全部检查。')
+    return files, entries
 
 
-def check_files(files: dict[str, str], entries: list[str], *, timeout: float | None = None) -> dict[str, Any]:
+def check_files(files: dict[str, str], entries: list[str], *, timeout: float | None = None,
+                capture=False, workspace=False) -> dict[str, Any]:
     endpoint = os.environ.get("RENDER_CHECK_URL", "").strip().rstrip("/")
     if not endpoint:
         raise HTTPException(503, "独立浏览器体检服务未配置，未放行写回或发布。")
     payload = {"files": files, "entries": entries, "candidate_sha256": _canonical_digest(files)}
+    payload.update(capture=capture, workspace=workspace)
     token = os.environ.get("RENDER_SERVICE_TOKEN", "")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
@@ -82,9 +86,32 @@ def check_files(files: dict[str, str], entries: list[str], *, timeout: float | N
     if response.status_code != 200:
         raise HTTPException(503 if response.status_code >= 500 else 422,
                             "独立浏览器体检未完成，未放行写回或发布。")
-    result = response.json()
-    if result.get("candidate_sha256") != payload["candidate_sha256"] or result.get("status") != "passed":
-        raise HTTPException(422, "浏览器发现页面空白、错位、横向溢出或控件遮挡；未放行写回或发布。")
+    try:
+        result = response.json()
+        if result['candidate_sha256'] != payload['candidate_sha256']:
+            raise ValueError
+        if capture:
+            expected = {(e, w, h) for e in entries for w, h in RENDERED_VIEWPORTS}
+            actual = {(r['entry'], r['viewport']['width'], r['viewport']['height']) for r in result['checked']}
+            if (not expected or expected != actual or len(expected) != len(result['checked'])
+                    or not isinstance(result['issues'], list)
+                    or result['status'] != ('blocked' if result['issues'] else 'passed')
+                    or any((i['entry'], i['viewport']['width'], i['viewport']['height']) not in expected for i in result['issues'])):
+                raise ValueError
+            for row in result['checked']:
+                if not {'primary', 'regions', 'controls', 'pageErrors', 'bodyTextLength', 'pageWidth'} <= row.keys():
+                    raise ValueError
+                if row['viewport']['width'] in (1440, 390) and not row.get('png'):
+                    raise ValueError
+                if result['status'] == 'passed' and any(row[field] for field in (
+                        'horizontalOverflow', 'emptyPage', 'narrowPrimary', 'collapsedElements',
+                        'narrowText', 'blockedControls', 'pageErrors')):
+                    raise ValueError
+            return result
+        if result['status'] != 'passed':
+            raise ValueError
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(422, '浏览器体检未通过或结果不完整，请重新检查。') from exc
     return result
 
 

@@ -1,4 +1,5 @@
 """在空闲的独立渲染容器内执行，验证双层沙箱及真实页面体检。"""
+import base64
 import hashlib
 import json
 import os
@@ -10,10 +11,15 @@ from urllib.request import Request, urlopen
 URL = 'http://127.0.0.1:8090'
 
 
-def check(width):
+def check(width, *, workspace=False):
     files = {'index.html': f'<main style="width:{width}%">Render check</main>'}
+    if workspace:
+        files = {'index.html': '''<body data-workspace-stage="inventory" data-project-connected="true">
+        <section id="pagesPanel" style="display:grid; grid-template-columns:16% 1fr">
+        <aside hidden></aside><div class="briefs-main">Inventory content</div></section></body>'''}
     digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    payload = dict(files=files, entries=list(files), candidate_sha256=digest)
+    payload = dict(files=files, entries=['index.html#inventory'] if workspace else list(files),
+                   candidate_sha256=digest, capture=True, workspace=workspace)
     headers = {'Content-Type': 'application/json'}
     if token := os.getenv('RENDER_SERVICE_TOKEN'):
         headers['Authorization'] = f'Bearer {token}'
@@ -52,8 +58,16 @@ with ThreadPoolExecutor(1) as pool:
             observed[role] = max(observed.get(role, 0), count)
         time.sleep(0.1)
     normal = task.result()
-assert normal['status'] == 'passed' and len(normal['checked']) == 5, normal
+assert normal['status'] == 'passed' and len(normal['checked']) == 5
 assert observed['renderer'] > observed['browser'] >= 1, observed
 narrow = check(16)
-assert narrow['status'] == 'blocked' and any(i['kind'] == 'narrow_primary' for i in narrow['issues']), narrow
-print('正常页通过，16% 窄栏拦截，进程 seccomp 过滤器数', observed)
+assert narrow['status'] == 'blocked' and any(i['kind'] == 'narrow_primary' for i in narrow['issues'])
+inventory = check(16, workspace=True)
+assert any(i['kind'] == 'narrow_primary' and i['viewport']['width'] == 1024 for i in inventory['issues'])
+for report in (normal, narrow, inventory):
+    assert {r['viewport']['width'] for r in report['checked'] if 'png' in r} == {390, 1440}
+    for row in report['checked']:
+        assert 'regions' in row and 'controls' in row
+        if 'png' in row:
+            assert base64.b64decode(row['png'], validate=True).startswith(b'\x89PNG\r\n\x1a\n')
+print('双端截图与结构摘要正常，16% 窄栏拦截，进程 seccomp 过滤器数', observed)
