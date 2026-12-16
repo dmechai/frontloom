@@ -216,7 +216,7 @@ body:not([data-workspace-home]) #workspace #project .setup-result:has(#projectNe
 body:not([data-workspace-home]) #workspace #project .setup-result :is(.setup-next,.check-details) { margin:8px 0 0; }
 body:not([data-workspace-home]) #workspace #project .setup-result :is(#projectConnectedPathLine,#projectInventoryHelp) { display:none; }
   #workspace #designPanel .design-basis-line { flex-wrap:wrap; }
-  #workspace #designPanel #designTargetPath { max-width:100%; white-space:nowrap; }
+  #workspace #designPanel #designTargetPath { flex:1 1 100%; max-width:100%; white-space:normal; overflow-wrap:anywhere; word-break:break-word; }
   #workspace #pagesPanel .inventory-type button { scroll-margin-bottom:0; }
   #workspace #pagesPanel .inventory-type:is([data-category=dialog],[data-category=state]) .inventory-identity .page-actions:not(:empty) { gap:0 6px; line-height:18px; }
   #workspace #pagesPanel .inventory-type:is([data-category=dialog],[data-category=state]) .inventory-row-grid { gap:4px; padding-block:6px; }

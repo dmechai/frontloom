@@ -76,6 +76,8 @@ async function exercise(browser,width,height) {
     assert.equal(await page.locator('#workspaceStages [aria-current="step"]').getAttribute('id'), 'designNav');
     await click('reviewPrepare');
     await page.waitForSelector('#planGenerate:enabled');
+    await page.locator('#planGenerate').scrollIntoViewIfNeeded();
+    await firstScreen(page, 'planGenerate');
     const boxes=page.locator('#planTargetPages input');
     const checked=()=>page.locator('#planTargetPages input:checked').count();
     assert.equal(await checked(),3); assert.equal(await page.locator('#planTargetPages input:disabled').count(),3);
