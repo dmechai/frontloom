@@ -277,7 +277,9 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
         progress.update(stage='comparing', page=title)
         issues = [issue(i['kind'], i['viewport']['width']) for i in errors if i['entry'] == entry]
         rows = {w: r for (name, w), r in actual.items() if name == entry}
-        refs = {kind: {str(w): picture(key, version, shots[entry, w]['png']) for w in (1440, 390)}
+        # 基线在候选报错前已渲染全部尺寸；只缓存本页可选的对照图。
+        widths = {1440, 390, *(item['width'] for item in issues)}
+        refs = {kind: {str(w): picture(key, version, shots[entry, w]['png']) for w in widths}
                 for kind, shots in [('before', baseline), ('current', actual)]}
         regression = page_id not in images
         if not regression:

@@ -282,7 +282,7 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
                             stage = STAGES.get(fragment, 'home') if payload.workspace else ''
                             result = await asyncio.wait_for(_inspect_page(page, url, width, height, stage), timeout=min(15, remaining))
                             result['viewport'] = dict(width=width, height=height)
-                            if payload.capture and width in (1440, 390):
+                            if payload.capture:
                                 png = await page.screenshot(animations='disabled', timeout=4000)
                                 image_bytes += len(png)
                                 if image_bytes > 12_000_000:

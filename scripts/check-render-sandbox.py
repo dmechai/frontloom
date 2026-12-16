@@ -65,9 +65,11 @@ assert narrow['status'] == 'blocked' and any(i['kind'] == 'narrow_primary' for i
 inventory = check(16, workspace=True)
 assert any(i['kind'] == 'narrow_primary' and i['viewport']['width'] == 1024 for i in inventory['issues'])
 for report in (normal, narrow, inventory):
-    assert {r['viewport']['width'] for r in report['checked'] if 'png' in r} == {390, 1440}
+    assert {r['viewport']['width'] for r in report['checked'] if 'png' in r} == {390, 1023, 1024, 1025, 1440}
     for row in report['checked']:
         assert 'regions' in row and 'controls' in row
-        if 'png' in row:
-            assert base64.b64decode(row['png'], validate=True).startswith(b'\x89PNG\r\n\x1a\n')
-print('双端截图与结构摘要正常，16% 窄栏拦截，进程 seccomp 过滤器数', observed)
+        png = base64.b64decode(row['png'], validate=True)
+        assert png.startswith(b'\x89PNG\r\n\x1a\n')
+        assert int.from_bytes(png[16:20], 'big') == row['viewport']['width']
+        assert int.from_bytes(png[20:24], 'big') == row['viewport']['height']
+print('五视口截图与结构摘要正常，16% 窄栏拦截，进程 seccomp 过滤器数', observed)

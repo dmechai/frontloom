@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -400,6 +401,57 @@ def test_static_failure_does_not_spend_a_second_round(site, monkeypatch):
     files, report = asyncio.run(repair.check(*site[:-1], reject))
     assert files == site[6] and report['rounds'] == 1 and chat.await_count == 2
     assert report['status'] == 'design'
+
+
+@pytest.mark.parametrize('fault', [None, 'missing', 'wrong_size'])
+def test_capture_requires_matching_png_at_each_width(monkeypatch, fault):
+    files = {'index.html': '<main>Ready</main>'}
+    rows = []
+    for w, h in render_gate.RENDERED_VIEWPORTS:
+        row = dict(entry='index.html', viewport=dict(width=w, height=h), primary={}, regions=[],
+                   controls=[], pageErrors=[], bodyTextLength=5, pageWidth=w, horizontalOverflow=False,
+                   emptyPage=False, narrowPrimary=False, collapsedElements=[], narrowText=[], blockedControls=[],
+                   png=gate.png(Image.new('RGB', (w, h))))
+        if w == 1024 and fault == 'missing':
+            del row['png']
+        if w == 1024 and fault == 'wrong_size':
+            row['png'] = rows[0]['png']
+        rows.append(row)
+    response = httpx.Response(200, json=dict(candidate_sha256=render_gate._canonical_digest(files),
+                                             checked=rows, issues=[], status='passed'))
+    monkeypatch.setenv('RENDER_CHECK_URL', 'http://render.invalid')
+    monkeypatch.setattr(httpx, 'post', lambda *a, **kw: response)
+    if fault:
+        with pytest.raises(HTTPException) as exc:
+            render_gate.check_files(files, list(files), capture=True)
+        assert exc.value.status_code == 422
+    else:
+        assert render_gate.check_files(files, list(files), capture=True)['checked'] == rows
+
+
+def test_breakpoint_pairs_use_original_and_candidate_at_each_issue_width(site, monkeypatch):
+    checker = render_gate.check_files
+    widths = (1023, 1024, 1025)
+
+    def capture(files, *args, **kwargs):
+        result = checker(files, *args, **kwargs)
+        changed = '80%' in files['style.css']
+        for row in result['checked']:
+            w = row['viewport']['width']
+            if w in widths:
+                row['png'] = gate.png(Image.new('RGB', (w, 900), 'red' if changed else 'blue'))
+                if changed:
+                    result['issues'].append(dict(kind='narrow_primary', entry=row['entry'], viewport=row['viewport']))
+        return result
+
+    monkeypatch.setattr(render_gate, 'check_files', capture)
+    _, report = asyncio.run(repair.check(*site, auto=False))
+    refs = report['pages'][0]['images']
+    for kind, color in [('before', (0, 0, 255)), ('current', (255, 0, 0))]:
+        for w in widths:
+            raw = gate.image_response(site[1], report['version'], refs[kind][str(w)]).body
+            with Image.open(io.BytesIO(raw)) as shot:
+                assert shot.size == (w, 900) and shot.getpixel((0, 0)) == color
 
 
 def test_service_failure_and_geometry_have_distinct_outcomes(site, monkeypatch):

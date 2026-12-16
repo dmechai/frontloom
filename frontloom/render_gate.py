@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import struct
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -101,7 +102,11 @@ def check_files(files: dict[str, str], entries: list[str], *, timeout: float | N
             for row in result['checked']:
                 if not {'primary', 'regions', 'controls', 'pageErrors', 'bodyTextLength', 'pageWidth'} <= row.keys():
                     raise ValueError
-                if row['viewport']['width'] in (1440, 390) and not row.get('png'):
+                # 核对 PNG 的 IHDR，拒绝旧服务漏图或拿其他尺寸代替。
+                viewport = row['viewport']
+                header = base64.b64decode(row['png'][:32], validate=True)
+                if (len(header) != 24 or header[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
+                        or struct.unpack('>II', header[16:]) != (viewport['width'], viewport['height'])):
                     raise ValueError
                 if result['status'] == 'passed' and any(row[field] for field in (
                         'horizontalOverflow', 'emptyPage', 'narrowPrimary', 'collapsedElements',
