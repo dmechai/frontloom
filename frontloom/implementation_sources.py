@@ -146,6 +146,18 @@ def validate_implementation(
                 diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("SyntaxError:")), "Invalid JavaScript syntax")
                 raise HTTPException(422, f"{name}: {diagnostic}. Generate a new proposal.")
         elif suffix in {".css", ".scss"}:
+            if before is not None:
+                # Catch the narrow fixed tracks that caused cards/text to collapse in shared layouts.
+                def narrow_content_tracks(value: str) -> list[str]:
+                    findings = []
+                    for declaration in re.findall(r"(?:grid-template-columns|grid-template)\s*:\s*([^;{}]+)", value, re.I):
+                        if re.search(r"(?:^|\s)(?:[1-4]\d|\d)px(?:\s|$)", declaration, re.I):
+                            findings.append(declaration.strip())
+                    return findings
+                introduced_tracks = narrow_content_tracks(after)
+                prior_tracks = narrow_content_tracks(before)
+                if any(track not in prior_tracks for track in introduced_tracks):
+                    raise HTTPException(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
             if not is_within_parse_limit(text):
                 skipped.append(name)
                 continue

@@ -136,6 +136,32 @@ def test_layout_validator_allows_existing_legacy_constructs():
     assert result["checked"] == ["style.css"]
 
 
+def test_layout_validator_rejects_new_narrow_fixed_content_tracks():
+    before = ".recent-projects { display: grid; grid-template-columns: minmax(0, 1fr); }"
+    after = ".recent-projects { display: grid; grid-template-columns: 32px 1fr; }"
+    with pytest.raises(Exception, match="窄固定网格列"):
+        sources.validate_implementation({"style.css": {"before": before, "after": after}})
+
+
+def test_layout_validator_allows_content_sized_responsive_tracks():
+    before = ".recent-projects { display: grid; grid-template-columns: 1fr; }"
+    after = ".recent-projects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }"
+    result = sources.validate_implementation({"style.css": {"before": before, "after": after}})
+    assert result["checked"] == ["style.css"]
+
+
+def test_source_backed_design_prompt_requires_real_ui_structure():
+    from frontloom.design_helpers import design_prompt
+    base = {"pages": [{"id": "home", "title": "Home", "path": "/", "document": "Recent projects list"}],
+            "analysis": {}}
+    source_prompt = design_prompt(base | {"source_mode": "connected"}, "home", "")
+    assert "Do not invent a sidebar" in source_prompt
+    assert "actual controls/states" in source_prompt
+    scratch_prompt = design_prompt(base | {"source_mode": "scratch"}, "home", "")
+    assert "GREENFIELD DESIGN" in scratch_prompt
+    assert "Do not invent a sidebar" not in scratch_prompt
+
+
 def test_context_only_scripts_do_not_serialize_independent_panels():
     source = {'app.js': 'boot();', 'core.js': 'init();'}
     pages = [{'id': name, 'path': '/' + name} for name in ('orders', 'billing', 'home')]

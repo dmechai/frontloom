@@ -171,8 +171,19 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str, page_ids=()
         for item in project.get("artifacts", []) if item.get("approved") and item.get("page_id") != page_id
         for other in project.get('pages', []) if other.get('id') == item.get('page_id')
     ]
+    source_backed = project.get("source_mode") != "scratch"
+    source_structure_instruction = (
+        "SOURCE-BACKED REDESIGN (hard constraint): this is an upgrade of the existing product, not a new product concept. "
+        "Use supplied source evidence, real page paths, current functional brief, and actual controls/states as the source of truth. "
+        "Preserve the real navigation hierarchy and only show controls, fields, actions, statuses, and content that exist in the supplied product context. "
+        "Do not invent a sidebar, avatar/notification controls, step wizard, upload cards, share/version bar, or success/empty state unless evidenced by the real source or brief. "
+        "Redesign the actual page composition and visual hierarchy; keep real content and state, and make the result visually specific rather than a generic dashboard."
+        if source_backed else
+        "GREENFIELD DESIGN: there is no existing source UI to preserve. Follow the confirmed product brief and requested scope; creative composition is allowed, but do not invent unsupported workflows or pretend sample data is real."
+    )
     return "\n\n".join(filter(None, [
         f"Render a production-quality frontend UI screenshot for '{page['title']}' at desktop resolution (1536×1024 px). Use realistic representative content, not lorem ipsum or placeholders.",
+        source_structure_instruction,
         f"Shared visual contract (source of truth for all shared controls and tokens):\n{brief_material.visual_excerpt(shared, 4900)}",
         "Follow the shared visual contract exactly for all shared elements.",
         scope_instruction,
