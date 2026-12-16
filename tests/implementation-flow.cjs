@@ -1,6 +1,7 @@
 // dme-test node tests/implementation-flow.cjs · isolated local assets and simulated API only.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
+const firstScreen = require('./first-screen.cjs');
 const path = require('node:path');
 const pages = Array.from({length: 6}, (_, i) => ({id: `p${i}`, title: `页面 ${i}`, path: '/' + 'long-route'.repeat(8) + i,
   selected: true, document: '页面功能', brief_revision: 1, document_stale: i === 4}));
@@ -44,9 +45,16 @@ async function exercise(browser,width,height) {
     assert(size[0]<=size[1],String(size)); assert.deepEqual(errors,[]);
   };
   try {
-    await page.goto('http://localhost/#spec');
+    await page.goto('http://localhost/#setup');
+    await firstScreen(page, 'submitProject');
     await page.evaluate(data=>{config={ai_configured:true};openProject(data);},fixture);
+    await page.waitForSelector('#projectNext:enabled');
+    await firstScreen(page, 'projectNext');
+    await click('projectNext');
+    await firstScreen(page, 'confirmInventoryScope');
+    await click('specNav');
     await page.waitForSelector('#briefsPagePanel');
+    await firstScreen(page, 'briefsContinue');
     for(const banner of [false,true]) {
       const [board,list,shared,brief] = await page.evaluate(show=>{
         $('sourcePreparation').hidden=!show;
@@ -60,8 +68,11 @@ async function exercise(browser,width,height) {
       else assert(shared.width>board.width*.95 && shared.y-list.bottom<30);
       await check();
     }
-    await click('designNav'); await click('designPendingLink');
+    await click('briefsContinue');
+    await firstScreen(page, 'openDesignRevision');
+    await click('designPendingLink');
     await page.waitForSelector('#reviewPrepare:enabled');
+    await firstScreen(page, 'reviewPrepare');
     assert.equal(await page.locator('#workspaceStages [aria-current="step"]').getAttribute('id'), 'designNav');
     await click('reviewPrepare');
     await page.waitForSelector('#planGenerate:enabled');
@@ -69,8 +80,7 @@ async function exercise(browser,width,height) {
     const checked=()=>page.locator('#planTargetPages input:checked').count();
     assert.equal(await checked(),3); assert.equal(await page.locator('#planTargetPages input:disabled').count(),3);
     assert.equal(await page.locator('#includeShared').isChecked(),true);
-    const box = await page.locator('#planGenerate').boundingBox(); console.log('generate',box);
-    assert(box.height>=44 && box.y+box.height<=height);
+    await firstScreen(page, 'planGenerate');
     await check();
     await click('targetClear'); assert.equal(await checked(),0); assert(await page.isDisabled('#planGenerate'));
     await boxes.first().check(); await click('targetInvert'); assert.equal(await checked(),2);
@@ -88,8 +98,7 @@ async function exercise(browser,width,height) {
     assert.deepEqual(jobs,[{page_ids:['p1','p2'],shared_file_policy:'page_only'},{page_ids:['p0'],shared_file_policy:'include_shared'}]);
     assert(!await page.isVisible('#implementationReview')); await check();
     assert.equal(await page.locator('#toggleDiff:visible').count(),1);
-    const writeBox = await page.locator('#applyImplementation').boundingBox();
-    assert(writeBox.height>=44 && writeBox.y+writeBox.height<=height,JSON.stringify(writeBox));
+    await firstScreen(page, 'applyImplementation');
     await click('applyImplementation'); assert.equal(writes.length,0);
     assert.match(await page.innerText('#implementationConfirm'),/页面 1/);
     await click('implementationConfirmApply'); await page.waitForSelector('#writeOutcome');
@@ -97,7 +106,7 @@ async function exercise(browser,width,height) {
     const verify=async()=>{
       const text=await page.innerText('#implementation');
       assert.match(text,/已写入 · 待验证/); assert.doesNotMatch(text,/尚未写入源码|暂无可审阅|尚无待写入|准备写回源码|方案已生成/);
-      assert.equal(await page.locator('#deployImplementation:visible').count(),1); await check();
+      await firstScreen(page, 'deployImplementation'); await check();
     };
     await verify();
     await page.reload();

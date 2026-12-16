@@ -1,8 +1,8 @@
-import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=114';
-import {briefKey, planActive} from './inventory.js?v=114';
+import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=115';
+import {briefKey, planActive} from './inventory.js?v=115';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=114';
+  generateDesign} from './design.js?v=115';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();
@@ -190,6 +190,7 @@ function renderVersionReview() {
   $('reviewUnlinked').hidden = !ws.project || $('orphanDesignArchive').classList.contains('hidden');
   $('reviewDecision').hidden = !ready;
   if (ready) renderReviewDecision(context, version);
+  else $('reviewPrepare').hidden = true;
 }
 
 function renderReviewDecision({page, candidate, approved, versions, key}, version) {

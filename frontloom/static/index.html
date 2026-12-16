@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=114">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=115">
 </head>
 <body data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -75,8 +75,12 @@
         <h2 id="projectChecksTitle" class="setup-heading" data-en="Connection checks">接入检查</h2>
         <p id="projectFeedback" class="setup-feedback" role="status" aria-atomic="true"></p>
         <h3 id="projectCurrentTitle" class="setup-identity"><span id="repositoryStatusMark" aria-hidden="true">○</span><span id="projectConnectionLabel">尚未连接项目</span><strong id="connectedProjectName" hidden></strong></h3>
-        <p id="projectConnectedPathLine" class="setup-path" hidden><span data-en="Connected path:">连接路径：</span> <code id="connectedProjectPath"></code></p>
         <span id="connectedProjectCount" hidden>—</span>
+        <div class="setup-next">
+          <button id="projectNext" class="primary workspace-control" type="button" disabled aria-describedby="projectNextHelp projectInventoryHelp"><span aria-hidden="true">→</span> <span data-en="Open Inventory">进入盘点</span></button>
+          <div><p class="setup-help" id="projectNextHelp" role="status">请连接项目并确认源码可读。</p><p class="setup-help" id="projectInventoryHelp" data-en="Inventory identifies representative templates. It does not enumerate every route.">盘点用于查找代表性模板，不是完整路由清单。</p></div>
+        </div>
+        <p id="projectConnectedPathLine" class="setup-path" hidden><span data-en="Connected path:">连接路径：</span> <code id="connectedProjectPath"></code></p>
         <table class="setup-checks" aria-labelledby="projectCurrentTitle">
           <colgroup><col class="setup-check-name"><col class="setup-check-state"><col></colgroup>
           <thead><tr><th scope="col" data-en="Check">检查项</th><th scope="col" data-en="State">状态</th><th scope="col" data-en="Details">说明</th></tr></thead>
@@ -104,10 +108,6 @@
             <button id="scratchCreate" class="primary workspace-control" type="submit" data-en="Continue to design">开始设计</button>
             <p id="scratchFeedback" role="status" class="setup-help"></p>
           </form>
-        </div>
-        <div class="setup-next">
-          <button id="projectNext" class="primary workspace-control" type="button" disabled aria-describedby="projectNextHelp projectInventoryHelp"><span aria-hidden="true">→</span> <span data-en="Open Inventory">进入盘点</span></button>
-          <div><p class="setup-help" id="projectNextHelp" role="status">请连接项目并确认源码可读。</p><p class="setup-help" id="projectInventoryHelp" data-en="Inventory identifies representative templates. It does not enumerate every route.">盘点用于查找代表性模板，不是完整路由清单。</p></div>
         </div>
     </div>
     </div>
@@ -178,6 +178,25 @@
       <li><span class="workspace-badge" aria-hidden="true">3</span><span data-en="Continue to Design">设计交接</span></li>
     </ol>
   </div>
+  <section class="spec-only spec-handoff spec-document-handoff" aria-labelledby="specHandoffTitle">
+    <div>
+      <h2 id="specHandoffTitle" class="spec-section-title" data-en="Continue to Design">设计交接</h2>
+      <p id="specRequestScope" class="spec-meta"></p>
+      <p id="specRequestDirection" class="spec-meta"></p>
+      <p id="briefsNextHelp" class="spec-meta" role="status" aria-atomic="true"></p>
+      <div class="button-row"><button id="specFixBrief" class="quiet workspace-control" type="button" hidden data-en="Edit this page brief">编辑本页简报</button><button id="specFixDirection" class="quiet workspace-control" type="button" hidden data-en="Edit shared direction">编辑共享方向</button></div>
+    </div>
+    <button class="primary workspace-control" id="briefsContinue" type="button" disabled aria-describedby="specRequestScope specRequestDirection briefsNextHelp"><span aria-hidden="true">↗</span><span data-en="Open Design">进入设计</span></button>
+  </section>
+  <section class="briefs-card inventory-handoff inventory-only" aria-labelledby="inventoryHandoffTitle">
+    <div><h3 id="inventoryHandoffTitle" data-en="Design scope">设计范围</h3><p id="inventoryHandoffHelp" role="status" aria-atomic="true"></p></div>
+    <div class="inventory-handoff-actions">
+      <strong id="scopeTally"></strong>
+      <button id="rangeAddPage" class="quiet workspace-control" hidden type="button" data-en="Add page">添加页面</button>
+      <button class="quiet workspace-control" id="selectAllPageTypes" type="button" disabled data-en="Select all content-unit types">选择全部内容单元类型</button>
+      <button class="primary workspace-control" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp" data-en="Confirm scope and start source analysis">确认范围并启动源码分析</button>
+    </div>
+  </section>
   <ol class="inventory-steps inventory-only" aria-label="盘点流程" data-en-aria-label="Inventory workflow">
     <li id="inventoryStepProject" aria-current="step"><span aria-hidden="true">1</span><span data-en="Project information">项目信息</span></li>
     <li id="inventoryStepAnalysis"><span aria-hidden="true">2</span><span data-en="Analysis scope">分析范围</span></li>
@@ -331,7 +350,6 @@
       <div id="pageList" role="region" aria-labelledby="briefsListTitle"></div>
       <button class="quiet workspace-control workspace-disclosure inventory-more" id="inventoryMore" type="button" aria-controls="pageList" aria-expanded="false" hidden></button>
       <div class="inventory-filter-empty"><p id="briefsFilteredEmpty" class="briefs-empty hidden" role="status"></p><button id="inventoryClearFilter" class="quiet workspace-control" type="button" hidden></button></div><button id="selectRecommendedPages" class="quiet workspace-control hidden" type="button">将 AI 推荐全部选入</button>
-      <div class="briefs-list-actions inventory-selection-tools"><button class="quiet workspace-control" id="selectAllPageTypes" type="button" disabled data-en="Select all content-unit types">选择全部内容单元类型</button></div>
       <p id="briefsSelectionError" class="briefs-error" role="alert"></p>
     </section>
     <section id="inventoryProgress" class="briefs-card inventory-progress" aria-labelledby="inventoryProgressTitle" hidden>
@@ -427,20 +445,6 @@
       </section>
     </aside>
   </div>
-  <section class="briefs-card inventory-handoff inventory-only" aria-labelledby="inventoryHandoffTitle">
-    <div><h3 id="inventoryHandoffTitle" data-en="Design scope">设计范围</h3><p id="inventoryHandoffHelp" role="status" aria-atomic="true"></p></div>
-    <div class="inventory-handoff-actions"><strong id="scopeTally"></strong><button id="rangeAddPage" class="quiet workspace-control" hidden type="button" data-en="Add page">添加页面</button><button class="primary workspace-control" id="confirmInventoryScope" type="button" disabled aria-describedby="inventoryHandoffHelp" data-en="Confirm scope and start source analysis">确认范围并启动源码分析</button></div>
-  </section>
-  <section class="spec-only spec-handoff spec-document-handoff" aria-labelledby="specHandoffTitle">
-    <div>
-      <h2 id="specHandoffTitle" class="spec-section-title" data-en="Continue to Design">设计交接</h2>
-      <p id="specRequestScope" class="spec-meta"></p>
-      <p id="specRequestDirection" class="spec-meta"></p>
-      <p id="briefsNextHelp" class="spec-meta" role="status" aria-atomic="true"></p>
-      <div class="button-row"><button id="specFixBrief" class="quiet workspace-control" type="button" hidden data-en="Edit this page brief">编辑本页简报</button><button id="specFixDirection" class="quiet workspace-control" type="button" hidden data-en="Edit shared direction">编辑共享方向</button></div>
-    </div>
-    <button class="primary workspace-control" id="briefsContinue" type="button" disabled aria-describedby="specRequestScope specRequestDirection briefsNextHelp"><span aria-hidden="true">↗</span><span data-en="Open Design">进入设计</span></button>
-  </section>
   </div>
 </section>
 <section id="designPanel" tabindex="-1" class="design-review" aria-labelledby="designTitle">
@@ -450,7 +454,10 @@
         <p id="reviewCoverage" role="status"></p><h1 id="versionReviewTitle" tabindex="-1" data-en="Design version review">设计稿版本审阅</h1>
         <p data-en="Which version should guide implementation of this page?">当前页面要以哪一版设计稿作为实现依据？</p>
       </div>
-      <a class="quiet workspace-control" href="#design" data-en="Back to canvas">返回画布</a>
+      <div class="button-row">
+        <a class="quiet workspace-control" href="#design" data-en="Back to canvas">返回画布</a>
+        <button id="reviewPrepare" class="primary workspace-control" type="button" aria-describedby="reviewDecisionHelp" hidden data-en="Prepare code proposal">准备代码方案</button>
+      </div>
     </div>
     <div class="review-layout">
       <aside class="panel review-snapshot" aria-labelledby="reviewSnapshotTitle">
@@ -522,7 +529,6 @@
           <button id="reviewRegenerate" class="quiet workspace-control" type="button" aria-describedby="reviewGenerationHelp reviewGenerationState" hidden data-en="Regenerate from current brief">按当前简报重新生成</button>
           <button id="reviewApprove" class="primary workspace-control" type="button" aria-describedby="reviewBasisNote reviewDecisionHelp reviewApprovalError" hidden></button>
           <button id="reviewContinue" class="primary workspace-control" type="button" hidden></button>
-          <button id="reviewPrepare" class="primary workspace-control" type="button" aria-describedby="reviewDecisionHelp" hidden data-en="Prepare code proposal">准备代码方案</button>
         </div>
         <p id="reviewGenerationHelp" class="review-help"></p>
       </div>
@@ -980,6 +986,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=114"></script>
+<script type="module" src="/static/app.js?v=115"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

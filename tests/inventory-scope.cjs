@@ -1,6 +1,7 @@
 // CHROME_BIN=/usr/bin/google-chrome node tests/inventory-scope.cjs
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
+const firstScreen = require('./first-screen.cjs');
 const path = require('node:path');
 
 (async () => {
@@ -29,8 +30,15 @@ const path = require('node:path');
       if (file === '/api/config') return route.fulfill({json: {ai_configured: true}});
       if (file === '/api/projects') return route.fulfill({json: [project]});
       if (file === '/api/projects/scan/access') return route.fulfill({json: project});
-      if (file.startsWith('/api/pages/scan/') && request.method() === 'PATCH') {
-        return route.fulfill({json: request.postDataJSON()});
+      if (file === '/api/projects/scan/page-selection' && request.method() === 'POST') {
+        const {page_ids, selected} = request.postDataJSON();
+        assert.deepEqual(page_ids, project.pages.map(p => p.id));
+        return route.fulfill({json: {page_ids, selected}});
+      }
+      if (file === '/api/projects/scan/inventory-scope' && request.method() === 'POST') {
+        const {selected_page_ids} = request.postDataJSON();
+        assert.deepEqual(selected_page_ids, project.pages.map(p => p.id));
+        return route.fulfill({json: {selected_page_ids, scope_version: 1}});
       }
       if (file === '/css2') return route.fulfill({contentType: 'text/css', body: ''});
       if (file === '/api/version' || file === '/api/implementation/scan/jobs') return route.fulfill({json: {}});
@@ -55,8 +63,8 @@ const path = require('node:path');
           return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && element.scrollWidth <= element.clientWidth;
         }));
         assert(fits, `${state} ${width} 横向溢出`);
-        const button = await confirm.boundingBox();
-        assert(button.height >= 44 && button.y >= 0 && button.y + button.height <= height);
+        await firstScreen(page, 'confirmInventoryScope');
+        await firstScreen(page, 'selectAllPageTypes');
         if (process.env.SCREENSHOT_DIR) await page.screenshot({path: path.join(process.env.SCREENSHOT_DIR, `${state}-${width}.png`), fullPage: true});
       }
     }
@@ -68,21 +76,39 @@ const path = require('node:path');
     await checkLayout('待选');
     await page.click('#selectAllPageTypes');
     await page.waitForSelector('#confirmInventoryScope:enabled');
+    await checkLayout('已选');
+    await confirm.click({trial: true});
     assert.equal(await page.locator('#pageList input:checked').count(), 7);
     await page.click('#selectAllPageTypes');
     await page.waitForFunction(() => document.querySelector('#inventoryHandoffHelp').innerText.includes('请先勾选'));
     assert(await confirm.isDisabled());
-    project.inventory_gaps = [{detail: '缺少源码：' + 'file'.repeat(40)}];
+    for (const [width, height] of [[1440,900],[1280,800],[375,812]]) {
+      await page.setViewportSize({width, height});
+      await open('待选范围');
+      await firstScreen(page, 'selectAllPageTypes');
+      await page.click('#selectAllPageTypes');
+      await page.waitForSelector('#confirmInventoryScope:enabled');
+      await firstScreen(page, 'confirmInventoryScope');
+      await confirm.click();
+      await page.waitForSelector('#specHeading');
+    }
+    project.inventory_gaps = [{kind: 'summary', detail: '缺少源码：' + 'file'.repeat(40)}];
+    project.inventory_incomplete_candidates = [{title: '详情页', path: '/detail/' + 'file'.repeat(40)}];
     await open('结果需核对');
     assert.equal(await mark.getAttribute('data-state'), 'attention');
-    assert.match(await page.locator('#inventoryIncompleteCandidates').innerText(), /缺少源码/);
+    const gaps = await page.locator('#inventoryIncompleteCandidates').innerText();
+    assert.match(gaps, /详情页.*不完整/);
+    assert.match(gaps, /部分摘要生成失败/);
+    assert(!gaps.includes(project.inventory_gaps[0].detail));
     await checkLayout('缺口');
     project.inventory_gaps = [];
+    project.inventory_incomplete_candidates = [];
     project.pages[0].analysis_status = 'failed';
     await open('结果需核对');
     assert.match(await page.locator('#inventoryIncompleteCandidates').innerText(), /源码分析失败/);
     project.pages = [];
     await open('无可用候选');
+    await firstScreen(page, 'analyzeBtn');
     assert(await confirm.isDisabled());
     assert.deepEqual(errors, []);
     console.log('通过：待选范围、选择与取消、读取缺口、部分失败、空候选及五种视口');
