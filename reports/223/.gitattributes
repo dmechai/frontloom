@@ -1,0 +1,2 @@
+# 补丁上下文标识的空格后接 Go 源码的制表符。
+*.patch whitespace=-space-before-tab
