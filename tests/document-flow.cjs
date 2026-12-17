@@ -106,6 +106,44 @@ assert.equal($('draftSharedDesignBrief').disabled,false);
   env.api=async()=>saved;
   await $('checkSharedResult').onclick();
   assert.equal(ws.project.analysis.design_brief,'新版');
+  // 同页核对：首次读取未变化时不得提前退出，也不得重发（#242）。
+  const resetShared = analysis => { ws.project = {...ws.project, analysis:{...ws.project.analysis, design_brief:'旧方向', shared_revision:'rev-1', shared_request_id:null, ...analysis}}; };
+  let reads=0, posts=0, failure='';
+  const noResend = async()=>{ throw Error('不应重发'); };
+  resetShared();
+  reads=0; posts=0;
+  run('pendingChecks.set("p","req-x")');
+  env.api=async(path,opts)=>{
+    if(opts.method==='POST') {posts++; return noResend();}
+    reads++;
+    if(reads===2) assert.equal($('checkSharedResult').disabled,true);
+    return reads<3 ? ws.project : {...ws.project, analysis:{...ws.project.analysis, design_brief:'本次结果', shared_revision:'rev-2', shared_request_id:'req-x'}};
+  };
+  await $('checkSharedResult').onclick();
+  assert.ok(reads>=3);
+  assert.equal(posts,0);
+  assert.equal(ws.project.analysis.design_brief,'本次结果');
+  assert.equal(run('pendingChecks.has("p")'),false);
+  resetShared();
+  reads=0; posts=0; clock=0;
+  run('pendingChecks.set("p","req-y")');
+  env.api=async(path,opts)=>{ if(opts.method==='POST'){posts++;return noResend();} reads++; return ws.project; };
+  try { await run('verifyShared("p","req-y")'); } catch(error) { failure=error.message; }
+  assert.match(failure,/仍未查到本次保存/);
+  assert.match(failure,/不会自动重新发送/);
+  assert.ok(reads>1);
+  assert.equal(posts,0);
+  assert.equal(run('pendingChecks.has("p")'),true);
+  resetShared();
+  reads=0; clock=0;
+  run('pendingChecks.set("p","req-z")');
+  env.api=async()=>{ reads++; return {...ws.project, analysis:{...ws.project.analysis, design_brief:'别人保存的', shared_revision:'rev-9', shared_request_id:null}}; };
+  failure='';
+  try { await run('verifyShared("p","req-z")'); } catch(error) { failure=error.message; }
+  assert.match(failure,/这不是本次生成的结果/);
+  assert.equal(reads,1);
+  assert.equal(run('pendingChecks.has("p")'),false);
+  ws.project.analysis.design_brief='新版';
   ws.project.source_mode='server';
   Object.assign(ws.project.analysis,{on_demand:true, inventory_confirmed:true});
   page.analysis_status='ready';

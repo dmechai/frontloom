@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=130';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=131';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=130';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=131';
 
 const inventoryBriefNotices = new Map();
 
@@ -1237,6 +1237,7 @@ window.addEventListener('pagehide', rememberSpec);
 $('sharedStyleNotes').closest('details').addEventListener('toggle', rememberSpec);
 for (const id of ['specPageToolsToggle','briefsEditMode','briefsPreviewMode']) $(id).addEventListener('click', rememberSpec);
 const pendingChecks = new Map();
+const checkRunning = new Set();
 const sharedRevision = analysis => analysis?.shared_revision || analysis?.design_brief || '';
 function renderSharedDesignBrief() {
   const textarea = $('sharedDesignBrief');
@@ -1257,7 +1258,7 @@ function renderSharedDesignBrief() {
   $('sharedDesignBriefStatus').dataset.state = ws.sharedBriefBusy ? 'busy' : failed ? 'error' : dirty ? 'dirty' : saved.trim() ? 'saved' : 'empty';
   const checking = pendingChecks.has(id);
   $('checkSharedResult').hidden = !checking;
-  $('checkSharedResult').disabled = Boolean(ws.sharedBriefBusy);
+  $('checkSharedResult').disabled = Boolean(ws.sharedBriefBusy || checkRunning.has(id));
   $('briefsEditMode').textContent = saved.trim() ? tr('编辑', 'Edit') : tr('手动填写', 'Write manually');
   $('briefsPreviewMode').hidden = !ws.briefsSharedEditing;
   const stale = Boolean(ws.project?.analysis?.design_brief_stale);
@@ -1302,8 +1303,9 @@ function renderSharedDesignBrief() {
   $('saveSharedDesignBrief').textContent = ws.sharedBriefBusy === 'save' ? tr('核查依据并保存中…', 'Verifying inputs and saving…') : stale ? tr('刷新源码依据并保存','Refresh source and save') : failed ? tr('重试保存共享方向', 'Retry saving shared direction') : tr('保存共享方向', 'Save shared direction');
   $('saveSharedDesignBrief').setAttribute('aria-busy', String(ws.sharedBriefBusy === 'save'));
   views.delivery.implementationText('sharedDesignBriefStatus', !ws.project ? tr('○ 连接项目后可编辑共享方向。', '○ Connect a project to edit the shared direction.')
-    : checking ? (ws.sharedBriefBusy ? tr('生成可能仍在继续，正在自动核对保存结果…', 'Generation may still be running. Checking for a save…')
-      : tr('结果待核对，请稍后点击「核对保存结果」。', 'Check the saved version again shortly.'))
+    : checking ? (checkRunning.has(id) ? tr('◷ 正在核对保存结果…', '◷ Checking for the saved version…')
+      : ws.sharedBriefBusy ? tr('生成可能仍在继续，正在自动核对保存结果…', 'Generation may still be running. Checking for a save…')
+        : tr('结果待核对，请稍后点击「核对保存结果」。', 'Check the saved version again shortly.'))
     : ws.sharedBriefBusy ? (ws.sharedBriefBusy === 'save' ? tr('◷ 正在保存共享方向…', '◷ Saving shared direction…') : tr('◷ 正在起草共享方向…', '◷ Drafting shared direction…'))
       : failed && dirty ? tr('修改已保留，请查看保存提示。', 'Edits kept. Check the save message.')
         : dirty ? tr('共享方向有未保存修改', 'Shared direction has unsaved changes')
@@ -1389,9 +1391,9 @@ $('saveSharedDesignBrief').onclick = async () => {
     }
   }
 };
-async function verifyShared(id, requestId, automatic = false) {
+async function verifyShared(id, requestId) {
   if (!requestId) return;
-  // 代理断开后，后端可能还在分批起草。只读核对，不重发生成请求。
+  // 生成与保存可能晚于浏览器断开：自动与手动核对都只读同一请求标识，既不认领旧结果，也不重发。
   const deadline = Date.now() + 180000;
   let data;
   while (ws.project?.id === id && pendingChecks.get(id) === requestId) {
@@ -1399,13 +1401,16 @@ async function verifyShared(id, requestId, automatic = false) {
     if (ws.project?.id !== id || pendingChecks.get(id) !== requestId) return;
     if (data.id !== id) throw new UserError(tr('无法核对保存结果', 'Cannot check save'));
     if (data.analysis?.shared_request_id === requestId) break;
-    if (!automatic || Date.now() >= deadline || sharedRevision(data.analysis) !== sharedRevision(ws.project.analysis)) {
-      if (automatic && sharedRevision(data.analysis) === sharedRevision(ws.project.analysis)) return;
+    if (sharedRevision(data.analysis) !== sharedRevision(ws.project.analysis)) {
+      // 版本已变成别的保存，不是本次结果：不认领，也不要求重发。
       pendingChecks.delete(id);
       views.workspace.openProject(data);
-      throw new UserError(tr('最新版本与本次请求不匹配，请检查共享方向后再决定是否重新生成。', 'Review the latest direction before regenerating.'));
+      throw new UserError(tr('共享方向已被其他保存更新，这不是本次生成的结果；请核对最新内容。', 'Another save replaced the shared direction. This is not the result of this request; review the latest text.'));
     }
     renderSharedDesignBrief();
+    if (Date.now() >= deadline) {
+      throw new UserError(tr('仍未查到本次保存，生成可能仍在进行。待核对状态已保留，稍后可再点「核对保存结果」；不会自动重新发送。', 'This save is not visible yet and generation may still be running. The pending check is kept for a later "Check saved version"; nothing is resent automatically.'));
+    }
     await new Promise(resolve => setTimeout(resolve, 5000));
   }
   if (ws.project?.id !== id || pendingChecks.get(id) !== requestId) return;
@@ -1417,10 +1422,20 @@ async function verifyShared(id, requestId, automatic = false) {
   views.workspace.openProject(data);
 }
 $('checkSharedResult').onclick = async () => {
-  const id = ws.project.id;
-  try { await verifyShared(id, pendingChecks.get(id)); }
+  const id = ws.project?.id;
+  const requestId = pendingChecks.get(id);
+  if (!id || !requestId || ws.sharedBriefBusy || checkRunning.has(id)) return;
+  $('sharedDesignBriefError').textContent = '';
+  $('sharedDesignBriefError').classList.add('hidden');
+  checkRunning.add(id);
+  renderSharedDesignBrief();
+  try { await verifyShared(id, requestId); }
   catch (error) { if (ws.project?.id === id) notice($('sharedDesignBriefError'), userError(error)); }
-  views.workspace.renderAvailability();
+  finally {
+    checkRunning.delete(id);
+    if (ws.project?.id === id) renderSharedDesignBrief();
+    views.workspace.renderAvailability();
+  }
 };
 $('draftSharedDesignBrief').onclick = async () => {
   if ($('draftSharedDesignBrief').disabled || ws.sharedBriefBusy) return;
@@ -1445,10 +1460,10 @@ $('draftSharedDesignBrief').onclick = async () => {
       if (error.status && (error.status < 500 || error.detail)) throw error;
     }
     pendingChecks.set(id, requestId);
-    await verifyShared(id, requestId, true);
+    await verifyShared(id, requestId);
   } catch (error) {
-    if (ws.project?.id === id) notice($('sharedDesignBriefError'), pendingChecks.has(id)
-      ? tr('生成结果待核对，请检查连接后点击「核对保存结果」。', 'Reconnect and check the saved version.') : userError(error));
+    if (ws.project?.id === id) notice($('sharedDesignBriefError'), error instanceof UserError ? userError(error)
+      : pendingChecks.has(id) ? tr('生成结果待核对，请检查连接后点击「核对保存结果」。', 'Reconnect and check the saved version.') : userError(error));
   } finally {
     ws.sharedBriefBusy = false;
     renderSharedDesignBrief();

@@ -1,12 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=130';
-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=130';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=130';
+  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=131';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=131';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=131';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=130';
-import {reviewBriefVersion} from './review.js?v=130';
+  renderArtifacts} from './design.js?v=131';
+import {reviewBriefVersion} from './review.js?v=131';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
