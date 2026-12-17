@@ -2241,6 +2241,8 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
     if payload.expected_revision is not None:
         check_shared_revision(analysis, payload.expected_revision)
     owner = job_key(project_id)
+    if shared_brief_jobs.get(owner, 0) or (payload.request_id and payload.request_id == analysis.get('shared_request_id')):
+        raise HTTPException(409, '共享方向正在生成或该请求已保存，请核对最新结果，不要重复提交。')
     _enter_active_counter(shared_brief_jobs, owner)
     run = brief_run(project_id, "shared_brief", request)
     try:
@@ -2266,12 +2268,12 @@ async def draft_design_brief(project_id: str, request: Request, payload: BriefIn
         content = await markdown(run, "shared_brief", system, context, require_merge=True)
         if not project.get("source_mode") == "scratch":
             await asyncio.to_thread(page_analysis.verify_versions, index, root, versions)
+        basis = await asyncio.to_thread(checked_source, project_id, root) if root else None
+        return commit_shared(project_id, project, analysis, content, basis, payload.request_id,
+                             preserve_previous=payload.exclude_existing)
     finally:
         run.finish()
         _leave_active_counter(shared_brief_jobs, owner)
-    basis = await asyncio.to_thread(checked_source, project_id, root) if root else None
-    return commit_shared(project_id, project, analysis, content, basis, payload.request_id,
-                         preserve_previous=payload.exclude_existing)
 
 
 @project_storage.serialized

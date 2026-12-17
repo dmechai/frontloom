@@ -1314,6 +1314,64 @@ def test_document_part_number_includes_merge():
     assert events == [event for part in range(1, run.count + 1) for event in (part, 'send')]
 
 
+@pytest.mark.parametrize('delta', [-1, 0, 1])
+def test_shared_exact_merge_budget(delta):
+    from frontloom.source_requests import messages
+
+    prompt = 'write 合并以下全部章节，保留每条用户约束及证据，不新增要求。'
+    overhead = size(messages(prompt, {'chapters': ['', '']}))
+    drafts = iter(['x' * 12000, 'y' * (DOCUMENT_LIMIT - overhead - 12000 + delta)])
+    stages = []
+
+    async def send(msg):
+        assert size(msg) <= DOCUMENT_LIMIT
+        if 'sections' in json.loads(msg[1]['content']):
+            return next(drafts)
+        if '精简本组' in msg[0]['content']:
+            stages.append('reduce')
+            return 'compact'
+        stages.append('merge')
+        if delta <= 0:
+            assert size(msg) == DOCUMENT_LIMIT + delta
+        return 'final'
+
+    run = ModelRun('p', 'shared', send)
+    assert asyncio.run(markdown(run, 'shared_brief', 'write', ['z' * 16000] * 2, require_merge=True)) == 'final'
+    assert stages == (['reduce', 'reduce'] if delta > 0 else []) + ['merge']
+
+
+@pytest.mark.parametrize('mode', ['success', 'limit', 'page'])
+def test_shared_reduction_rounds_and_page_fallback(mode):
+    calls = []
+    draft = '界' * 5000
+
+    async def send(msg):
+        assert size(msg) <= DOCUMENT_LIMIT
+        body = json.loads(msg[1]['content'])
+        if 'sections' in body:
+            return draft
+        if '精简本组' in msg[0]['content']:
+            calls.append('reduce')
+            if mode == 'success' and len(calls) > 2:
+                return 'short'
+            return body['chapters'][0][:-1]
+        assert body['chapters'] == ['short', 'short']
+        return 'final'
+
+    run = ModelRun('p', 'doc', send)
+    result = markdown(run, 'doc', 'write', ['x' * 16000] * 2, require_merge=mode != 'page')
+    if mode == 'limit':
+        with pytest.raises(HTTPException, match='轮数上限'):
+            asyncio.run(result)
+        assert run.count == 2 + 3 * 2
+    elif mode == 'page':
+        assert asyncio.run(result) == draft + '\n\n' + draft
+        assert run.count == 2
+    else:
+        assert asyncio.run(result) == 'final'
+        assert run.count == 2 + 2 * 2 + 1
+
+
 def test_shared_markdown_refuses_oversized_merge_instead_of_concatenating():
     async def send(msg):
         assert size(msg) <= DOCUMENT_LIMIT

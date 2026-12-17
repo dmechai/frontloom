@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import subprocess
@@ -99,6 +100,91 @@ def test_clean_shared_commit_preserves_old_text_and_all_seven_pages(scratch):
     assert saved['analysis']['previous_design_brief'] == {'content': '旧方向完整原文', 'revision': 'old-revision'}
     assert [page['id'] for page in saved['pages']] == ids_before
     assert [page['document'] for page in saved['pages']] == [page['document'] for page in project['pages']]
+
+
+@pytest.mark.parametrize('outcome', ['ascii', '中文', 'stalled', 'conflict', 'duplicate', 'concurrent', 'cancel', 'empty', 'oversized'])
+def test_long_clean_shared_direction(scratch, monkeypatch, outcome):
+    from frontloom import brief_material, source_requests as requests
+
+    project = app.project_record(scratch)
+    pages = [dict(project['pages'][0], id=f'p{i}', path=f'/{i}', title=f'页面{i}', document='')
+             for i in range(7)]
+    old = '绝不能带入的旧冲突规则'
+    # 每条材料独占一批，实际走分片、限流、整理、最终合并和保存。
+    project['analysis'].update(design_brief=old, shared_revision='old', scope='all',
+                               summary=[f'src{i}:44 必须保留{i}px\n' + 'x' * 16000 for i in range(6)])
+    app.store(scratch, {'analysis': project['analysis'], 'pages': pages})
+    before = projects_file().read_bytes()
+    calls = []
+    payload = app.BriefInput(exclude_existing=True, expected_revision='old', request_id='once')
+    tokens = [f'src{i}:44 必须保留{i}px' for i in range(6)]
+    final = '## Shared invariants\n' + '\n'.join(tokens)
+
+    async def send(msg, request):
+        assert requests.size(msg) <= requests.DOCUMENT_LIMIT
+        assert old not in str(msg)
+        body = json.loads(msg[1]['content'])
+        if 'sections' in body:
+            calls.append('draft')
+            token, = [t for t in tokens if t in str(body)]
+            length = 4500 if outcome == 'stalled' else 4001
+            return (token + '\n').ljust(length, 'x' if outcome == 'ascii' else '界')
+        chapters = body['chapters']
+        if '精简本组' in msg[0]['content']:
+            calls.append('reduce')
+            if len(calls) == 7:
+                with pytest.raises(app.HTTPException) as busy:
+                    await app.draft_design_brief(scratch, None, payload)
+                assert busy.value.status_code == 409
+            if outcome == 'cancel':
+                raise asyncio.CancelledError
+            if outcome == 'oversized':
+                return '界' * 10000
+            if outcome == 'empty':
+                return ' '
+            if outcome == 'conflict':
+                return requests.SHARED_STOP
+            if outcome == 'stalled':
+                return chapters[0]
+            return '\n'.join(c.splitlines()[0] for c in chapters)
+        calls.append('merge')
+        assert '\n'.join(chapters) == '\n'.join(tokens)
+        if outcome == 'concurrent':
+            app.save_design_brief(scratch, app.DesignBriefUpdate(expected_revision='old', design_brief='人工更新'))
+        return final if outcome != 'duplicate' else final + '\n' + final
+
+    monkeypatch.setattr(app, 'chat', send)
+
+    def submit():
+        return asyncio.run(app.draft_design_brief(scratch, None, payload))
+
+    if outcome in ('ascii', '中文'):
+        submit()
+        assert calls == ['draft'] * 6 + ['reduce'] * (2 if outcome == 'ascii' else 3) + ['merge']
+        saved = app.project_record(scratch)
+        assert saved['analysis']['previous_design_brief'] == {'content': old, 'revision': 'old'}
+        assert saved['analysis']['shared_request_id'] == 'once'
+        assert saved['analysis']['design_brief'] == final
+        payload.expected_revision = saved['analysis']['shared_revision']
+        count = len(calls)
+        with pytest.raises(app.HTTPException) as duplicate:
+            submit()
+        assert duplicate.value.status_code == 409 and len(calls) == count
+        for page in saved['pages']:
+            assert brief_material.document_context(saved, page, [], [], {})['shared_design_brief'] == final
+    else:
+        with pytest.raises(asyncio.CancelledError if outcome == 'cancel' else app.HTTPException) as error:
+            submit()
+        if outcome != 'cancel':
+            assert error.value.status_code == {'concurrent': 409, 'empty': 502}.get(outcome, 422)
+        if outcome == 'concurrent':
+            assert app.project_record(scratch)['analysis']['design_brief'] == '人工更新'
+        else:
+            assert projects_file().read_bytes() == before
+        assert calls.count('merge') == int(outcome in ('duplicate', 'concurrent'))
+        assert calls.count('reduce') == {'stalled': 6, 'duplicate': 3, 'concurrent': 3}.get(outcome, 1)
+    assert app.project_record(scratch)['pages'] == pages
+    assert app.job_key(scratch) not in app.shared_brief_jobs
 
 
 def test_stale_concurrent_shared_commit_cannot_overwrite_winner(scratch):
