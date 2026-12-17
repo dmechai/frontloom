@@ -81,3 +81,25 @@
 方案确认后的 UI 等待脚本因本地 20 秒超时退出；当时只读 `/jobs` 仍显示运行中，随后服务端自行到达上述失败终态。其间没有第二次提交。最后以只读 API 和重开的 8795 页面核实失败原因、页面范围及项目状态；页面截图为 `isolated/implementation-four-approved-failed-1440.png`，提交前范围/资格截图为 `isolated/implementation-four-approved-pre-submit-1440.png`。源码盘点现况另见 `isolated/source-inventory-live-1440.png`。续程的设计稿目视证据包括：`isolated/design-current-state-1440.png`、`isolated/design-199d3df7c7-corrected-full-1440.png`（源码盘点错误修正版）、`isolated/design-0f00ff0eef-corrected-full-1440.png`（批准版）、`isolated/design-0f00ff0eef-1440.png`、`isolated/design-0f00ff0eef-full-1440.png`、`isolated/design-35b8a123ed-1440.png`、`isolated/design-35b8a123ed-full-1440.png`、`isolated/design-0d1b6ffbe0-1440.png` 和 `isolated/design-0d1b6ffbe0-full-1440.png`。没有生成图片服务失败后的新设计稿截图。
 
 **当前结论：** 用户授权的四页方案尝试已实际发出一次，但在第一个页面的布局/样式/功能锚点安全检查处失败，未得到已保存方案或完整校验结果。没有写源码、部署刷新或再次尝试。七页验收尚未完成：仍有三页无合格批准稿，当前代码方案也被安全检查阻断。若要继续，需要用户明确决定是否以及如何处理安全检查阻断；不得将本次失败视为文本模型拒答、切换 DeepSeek 或自行重发。
+
+## 续测：导航验证后重新提交四页方案（2026-12-18 07:14–07:27，北京时间）
+
+按用户新选择，只复用本卡原授权浏览器存储 `private`，在 `dmemain`、8795 原域名和原隔离项目接续；未复制或交接会话文件，未另建项目或重盘。运行应用为 `df6d124b534821b7f377d22c2740d7725a7e27e0`（容器 `frontloom-preview-8795-isolated-df6d124`）；独立渲染容器 `frontloom-render-check-8795-candidate-nav254` 的 `/healthz` 返回 200。应用首页、`/api/config` 返回 200，`/api/setup` 返回 404；应用、渲染、源码、data 与 publish 挂载均指向本次已核实的隔离目录。未触碰 8794、正式项目、main 或中转。
+
+### 提交前与导航
+
+提交前只读 GET 复核项目 `ff012d73848b`：七页仍全选、七页简报有效，10 个稿件版本中当前批准仍为 4 页（项目接入、文档与设计简报、设计画布、实现与验证）。四页均仍有与简报版本匹配的批准稿；资格接口仅这四页 `can_generate=true`。项目仍为只读，既有方案任务为已知失败批次 `b552f1ffb6e04d6d95c557e9094f6975`、无方案保存、无在途任务。
+
+以同一浏览器上下文在桌面 1440×900 和手机 375×812 分别实际点击顶部四个导航入口，确认 URL、当前导航项和目标内容阶段对应为 `#setup`、`#spec`、`#design`、`#implementation`；窄屏 `document.body.scrollWidth=375`，无横向溢出。顶部移动端“菜单”按钮可交互，四个路由入口可直接点按。每页两种视口的脱敏截图保存在 `isolated/nav-{setup,spec,design,implementation}-{1440,375}.png`。导航阶段无应用 API 写请求；浏览器策略阻止了非测试域名资源，控制台仅记录相应 `ERR_FAILED`，测试域名自身无 4xx/5xx。
+
+### 唯一实际方案请求与终态
+
+07:23:09 在 8795 原实现页面确认并提交唯一一次新尝试。此前批次为明确失败且无保存结果，所以界面进度确认中选择“重新生成”（`restart=true`），不是续跑未知结果。唯一 `POST /api/implementation/ff012d73848b/jobs` 返回 202，`page_ids` 精确为 `15d04ca403`、`b948bc124d`、`e0bc7a54e5`、`0f00ff0eef`；沿用 `include_shared`，界面自动纠正默认开启且明确最多两轮。没有其他非 GET 写请求。
+
+测试脚本在收到 202 后误等第二个确认框：实际进度对话框已同时包含重启选择与完整的生成说明，确认后对话框已关闭，因此脚本在本地等待 25 秒后退出。该客户端等待错误发生在 POST 之后，不能据此认为请求未知；随后以原会话只读 GET 和服务端结构化运行日志独立确认终态，没有第二次提交。Astra 中继于 07:27:29 返回 200，耗时约 257 秒；仅记录 `attempt=1` 和一次 relay。应用以 `422 UnsafePresentation` 终止，页面为项目接入 `15d04ca403`；批次 `412f463fe6de4e0d9e01796ca4b8ce1e` 状态 `failed`、完成 0/4、无方案。只读 API 返回 `reason=unsafe_presentation`、`source_state=unchanged`、`preview_state=unchanged`；页面显示布局、样式作用范围或功能锚点安全检查失败。没有产生可保存方案、差异或渲染校验结果。
+
+虽然界面允许最多两轮自动修复，实际运行日志只记录首轮一次模型请求及 `attempt=1` 的 422 失败，没有纠正请求。故本轮没有耗用额外自动纠正轮数，但这不授权再发一次普通请求，也不能通过重试或放松保护绕过安全检查。此次是应用安全拦截，不是模型拒答；未切换模型。最终只读复核确认七页选择、10 个稿件版本和4页批准均未变；未写源码、未部署。
+
+提交前与终态页面证据：`isolated/four-approved-nav-confirmation-1440.png`、`isolated/four-approved-final-failed-1440.png`、`isolated/four-approved-final-failed-375.png`。本次所有八张双视口导航证据与上述截图已逐张目视检查。
+
+**本次结论：** 桌面与手机四页导航均可实际到达；但导航通过后的一次四页方案请求仍在首个页面安全校验处失败，结果为 0/4，无保存方案、无差异与校验结果。用户禁止的写回与部署均未执行；不重发、不绕过安全检查。需由用户或产品侧决定处理该检查阻断的下一步。
