@@ -1,12 +1,12 @@
 diff --git a/backend/internal/config/config.go b/backend/internal/config/config.go
-index 83e6386..ded0133 100644
+index 83e6386..324aad8 100644
 --- a/backend/internal/config/config.go
 +++ b/backend/internal/config/config.go
 @@ -1171,6 +1171,8 @@ type GatewayConfig struct {
 
  	// StreamDataIntervalTimeout: 流数据间隔超时（秒），0表示禁用
  	StreamDataIntervalTimeout int `mapstructure:"stream_data_interval_timeout"`
-+	// OpenAIChatWaitKeepalive: Responses 转 Chat 流在等待上游头时也保活；首拍后只能用流内错误。
++	// OpenAIChatWaitKeepalive: OpenAI 流式 Chat 直转和 Responses 转换在等待上游头时也保活；首拍后只能用流内错误。
 +	OpenAIChatWaitKeepalive bool `mapstructure:"openai_chat_wait_keepalive"`
  	// StreamKeepaliveInterval: 流式 keepalive 间隔（秒），0表示禁用
  	StreamKeepaliveInterval int `mapstructure:"stream_keepalive_interval"`
@@ -19,20 +19,42 @@ index 83e6386..ded0133 100644
  	viper.SetDefault("gateway.stream_keepalive_interval", 10)
  	viper.SetDefault("gateway.image_stream_data_interval_timeout", 900)
  	viper.SetDefault("gateway.image_stream_keepalive_interval", 10)
+diff --git a/backend/internal/config/config_test.go b/backend/internal/config/config_test.go
+index 2c13ec7..70f181e 100644
+--- a/backend/internal/config/config_test.go
++++ b/backend/internal/config/config_test.go
+@@ -814,6 +814,21 @@ func TestLoadDefaultOpenAIResponseHeaderTimeoutUnlimited(t *testing.T) {
+ 	cfg, err := Load()
+ 	require.NoError(t, err)
+ 	require.Equal(t, 0, cfg.Gateway.OpenAIResponseHeaderTimeout)
++	require.Equal(t, 180, cfg.Gateway.StreamDataIntervalTimeout)
++	require.Equal(t, 10, cfg.Gateway.StreamKeepaliveInterval)
++	require.False(t, cfg.Gateway.OpenAIChatWaitKeepalive)
++}
++
++func TestChatWaitEnvironment(t *testing.T) {
++	resetViperWithJWTSecret(t)
++	t.Setenv("GATEWAY_OPENAI_RESPONSE_HEADER_TIMEOUT", "0")
++	t.Setenv("GATEWAY_OPENAI_CHAT_WAIT_KEEPALIVE", "true")
++	t.Setenv("GATEWAY_STREAM_DATA_INTERVAL_TIMEOUT", "300")
++	cfg, err := Load()
++	require.NoError(t, err)
++	require.Zero(t, cfg.Gateway.OpenAIResponseHeaderTimeout)
++	require.True(t, cfg.Gateway.OpenAIChatWaitKeepalive)
++	require.Equal(t, 300, cfg.Gateway.StreamDataIntervalTimeout)
+ }
+
+ func TestLoadOpenAIResponseHeaderTimeoutFromEnv(t *testing.T) {
 diff --git a/backend/internal/service/openai_gateway_chat_completions.go b/backend/internal/service/openai_gateway_chat_completions.go
-index 3eaac1c..3973bcb 100644
+index 3eaac1c..6c04351 100644
 --- a/backend/internal/service/openai_gateway_chat_completions.go
 +++ b/backend/internal/service/openai_gateway_chat_completions.go
-@@ -420,9 +420,20 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
+@@ -420,9 +420,16 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
  	if account.ProxyID != nil && account.Proxy != nil {
  		proxyURL = account.Proxy.URL()
  	}
-+	wait := clientStream && s.chatWaitEnabled(account)
-+	stop := func() {}
-+	if wait {
-+		stop = startOpenAISSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
-+		defer stop()
-+	}
++	wait, stop := s.startChatWait(c, account, clientStream)
++	defer stop()
  	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
  	if err != nil {
 -		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
@@ -45,23 +67,18 @@ index 3eaac1c..3973bcb 100644
  	}
  	defer func() {
  		cancelUpstream()
-@@ -432,6 +443,15 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
+@@ -432,6 +439,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
  	// 8. Handle error response with failover
  	if resp.StatusCode >= 400 {
  		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
 +		stop()
 +		if wait && c.Writer.Written() {
-+			// 不重放已提交的请求，也不能在 SSE 里拼接 JSON 错误页。
-+			if fo := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); fo != nil {
-+				return nil, chatWaitError(c, fo)
-+			}
-+			_, cause := s.handleCompatErrorResponse(resp, c, account, func(*gin.Context, int, string, string) {}, billingModel)
-+			return nil, chatWaitError(c, cause)
++			return nil, s.committedChatHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel)
 +		}
  		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
  			expectedTaskID := account.GetCredential("task_id")
  			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
-@@ -473,6 +493,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
+@@ -473,6 +484,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
  		return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
  	}
 
@@ -69,10 +86,26 @@ index 3eaac1c..3973bcb 100644
  	// 9. Handle normal response
  	var result *OpenAIForwardResult
  	var handleErr error
-@@ -881,6 +902,24 @@ func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
+@@ -881,6 +893,40 @@ func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
  	return failoverErr
  }
 
++func (s *OpenAIGatewayService) startChatWait(c *gin.Context, account *Account, stream bool) (bool, func()) {
++	if !stream || !s.chatWaitEnabled(account) {
++		return false, func() {}
++	}
++	return true, startOpenAISSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
++}
++
++// 保留账号处置，但不重放已提交的请求，也不能在 SSE 里拼接 JSON 错误页。
++func (s *OpenAIGatewayService) committedChatHTTPError(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, message, upstreamModel, billingModel string) error {
++	if fo := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, body, message, upstreamModel); fo != nil {
++		return chatWaitError(c, fo)
++	}
++	_, cause := s.handleCompatErrorResponse(resp, c, account, func(*gin.Context, int, string, string) {}, billingModel)
++	return chatWaitError(c, cause)
++}
++
 +func (s *OpenAIGatewayService) chatWaitEnabled(account *Account) bool {
 +	return account != nil && account.Platform == PlatformOpenAI && s.cfg != nil &&
 +		s.cfg.Gateway.OpenAIChatWaitKeepalive && s.cfg.Gateway.StreamKeepaliveInterval > 0
@@ -94,7 +127,7 @@ index 3eaac1c..3973bcb 100644
  // handleChatStreamingResponse reads Responses SSE events from upstream,
  // converts each to Chat Completions SSE chunks, and writes them to the client.
  func (s *OpenAIGatewayService) handleChatStreamingResponse(
-@@ -894,7 +933,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -894,7 +940,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  	requestBodyLen int,
  ) (*OpenAIForwardResult, error) {
  	requestID := resp.Header.Get("x-request-id")
@@ -106,7 +139,7 @@ index 3eaac1c..3973bcb 100644
 
  	state := apicompat.NewResponsesEventToChatState()
  	state.Model = originalModel
-@@ -910,6 +953,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -910,6 +960,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  	clientOutputStarted := false
  	pendingSSE := make([]string, 0, 4)
  	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
@@ -114,7 +147,7 @@ index 3eaac1c..3973bcb 100644
  	var streamFailoverErr *UpstreamFailoverError
  	var streamNonFailoverErr error
  	terminalEventType := ""
-@@ -973,6 +1017,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -973,6 +1024,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
  		var event apicompat.ResponsesStreamEvent
  		if err := json.Unmarshal([]byte(payload), &event); err != nil {
@@ -125,7 +158,7 @@ index 3eaac1c..3973bcb 100644
  			logger.L().Warn("openai chat_completions stream: failed to parse event",
  				zap.Error(err),
  				zap.String("request_id", requestID),
-@@ -993,6 +1041,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -993,6 +1048,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  				usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
  			}
  		}
@@ -139,7 +172,7 @@ index 3eaac1c..3973bcb 100644
  		if strings.TrimSpace(event.Type) == "response.failed" || strings.TrimSpace(event.Type) == "error" {
  			payloadBytes := []byte(payload)
  			message := extractOpenAISSEErrorMessage(payloadBytes)
-@@ -1016,7 +1071,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -1016,7 +1078,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  						clientMsg = "Request blocked by upstream cyber-security policy"
  					}
  					if _, err := fmt.Fprint(c.Writer, buildChatStreamErrorSSE(code, clientMsg)); err == nil {
@@ -150,7 +183,7 @@ index 3eaac1c..3973bcb 100644
  						if fl, ok := c.Writer.(http.Flusher); ok {
  							fl.Flush()
  						}
-@@ -1031,7 +1088,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -1031,7 +1095,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  			if strings.TrimSpace(event.Type) == "error" {
  				shouldFailover = openAIStreamErrorEventShouldFailover(payloadBytes, message)
  			}
@@ -159,7 +192,7 @@ index 3eaac1c..3973bcb 100644
  				streamFailoverErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payloadBytes, message, upstreamModel, resp.Header)
  				return true
  			}
-@@ -1069,11 +1126,24 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -1069,11 +1133,24 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  			if !clientDisconnected {
  				c.Writer.Flush()
  			}
@@ -184,7 +217,7 @@ index 3eaac1c..3973bcb 100644
  		if !clientDisconnected {
  			for _, chunk := range chunks {
  				refusalDetector.ObserveChatChunk(chunk)
-@@ -1213,8 +1283,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -1213,8 +1290,14 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  			)
  		}
  	}
@@ -200,7 +233,7 @@ index 3eaac1c..3973bcb 100644
  	}
  	processFrame := func(frame openAICompatSSEFrame) bool {
  		payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
-@@ -1332,9 +1408,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -1332,9 +1415,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  			if ev.err != nil {
  				handleScanErr(ev.err)
  				if clientDisconnected || errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
@@ -212,7 +245,7 @@ index 3eaac1c..3973bcb 100644
  			}
  			lastDataAt = time.Now()
  			line := ev.line
-@@ -1362,16 +1438,17 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
+@@ -1362,16 +1445,17 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
  				zap.String("model", originalModel),
  				zap.Duration("interval", streamInterval),
  			)
@@ -233,12 +266,208 @@ index 3eaac1c..3973bcb 100644
  				continue
  			}
  			// Send SSE comment as keepalive
+diff --git a/backend/internal/service/openai_gateway_chat_completions_raw.go b/backend/internal/service/openai_gateway_chat_completions_raw.go
+index ccf9d7f..2684207 100644
+--- a/backend/internal/service/openai_gateway_chat_completions_raw.go
++++ b/backend/internal/service/openai_gateway_chat_completions_raw.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"net/http"
+ 	"strings"
+ 	"time"
+@@ -229,8 +230,14 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
+ 	// the outbound request (for example GLM xhigh is forwarded as max).
+ 	reasoningEffort := extractOpenAIReasoningEffortFromBody(upstreamBody, upstreamModel, billingModel, originalModel)
+ 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, upstreamBody, upstreamModel)
++	wait, stop := s.startChatWait(c, account, clientStream)
++	defer stop()
+ 	resp, err := s.sendCCUpstreamRequest(ctx, c, account, targetURL, upstreamBody, clientStream, token, customUA, grokCacheIdentity)
+ 	if err != nil {
++		stop()
++		if wait && c.Writer.Written() {
++			return nil, chatWaitError(c, err)
++		}
+ 		return nil, err
+ 	}
+ 	defer func() { _ = resp.Body.Close() }()
+@@ -238,6 +245,10 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
+ 	// 7. Handle error response with failover
+ 	if resp.StatusCode >= 400 {
+ 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
++		stop()
++		if wait && c.Writer.Written() {
++			return nil, s.committedChatHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel)
++		}
+ 		if account.Platform == PlatformGrok {
+ 			kind := "http_error"
+ 			if s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody) {
+@@ -280,6 +291,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
+ 		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, upstreamModel), account, resp.Header, resp.StatusCode)
+ 	}
+
++	stop()
+ 	// 8. Forward response
+ 	var result *OpenAIForwardResult
+ 	var forwardErr error
+@@ -330,7 +342,13 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
+ 		observer = beginUpstreamResponseModelObservation(c)
+ 	}
+ 	requestID := resp.Header.Get("x-request-id")
+-	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
++	wait := s.chatWaitEnabled(account)
++	writeHeaders := s.newStreamHeaderWriter(c, resp.Header)
++	writeStreamHeaders := func() {
++		if !wait || !c.Writer.Written() {
++			writeHeaders()
++		}
++	}
+
+ 	var usage OpenAIUsage
+ 	var firstTokenMs *int
+@@ -343,7 +361,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
+ 		}
+ 		flushPending = false
+ 	}
+-	scanner := s.newUpstreamSSEScanner(&flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient})
++	// 启用行泵时不可从后台 scanner 触发下游写入。
++	var reader io.Reader = resp.Body
++	if !wait {
++		reader = &flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient}
++	}
++	scanner := s.newUpstreamSSEScanner(reader)
+ 	pendingLines := make([]string, 0, 8)
+ 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
+ 	var terminal openAIRawStreamTerminalState
+@@ -380,12 +403,88 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
+ 		}
+ 	}
+
+-	for scanner.Scan() {
+-		line := scanner.Text()
++	var scanErr error
++	var hasOutput, inFrame bool
++	next := func() (string, bool) {
++		if scanner.Scan() {
++			return scanner.Text(), true
++		}
++		scanErr = scanner.Err()
++		return "", false
++	}
++	if wait {
++		pump := newAnthropicNativeLinePump(scanner, time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout)*time.Second, s.cfg)
++		defer pump.stop()
++		ticker := time.NewTicker(time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second)
++		defer ticker.Stop()
++		var timeout <-chan time.Time
++		if pump.timer != nil {
++			timeout = pump.timer.C
++		}
++		next = func() (string, bool) {
++			for {
++				select {
++				case ev, ok := <-pump.events:
++					line, err := pump.deliver(ev, ok)
++					if err != nil && err != io.EOF {
++						scanErr = err
++					}
++					return line, err == nil
++				case <-timeout:
++					scanErr = errAnthropicNativeStreamIdle
++					return "", false
++				case <-ticker.C:
++					if clientDisconnected {
++						continue
++					}
++					writeStreamHeaders()
++					// 不用空行提前结束正在透传的 SSE 事件。
++					ping := ": keepalive\n\n"
++					if inFrame {
++						ping = ": keepalive\n"
++					}
++					if _, err := c.Writer.WriteString(ping); err != nil {
++						clientDisconnected = true
++					} else {
++						c.Writer.Flush()
++					}
++				}
++			}
++		}
++	}
++	for line, ok := next(); ok; line, ok = next() {
+ 		refusalDetector.ObserveSSELine(line)
+ 		if payload, ok := extractOpenAISSEDataLine(line); ok {
+ 			trimmedPayload := strings.TrimSpace(payload)
+ 			terminal.ObserveDataLine(trimmedPayload)
++			if wait {
++				if terminal.sawDone {
++					if !hasOutput || !terminal.sawFinishReason {
++						scanErr = ErrOpenAIUpstreamStreamTruncated
++					} else {
++						writeLine("data: [DONE]\n")
++						flushPending = true
++					}
++					break
++				}
++				if !gjson.Valid(payload) || gjson.Get(payload, "error").Exists() || gjson.Get(payload, "type").String() == "error" {
++					scanErr = errors.New("invalid upstream chat chunk")
++					break
++				}
++				for _, choice := range gjson.Get(payload, "choices").Array() {
++					if choice.Get("delta.content").String() != "" || len(choice.Get("delta.tool_calls").Array()) > 0 {
++						hasOutput = true
++					}
++					switch choice.Get("finish_reason").String() {
++					case "", "stop", "tool_calls", "function_call":
++					default:
++						scanErr = errors.New("incomplete upstream chat choice")
++					}
++				}
++				if scanErr != nil {
++					break
++				}
++			}
+ 			if trimmedPayload != "[DONE]" {
+ 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
+ 				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
+@@ -405,6 +504,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
+ 		writeLine(line)
+ 		// 不逐行 flush：scanner 下次向上游读取前统一 flush（见 flushBeforeUpstreamRead）。
+ 		flushPending = true
++		if wait && clientOutputStarted {
++			inFrame = line != ""
++			if !inFrame {
++				flushToClient()
++			}
++		}
+ 	}
+ 	flushToClient()
+
+@@ -427,7 +532,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
+ 		}
+ 	}
+
+-	scanErr := scanner.Err()
++	if wait && !clientDisconnected && (scanErr != nil || !terminal.sawDone) {
++		if scanErr == nil {
++			scanErr = ErrOpenAIUpstreamStreamTruncated
++		}
++		if inFrame {
++			_, _ = c.Writer.WriteString("\n")
++		}
++		return resultWithUsage(), chatWaitError(c, scanErr)
++	}
+ 	if scanErr != nil && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) {
+ 		logger.L().Warn("openai chat_completions raw: stream read error",
+ 			zap.Error(scanErr),
 diff --git a/backend/internal/service/openai_chat_wait_test.go b/backend/internal/service/openai_chat_wait_test.go
 new file mode 100644
-index 0000000..24cd7d2
+index 0000000..90eca1d
 --- /dev/null
 +++ b/backend/internal/service/openai_chat_wait_test.go
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,331 @@
 +package service
 +
 +import (
@@ -250,8 +479,10 @@ index 0000000..24cd7d2
 +	"net/http"
 +	"net/http/httptest"
 +	"os"
++	"os/exec"
 +	"strings"
 +	"sync/atomic"
++	"syscall"
 +	"testing"
 +	"time"
 +
@@ -263,12 +494,12 @@ index 0000000..24cd7d2
 +// 只替换出站连接，保留真实协议路由、请求转换、SSE 扫描和下游写回。
 +type chatWaitLoopback struct {
 +	HTTPUpstream
-+	client  *http.Client
-+	address string
++	client        *http.Client
++	address, path string
 +}
 +
 +func (l chatWaitLoopback) Do(r *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
-+	if r.URL.Host != l.address || r.URL.Path != "/v1/responses" {
++	if r.URL.Host != l.address || r.URL.Path != l.path || HTTPUpstreamProfileFromContext(r.Context()) != HTTPUpstreamProfileOpenAI {
 +		return nil, fmt.Errorf("unexpected route")
 +	}
 +	return l.client.Do(r)
@@ -286,178 +517,285 @@ index 0000000..24cd7d2
 +	return c.Conn.Read(p)
 +}
 +
++// 仅长测启用，独立网络命名空间内使用临时目录和回环端口，不读取系统配置。
++func chatWaitProxy(t *testing.T, target string, idle bool) string {
++	t.Helper()
++	dir := t.TempDir()
++	ln, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	addr := ln.Addr().String()
++	read := 300
++	if idle {
++		read = 125
++	}
++	conf := fmt.Sprintf(`daemon off; master_process off; pid nginx.pid; error_log stderr warn;
++events { worker_connections 64; }
++http {
++ access_log off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi;
++ server { listen %s; location / {
++ proxy_pass %s; proxy_http_version 1.1; proxy_buffering off; proxy_request_buffering off;
++ proxy_read_timeout %ds; proxy_send_timeout 300s; send_timeout 300s;
++ } }
++}`, addr, target, read)
++	require.NoError(t, os.WriteFile(dir+"/nginx.conf", []byte(conf), 0600))
++	cmd := exec.Command("nginx", "-e", "stderr", "-p", dir+"/", "-c", "nginx.conf")
++	cmd.Stderr = os.Stderr
++	require.NoError(t, ln.Close())
++	require.NoError(t, cmd.Start())
++	t.Cleanup(func() { _ = cmd.Process.Signal(syscall.SIGTERM); _ = cmd.Wait() })
++	require.Eventually(t, func() bool {
++		conn, e := net.DialTimeout("tcp", addr, time.Second)
++		if e != nil {
++			return false
++		}
++		conn.Close()
++		return true
++	}, 5*time.Second, 20*time.Millisecond)
++	return "http://" + addr
++}
++
 +func TestChatWaitLoopback(t *testing.T) {
 +	long := os.Getenv("CHAT_WAIT_LONG") == "1"
 +	delay, idle, interval := 1500*time.Millisecond, 5*time.Second, 1
 +	if long {
-+		delay, idle, interval = 220*time.Second, 125*time.Second, 10
++		delay, idle, interval = 220*time.Second, 310*time.Second, 10
 +	}
-+	for _, mode := range []string{"headers", "body", "http400", "http503", "transport", "failed", "incomplete", "cancelled", "invalid", "malformed", "empty", "eof", "bareDone", "fast", "disabled", "zero"} {
-+		if long && mode != "headers" && mode != "body" && mode != "eof" && mode != "http400" {
-+			continue
-+		}
-+		t.Run(mode, func(t *testing.T) {
-+			t.Parallel()
-+			var calls atomic.Int32
-+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+				calls.Add(1)
-+				_, _ = io.Copy(io.Discard, r.Body)
-+				if mode == "body" {
++	modes := []string{"headers", "body", "http400", "http503", "transport", "failed", "incomplete", "cancelled", "invalid", "malformed", "empty", "eof", "bareDone", "fast", "disabled", "zero", "gap"}
++	if long {
++		modes = []string{"headers", "body", "eof", "http400", "idle", "idleOff", "hard", "defaultGap", "disabled"}
++	}
++	for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
++		for _, mode := range modes {
++			raw := path == "/v1/chat/completions"
++			t.Run(strings.TrimPrefix(path, "/v1/")+"/"+mode, func(t *testing.T) {
++				t.Parallel()
++				var calls atomic.Int32
++				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					calls.Add(1)
++					_, _ = io.Copy(io.Discard, r.Body)
++					if mode == "body" || mode == "defaultGap" || mode == "gap" {
++						w.Header().Set("Content-Type", "text/event-stream")
++						w.(http.Flusher).Flush()
++					}
++					if mode != "fast" {
++						time.Sleep(delay)
++					}
++					switch mode {
++					case "transport":
++						panic(http.ErrAbortHandler)
++					case "http400", "fast":
++						http.Error(w, `{"error":{"message":"rejected"}}`, 400)
++						return
++					case "http503":
++						http.Error(w, "unavailable", 503)
++						return
++					}
 +					w.Header().Set("Content-Type", "text/event-stream")
++					send := func(s string) { fmt.Fprintf(w, "data: %s\n\n", s) }
++					if raw {
++						if mode != "empty" {
++							send(`{"choices":[{"index":0,"delta":{"content":"AAA"}}]}`)
++							w.(http.Flusher).Flush()
++						}
++						switch mode {
++						case "eof":
++							return
++						case "bareDone":
++							send("[DONE]")
++							return
++						case "failed":
++							send(`{"error":{"message":"failed"}}`)
++						case "invalid":
++							send(`{"choices":[],"usage":{"completion_tokens":1}}`)
++							return
++						case "incomplete":
++							send(`{"choices":[{"index":0,"finish_reason":"length"}]}`)
++						case "cancelled":
++							send(`{"choices":[{"index":0,"finish_reason":"cancelled"}]}`)
++						case "malformed":
++							send(`{"choices":`)
++						case "empty":
++							send(`{"choices":[{"index":0,"finish_reason":"stop"}]}`)
++						default:
++							send(`{"choices":[{"index":0,"delta":{"content":"BBB"},"finish_reason":"stop"}]}`)
++						}
++						send("[DONE]")
++						return
++					}
++					if mode == "empty" {
++						send(`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1}}}`)
++						return
++					}
++					send(`{"type":"response.output_text.delta","delta":"AAA"}`)
 +					w.(http.Flusher).Flush()
-+				}
-+				if mode != "fast" {
-+					time.Sleep(delay)
-+				}
-+				switch mode {
-+				case "transport":
-+					panic(http.ErrAbortHandler)
-+				case "http400", "fast":
-+					http.Error(w, `{"error":{"message":"rejected"}}`, 400)
-+					return
-+				case "http503":
-+					http.Error(w, "unavailable", 503)
-+					return
-+				}
-+				w.Header().Set("Content-Type", "text/event-stream")
-+				send := func(s string) { fmt.Fprintf(w, "data: %s\n\n", s) }
-+				if mode == "empty" {
-+					send(`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1}}}`)
-+					return
-+				}
-+				send(`{"type":"response.output_text.delta","delta":"AAA"}`)
-+				w.(http.Flusher).Flush()
-+				switch mode {
-+				case "eof":
-+					return
-+				case "bareDone":
-+					send("[DONE]")
-+					return
-+				case "failed":
-+					send(`{"type":"response.failed","response":{"status":"failed","error":{"message":"failure"}}}`)
-+					return
-+				case "incomplete", "cancelled":
-+					send(fmt.Sprintf(`{"type":"response.%s","response":{"status":"%s"}}`, mode, mode))
-+					return
-+				case "invalid":
-+					send(`{"type":"response.completed","response":{"status":"failed"}}`)
-+					return
-+				case "malformed":
-+					send(`{"type":`)
-+				}
-+				send(`{"type":"response.output_text.delta","delta":"BBB"}`)
-+				send(`{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":1,"output_tokens":2}}}`)
-+			}))
-+			defer up.Close()
-+			cfg := structuredInputRetryTestConfig()
-+			cfg.Gateway.StreamKeepaliveInterval = interval
-+			if mode == "zero" {
-+				cfg.Gateway.StreamKeepaliveInterval = 0
-+			}
-+			cfg.Gateway.StreamDataIntervalTimeout = 300
-+			cfg.Gateway.OpenAIChatWaitKeepalive = mode != "disabled"
-+			acc := structuredInputRetryTestAccount()
-+			acc.Credentials["base_url"] = up.URL
-+			svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: chatWaitLoopback{client: up.Client(), address: up.Listener.Addr().String()}}
-+			result := make(chan error, 1)
-+			relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+				c, _ := gin.CreateTestContext(w)
-+				c.Request = r
-+				b, _ := io.ReadAll(r.Body)
-+				_, err := svc.ForwardAsChatCompletions(r.Context(), c, acc, b, "", "")
-+				if err != nil && mode != "fast" {
-+					if _, ok := GetOpsStreamError(c); !ok {
-+						t.Error("missing stream error record")
++					switch mode {
++					case "eof":
++						return
++					case "bareDone":
++						send("[DONE]")
++						return
++					case "failed":
++						send(`{"type":"response.failed","response":{"status":"failed","error":{"message":"failure"}}}`)
++						return
++					case "incomplete", "cancelled":
++						send(fmt.Sprintf(`{"type":"response.%s","response":{"status":"%s"}}`, mode, mode))
++						return
++					case "invalid":
++						send(`{"type":"response.completed","response":{"status":"failed"}}`)
++						return
++					case "malformed":
++						send(`{"type":`)
 +					}
++					send(`{"type":"response.output_text.delta","delta":"BBB"}`)
++					send(`{"type":"response.completed","response":{"id":"r","status":"completed","usage":{"input_tokens":1,"output_tokens":2}}}`)
++				}))
++				defer up.Close()
++				cfg := structuredInputRetryTestConfig()
++				cfg.Gateway.StreamKeepaliveInterval = interval
++				if mode == "zero" {
++					cfg.Gateway.StreamKeepaliveInterval = 0
 +				}
-+				result <- err
-+			}))
-+			defer relay.Close()
-+			tr := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-+				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-+				if err != nil {
-+					return nil, err
++				cfg.Gateway.StreamDataIntervalTimeout = 300
++				if mode == "gap" {
++					cfg.Gateway.StreamDataIntervalTimeout = 1
 +				}
-+				return idleConn{conn, idle}, nil
-+			}}
-+			defer tr.CloseIdleConnections()
-+			client := &http.Client{Transport: tr, Timeout: delay + 15*time.Second}
-+			tmpl := `{"model":"gpt-6.3-astra","stream":true,"messages":[{"role":"user","content":"%s"}]}`
-+			body := fmt.Sprintf(tmpl, strings.Repeat("a", 922526-len(tmpl)+2))
-+			require.Len(t, body, 922526)
-+			start := time.Now()
-+			res, err := client.Post(relay.URL+"/v1/chat/completions", "application/json", strings.NewReader(body))
-+			require.NoError(t, err)
-+			defer res.Body.Close()
-+			header := time.Since(start)
-+			var first, firstPing time.Duration
-+			var text string
-+			var ping, done, fail int
-+			scan := bufio.NewScanner(res.Body)
-+			for scan.Scan() {
-+				line := scan.Text()
-+				if strings.HasPrefix(line, ":") {
-+					if ping == 0 {
-+						firstPing = time.Since(start)
++				if mode == "defaultGap" {
++					cfg.Gateway.StreamDataIntervalTimeout = 180
++				}
++				cfg.Gateway.OpenAIChatWaitKeepalive = mode != "disabled" && mode != "idleOff"
++				acc := structuredInputRetryTestAccount()
++				acc.Extra["openai_responses_supported"] = !raw
++				acc.Credentials["base_url"] = up.URL
++				svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: chatWaitLoopback{path: path, client: up.Client(), address: up.Listener.Addr().String()}}
++				result := make(chan error, 1)
++				relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					c, _ := gin.CreateTestContext(w)
++					c.Request = r
++					b, _ := io.ReadAll(r.Body)
++					_, err := svc.ForwardAsChatCompletions(r.Context(), c, acc, b, "", "")
++					if err != nil && mode != "fast" && mode != "gap" && mode != "hard" && mode != "idleOff" {
++						if _, ok := GetOpsStreamError(c); !ok {
++							t.Error("missing stream error record")
++						}
 +					}
-+					ping++
-+					continue
++					result <- err
++				}))
++				defer relay.Close()
++				tr := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
++					conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
++					if err != nil {
++						return nil, err
++					}
++					return idleConn{conn, idle}, nil
++				}}
++				defer tr.CloseIdleConnections()
++				client := &http.Client{Transport: tr, Timeout: delay + 15*time.Second}
++				tmpl := `{"model":"gpt-6.3-astra","stream":true,"messages":[{"role":"user","content":"%s"}]}`
++				body := fmt.Sprintf(tmpl, strings.Repeat("a", 922526-len(tmpl)+2))
++				require.Len(t, body, 922526)
++				url := relay.URL
++				if long {
++					url = chatWaitProxy(t, url, mode == "idle" || mode == "idleOff")
 +				}
-+				if line == "" {
-+					continue
++				if mode == "hard" {
++					client.Timeout = 125 * time.Second
 +				}
++				start := time.Now()
++				res, err := client.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(body))
++				require.NoError(t, err)
++				defer res.Body.Close()
++				header := time.Since(start)
++				if mode == "idleOff" {
++					require.Equal(t, 504, res.StatusCode)
++					require.InDelta(t, 125, header.Seconds(), 5)
++					t.Logf("nginx status=504 header=%v", header)
++					require.EqualValues(t, 1, calls.Load())
++					return
++				}
++				if mode == "gap" && res.StatusCode == 502 {
++					require.Error(t, <-result)
++					require.EqualValues(t, 1, calls.Load())
++					return
++				}
++				var first, firstPing time.Duration
++				var text string
++				var ping, done, fail int
++				scan := bufio.NewScanner(res.Body)
++				for scan.Scan() {
++					line := scan.Text()
++					if strings.HasPrefix(line, ":") {
++						if ping == 0 {
++							firstPing = time.Since(start)
++						}
++						ping++
++						continue
++					}
++					if line == "" {
++						continue
++					}
++					if mode == "fast" {
++						continue
++					}
++					require.True(t, strings.HasPrefix(line, "data: "))
++					data := strings.TrimPrefix(line, "data: ")
++					if data == "[DONE]" {
++						done++
++						continue
++					}
++					require.True(t, gjson.Valid(data))
++					if gjson.Get(data, "error").Exists() {
++						fail++
++					}
++					delta := gjson.Get(data, "choices.0.delta.content").String()
++					if delta != "" && first == 0 {
++						first = time.Since(start)
++					}
++					text += delta
++				}
++				if mode == "hard" {
++					require.ErrorIs(t, scan.Err(), context.DeadlineExceeded)
++					require.Positive(t, ping)
++					require.Zero(t, done)
++					require.Empty(t, text)
++					require.InDelta(t, 125, time.Since(start).Seconds(), 5)
++					require.EqualValues(t, 1, calls.Load())
++					t.Logf("deadline=%v firstPing=%v count=%d", time.Since(start), firstPing, ping)
++					return
++				}
++				require.NoError(t, scan.Err())
++				forwardErr := <-result
++				t.Logf("status=%d header=%v firstPing=%v count=%d firstText=%v end=%v text=%q done=%d error=%d calls=%d", res.StatusCode, header, firstPing, ping, first, time.Since(start), text, done, fail, calls.Load())
++				require.EqualValues(t, 1, calls.Load())
 +				if mode == "fast" {
-+					continue
++					require.GreaterOrEqual(t, res.StatusCode, 400)
++					require.Zero(t, ping)
++					require.Error(t, forwardErr)
++					return
 +				}
-+				require.True(t, strings.HasPrefix(line, "data: "))
-+				data := strings.TrimPrefix(line, "data: ")
-+				if data == "[DONE]" {
-+					done++
-+					continue
++				require.Equal(t, 200, res.StatusCode)
++				require.Contains(t, res.Header.Get("Content-Type"), "text/event-stream")
++				if mode == "disabled" || mode == "zero" {
++					require.Zero(t, ping)
++				} else {
++					require.Positive(t, ping)
++					require.Less(t, firstPing, delay)
 +				}
-+				require.True(t, gjson.Valid(data))
-+				if gjson.Get(data, "error").Exists() {
-+					fail++
++				switch mode {
++				case "headers", "body", "disabled", "zero", "idle":
++					require.NoError(t, forwardErr)
++					require.Equal(t, "AAABBB", text)
++					require.Equal(t, 1, done)
++					require.Zero(t, fail)
++					require.GreaterOrEqual(t, first, delay)
++				default:
++					require.Error(t, forwardErr)
++					require.Zero(t, done)
++					require.Equal(t, 1, fail)
++					if mode == "eof" {
++						require.Equal(t, "AAA", text)
++					}
 +				}
-+				delta := gjson.Get(data, "choices.0.delta.content").String()
-+				if delta != "" && first == 0 {
-+					first = time.Since(start)
-+				}
-+				text += delta
-+			}
-+			require.NoError(t, scan.Err())
-+			forwardErr := <-result
-+			t.Logf("status=%d header=%v firstPing=%v count=%d firstText=%v end=%v text=%q done=%d error=%d calls=%d", res.StatusCode, header, firstPing, ping, first, time.Since(start), text, done, fail, calls.Load())
-+			require.EqualValues(t, 1, calls.Load())
-+			if mode == "fast" {
-+				require.GreaterOrEqual(t, res.StatusCode, 400)
-+				require.Zero(t, ping)
-+				require.Error(t, forwardErr)
-+				return
-+			}
-+			require.Equal(t, 200, res.StatusCode)
-+			require.Contains(t, res.Header.Get("Content-Type"), "text/event-stream")
-+			if mode == "disabled" || mode == "zero" {
-+				require.Zero(t, ping)
-+			} else {
-+				require.Positive(t, ping)
-+				require.Less(t, firstPing, delay)
-+			}
-+			switch mode {
-+			case "headers", "body", "disabled", "zero":
-+				require.NoError(t, forwardErr)
-+				require.Equal(t, "AAABBB", text)
-+				require.Equal(t, 1, done)
-+				require.Zero(t, fail)
-+				require.GreaterOrEqual(t, first, delay)
-+			default:
-+				require.Error(t, forwardErr)
-+				require.Zero(t, done)
-+				require.Equal(t, 1, fail)
-+				if mode == "eof" {
-+					require.Equal(t, "AAA", text)
-+				}
-+			}
-+		})
++			})
++		}
 +	}
 +}
