@@ -397,7 +397,24 @@ def test_summary_batches_run_three_concurrently_and_merge_in_input_order(monkeyp
     assert run.count == 3
 
 
-def test_summary_records_relay_errors_without_retrying_them():
+def test_summary_uses_one_shared_correction_budget_for_a_batch():
+    calls = []
+
+    async def send(msg):
+        calls.append(msg)
+        return '{}'
+
+    budget = analysis.CorrectionBudget(2)
+    result = asyncio.run(analysis.summarize(
+        ModelRun('p', 'test', send), [{'path': '/', 'purpose': 'verified'}], {}, '',
+        correction_budget=budget,
+    ))
+
+    assert result['_summary_gap']['failed_batches'] == [{'batch': 1, 'paths': ['/']}]
+    assert len(calls) == 3
+    assert budget.used == 2
+
+
     async def send(msg):
         raise HTTPException(524, '中继超时')
 

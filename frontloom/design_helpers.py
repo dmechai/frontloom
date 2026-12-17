@@ -171,6 +171,7 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str) -> str:
         f"Creative freedom (areas open to redesign):\n{analysis.get('creative_freedom', '')}",
         _token_constraints(design_system) if isinstance(design_system, dict) else "",
         "HARD CONSTRAINT: the shared contract governs all cross-page shared navigation, button, color-token and typography systems. SOFT CONSTRAINT: page-specific composition follows the page brief. Detect and report any contradiction; never silently override either source. Strictness adjusts reporting only, not the shared-contract precedence.",
+        "HARD PRESERVATION: keep every existing navigation rail, route entry, menu trigger and navigation label visible and usable. Never hide, remove, collapse, clip or replace navigation with display:none, visibility:hidden, opacity:0, off-screen positioning or an overflow workaround; preserve its DOM target and route behavior.",
         f"Shared product context:\n{json.dumps({'product_brief': analysis.get('product_brief', ''), 'design_system': design_system}, ensure_ascii=False)}" if analysis.get("product_brief") or design_system else "",
         f"Other approved page concepts for consistency only:\n{json.dumps(approved_page_context, ensure_ascii=False)}" if approved_page_context else "",
         notes,

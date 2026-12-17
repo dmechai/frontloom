@@ -747,6 +747,7 @@ async def logged_inventory(payload, request, row, *, version=None):
     progress = analysis_progress[owner] = {'mode': 'selected' if version else 'full', "status": "running", "stage": "structure", "completed": 0, "total": 0, "active": 0, "failed": 0, "started_at": time.time(), "eta_seconds": None}
     run = ModelRun(pid, "inventory_" + payload.scope, lambda msg: chat(msg, request),
                    log_directory=settings.data_dir / 'logs' if settings.enable_run_logs else None)
+    correction_budget = page_analysis.CorrectionBudget(2)
     try:
         if version:
             publish_analysis(pid, version, state='running')
@@ -786,6 +787,7 @@ async def logged_inventory(payload, request, row, *, version=None):
             pages, repaired_titles = await page_analysis.discover(
                 run, index, task, on_batch=save_discovery_batch,
                 concurrency=settings.discovery_concurrency, on_skipped=save_skipped_candidates,
+                correction_budget=correction_budget,
             )
             with run_logs.measure('write_ms'):
                 save_json(directory / 'candidates.json', pages)
@@ -806,6 +808,8 @@ async def logged_inventory(payload, request, row, *, version=None):
                            [headers.get("x-frontloom-" + k, "") for k in
                             ("text-model", "text-base-url", "base-url", "text-protocol")]])
         attempt = page_analysis.Attempt(directory, identity)
+        correction_budget.used = max(correction_budget.used, attempt.correction_used)
+        correction_budget.bind(attempt.save_correction_used)
         analyzed = []
         source_cache = page_analysis.SourceCache(directory)
         progress.update(stage="page_analysis", completed=0, total=len(chosen), active=0, failed=0,
@@ -828,7 +832,7 @@ async def logged_inventory(payload, request, row, *, version=None):
                     # 页面等到整轮源码预算结束。每个共享片还有自己的执行时限。
                     result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
                                                                source_cache, INVENTORY_REQUEST_LIMIT,
-                                                               deadline=source_deadline)
+                                                               deadline=source_deadline, correction_budget=correction_budget)
                 finally:
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started
@@ -996,7 +1000,8 @@ async def logged_inventory(payload, request, row, *, version=None):
         summarize_kwargs = {}
         summary_parameters = inspect.signature(page_analysis.summarize).parameters
         if "progress" in summary_parameters:
-            summarize_kwargs = {"progress": summary_progress, "request_limiter": INVENTORY_REQUEST_LIMIT}
+            summarize_kwargs = {"progress": summary_progress, "request_limiter": INVENTORY_REQUEST_LIMIT,
+                                "correction_budget": correction_budget}
         if "deadline" in summary_parameters:
             summarize_kwargs["deadline"] = inventory_deadline
         try:
@@ -1027,7 +1032,7 @@ async def logged_inventory(payload, request, row, *, version=None):
         elif analyzed:
             progress.update(stage="image_plan")
             try:
-                image_kwargs = {"progress": summary_progress} if "progress" in inspect.signature(page_analysis.image_plan).parameters else {}
+                image_kwargs = {"progress": summary_progress, "correction_budget": correction_budget} if "progress" in inspect.signature(page_analysis.image_plan).parameters else {}
                 async with asyncio.timeout_at(inventory_deadline):
                     if asyncio.get_running_loop().time() >= inventory_deadline:
                         raise TimeoutError

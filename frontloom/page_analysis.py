@@ -23,6 +23,30 @@ def gap_detail(gaps):
                     for g in gaps)
 
 
+class CorrectionBudget:
+    """每个整批任务共享的自动纠正余量；首次请求不消耗，未知结果不重发。"""
+    def __init__(self, limit=2, used=0):
+        self.limit = max(0, int(limit))
+        self.used = min(self.limit, max(0, int(used)))
+        self._persist = None
+
+    def bind(self, persist):
+        self._persist = persist
+        return self
+
+    @property
+    def remaining(self):
+        return max(0, self.limit - self.used)
+
+    def consume(self, stage=""):
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        if self._persist is not None:
+            self._persist(self.used)
+        return True
+
+
 class Attempt:
     """仅续用未完成的一轮。同任务、渠道和源码版本才可复用已核对的页，成功后下一轮冷读。"""
     def __init__(self, directory, identity):
@@ -30,7 +54,16 @@ class Attempt:
         self.manifest = directory / "attempt.json"
         prev = load_json(self.manifest)
         self.token = prev["token"] if prev.get("pending") and prev.get("identity") == identity else uuid4().hex
-        self.state = {"token": self.token, "identity": identity, "pending": True}
+        self.state = {"token": self.token, "identity": identity, "pending": True,
+                      "correction_used": int(prev.get("correction_used", 0)) if self.token == prev.get("token") else 0}
+        save_json(self.manifest, self.state)
+
+    @property
+    def correction_used(self):
+        return int(self.state.get("correction_used", 0))
+
+    def save_correction_used(self, used):
+        self.state["correction_used"] = int(used)
         save_json(self.manifest, self.state)
 
     def file(self, page):
@@ -218,7 +251,7 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
     return list(candidates.values())
 
 
-async def repair_blank_titles(run, index, proposed, local, language):
+async def repair_blank_titles(run, index, proposed, local, language, correction_budget=None):
     # entries 已从面板名、HTML title、首个 heading 或文件名推导出本地标题。
     by_address = {}
     for entry in local:
@@ -255,6 +288,8 @@ async def repair_blank_titles(run, index, proposed, local, language):
 
         msg = messages(f'仅为给定候选用 {language} 补全简短的页面标题。只返回 JSON {{"title":"..."}}。',
                        {'route': path, 'panelId': panel, 'sources': sorted(names)})
+        if correction_budget is not None and not correction_budget.consume('candidate_title'):
+            break
         try:
             text = await run.call('candidate_title', STRUCTURE_LIMIT, msg)
         except HTTPException as exc:
@@ -274,7 +309,8 @@ DISCOVERY_BATCH_TIMEOUT_SECONDS = 120
 DISCOVERY_CONCURRENCY = 5
 
 
-async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None, deep=False):
+async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CONCURRENCY, on_skipped=None, deep=False,
+                   correction_budget=None):
     local = index.entries()
     target_instruction = (f"用户只要目标页面：{task['target']}。仅识别与目标直接对应的页面或面板；不要输出其他页面。"
                           f"改版要求：{task.get('instructions', '')}。" if task.get('scope') == 'single' else "")
@@ -366,7 +402,7 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
         # Keep locally verified route/panel entries if the UI-bearing batch was interrupted.
         run.log(stage="page_discovery", fallback="local_index_entries",
                 local_candidate_count=len(local), failed_batches=len(discovery_failures))
-    repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
+    repaired = await repair_blank_titles(run, index, proposed, local, task['language'], correction_budget)
     skipped = []
     candidates = reconcile(index, proposed, local, log=run.log, skipped=skipped)
     if on_batch:
@@ -530,13 +566,13 @@ class SourceCache:
             # 等待页面可能已超时，仍要取出后台任务的异常。
             job.exception()
 
-    async def analyze(self, run, chunks, task, limiter, *, deadline=None):
+    async def analyze(self, run, chunks, task, limiter, *, deadline=None, correction_budget=None):
         results = await asyncio.gather(*(
-            self._wait_for_chunk(run, chunk, task, limiter, deadline) for chunk in chunks
+            self._wait_for_chunk(run, chunk, task, limiter, deadline, correction_budget) for chunk in chunks
         ))
         return {chunk["ref"]: facts for chunk, facts in zip(chunks, results)}
 
-    async def _wait_for_chunk(self, run, chunk, task, limiter, deadline):
+    async def _wait_for_chunk(self, run, chunk, task, limiter, deadline, correction_budget=None):
         key = self._key(chunk, task)
         if (facts := self._load(key)) is not None:
             return facts
@@ -546,7 +582,7 @@ class SourceCache:
             if deadline is not None and deadline <= loop.time():
                 raise TimeoutError
             if (job := self.inflight.get(key)) is None:
-                job = self.inflight[key] = asyncio.create_task(self._run_chunk(run, chunk, task, limiter))
+                job = self.inflight[key] = asyncio.create_task(self._run_chunk(run, chunk, task, limiter, correction_budget))
                 job.add_done_callback(lambda finished: self._finished(key, finished))
             async with asyncio.timeout_at(deadline):
                 return await asyncio.shield(job)
@@ -569,30 +605,33 @@ class SourceCache:
                 failed_ranges=error.failed_dependencies, status=status, reason=reason)
         raise error
 
-    async def _run_chunk(self, run, chunk, task, limiter):
+    async def _run_chunk(self, run, chunk, task, limiter, correction_budget=None):
         deadline = asyncio.get_running_loop().time() + SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS
         try:
             async with asyncio.timeout_at(deadline):
-                return await self._read_chunk(run, chunk, task, limiter, 0, deadline)
+                return await self._read_chunk(run, chunk, task, limiter, 0, deadline, correction_budget)
         except TimeoutError as exc:
             error = HTTPException(504, f"源码片分析超过 {SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS} 秒总时限，已停止等待和拆分。")
             error.reason = "shared_chunk_deadline"
             raise error from exc
 
-    async def _read_chunk(self, run, chunk, task, limiter, depth, deadline):
+    async def _read_chunk(self, run, chunk, task, limiter, depth, deadline, correction_budget=None):
         key = self._key(chunk, task)
         if (facts := self._load(key)) is not None:
             return facts
         children = self._split(chunk, depth) if depth < self.MAX_TIMEOUT_SPLIT_DEPTH else []
         # 如果上次已有子区间通过核验，直接回读缺口，保留那些子区间。
         if children and self._cached_subchunks(chunk, task, depth)[0]:
-            facts = await self._read_children(run, children, task, limiter, depth, deadline)
+            facts = await self._read_children(run, children, task, limiter, depth, deadline, correction_budget)
         else:
             try:
                 single = messages(SOURCE_SYSTEM, {"task": task, "chunks": [chunk]})
                 async with limiter:
                     options = {"split_on_timeout": True} if depth == 0 and len(chunk["content"]) >= SOURCE_TIMEOUT_SPLIT_CHARS else {}
-                    observed = await read_source_batch(run, single, chunk["path"], [chunk], deadline=deadline, **options)
+                    source_kwargs = {"deadline": deadline, **options}
+                    if correction_budget is not None:
+                        source_kwargs["correction_budget"] = correction_budget
+                    observed = await read_source_batch(run, single, chunk["path"], [chunk], **source_kwargs)
                 facts = observed[chunk["ref"]]
             except HTTPException as exc:
                 # 请求层已处理超时重发。只有明确允许拆分的结果才能增加请求。
@@ -602,13 +641,13 @@ class SourceCache:
                         chunk_id=f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}",
                         child_chunk_ids=[f"{child['path']}:{child['range'][0]}:{child['range'][1]}" for child in children],
                         split_depth=depth + 1, reason="request_timeout")
-                facts = await self._read_children(run, children, task, limiter, depth, deadline)
+                facts = await self._read_children(run, children, task, limiter, depth, deadline, correction_budget)
         self._save(key, facts)
         return facts
 
-    async def _read_children(self, run, children, task, limiter, depth, deadline):
+    async def _read_children(self, run, children, task, limiter, depth, deadline, correction_budget=None):
         results = await asyncio.gather(*(
-            self._read_chunk(run, child, task, limiter, depth + 1, deadline) for child in children
+            self._read_chunk(run, child, task, limiter, depth + 1, deadline, correction_budget) for child in children
         ), return_exceptions=True)
         for result in results:
             if isinstance(result, BaseException):
@@ -622,7 +661,7 @@ SOURCE_TIMEOUT_SPLIT_CHARS = 2048
 SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 600
 
 
-async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_timeout=False):
+async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_timeout=False, correction_budget=None):
     json_retries = 0
     timeout_retries = 0
     while True:
@@ -659,6 +698,8 @@ async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_t
             answer = parse_json(text)
         except HTTPException:
             if json_retries >= 2:
+                raise
+            if correction_budget is not None and not correction_budget.consume('page_source_json'):
                 raise
             json_retries += 1
             run.log(stage="page_source", page=page, json_retry=json_retries)
@@ -735,7 +776,7 @@ def chunks_for(index, root, reasons, fits):
 
 
 async def analyze_page(run, index, root, page, pages, task, attempt, source_cache=None, request_limiter=None,
-                       deadline=None):
+                       deadline=None, correction_budget=None):
     reasons, gaps = index.selection(page, pages)
     coverage = coverage_for(index, reasons, gaps)
     version = digest([page, coverage, task])
@@ -769,7 +810,7 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
 
         async def analyze_chunks(batch):
             return await asyncio.gather(*(
-                cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
+                cache.analyze(run, [chunk], task, limiter, deadline=deadline, correction_budget=correction_budget) for chunk in batch
             ), return_exceptions=True)
 
         outcomes = []
@@ -926,7 +967,7 @@ def summary_from_batches(results, fragments, journeys):
     return data
 
 
-async def summarize(run, pages, task, plan_guide, progress=None, request_limiter=None, *, deadline=None):
+async def summarize(run, pages, task, plan_guide, progress=None, request_limiter=None, *, deadline=None, correction_budget=None):
     system = ("根据已分析的模块，归纳跨页旅程、共享设计规则、证据和出图计划。"
               "不修改模块 path。可推断的设计值明确标为建议。以下规则仅用于 image_plan 字段：" + plan_guide +
               " 整份答复只返回一个 JSON 对象，不要只返回出图数组。无论本批是模块事实还是分组摘要，"
@@ -964,6 +1005,8 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
         for attempt in range(3):
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError
+            if attempt > 0 and correction_budget is not None and not correction_budget.consume('site_summary'):
+                raise HTTPException(502, "自动纠正额度已用尽，已停止重发本批汇总。")
             raw = await run.call("site_summary", STRUCTURE_LIMIT, render(batch, retry=attempt > 0))
             try:
                 data = parse_json(raw)
@@ -1116,7 +1159,7 @@ async def summarize(run, pages, task, plan_guide, progress=None, request_limiter
     return result
 
 
-async def image_plan(run, raw, scoped, normalize, guide, language, progress=None):
+async def image_plan(run, raw, scoped, normalize, guide, language, progress=None, correction_budget=None):
     plan = normalize(raw, scoped)
     if plan is not None or not scoped:
         if progress:
@@ -1129,6 +1172,8 @@ async def image_plan(run, raw, scoped, normalize, guide, language, progress=None
     completed_groups = 0
     if progress:
         progress(stage="image_plan", image_plan_status="correcting", image_plan_completed=0, image_plan_total=len(groups))
+    if correction_budget is not None and not correction_budget.consume('image_plan'):
+        return None
     for group in groups:
         raw = await run.call("image_plan", STRUCTURE_LIMIT, render(group))
         try:
