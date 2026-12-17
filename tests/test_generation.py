@@ -47,7 +47,7 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     batch.begin(pages, 'original')
     for index in range(3):
         batch.mark(index, 'sending')
-    batch.mark(0, 'saved', {'index': 0})
+    batch.mark(0, 'staged', {'index': 0})
     assert generation.status(path, plan)['status'] == 'running'
     assert not generation.status(path, other)
     for target in (plan, other):
@@ -57,8 +57,8 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     before = path.stat().st_mtime_ns, path.read_bytes()
     state = generation.status(path, plan)
     assert state['status'] == 'interrupted'
-    assert state['completed'] == 1
-    assert [p['state'] for p in state['pages']] == ['saved', 'unknown', 'unknown'] + ['queued']*4
+    assert state['completed'] == 0
+    assert [p['state'] for p in state['pages']] == ['staged', 'unknown', 'unknown'] + ['queued']*4
     generation.job_history.code_file(plan).unlink()
     assert generation.status(path, plan) == state  # 会话索引丢失，检查点仍有效。
     retry = app.ImplementationPlanInput(previous_batch=batch.id, confirm_unknown=True)
@@ -70,6 +70,8 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
             next_batch.begin(pages, 'changed')
         assert (path.stat().st_mtime_ns, path.read_bytes()) == before
         next_batch.begin(pages, 'original')
+        assert next_batch.data['entries'] == []
+        assert all(page['state'] == 'queued' for page in next_batch.data['pages'])
         with pytest.raises(HTTPException):
             batch.mark(1, 'saved', {'index': 1})
         assert json.loads(path.read_bytes())['id'] == next_batch.id

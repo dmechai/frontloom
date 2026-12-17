@@ -101,7 +101,7 @@ async def _inspect_page(page, url: str, width: int, height: int, stage='') -> di
     if page.url != url:
         raise ValueError('入口发生跳转')
     await page.wait_for_timeout(100)
-    return await page.evaluate("""() => {
+    result = await page.evaluate("""() => {
       const vw = document.documentElement.clientWidth || innerWidth;
       const vh = document.documentElement.clientHeight || innerHeight;
       const visible = el => { const r=el.getBoundingClientRect(), s=getComputedStyle(el);
@@ -176,7 +176,31 @@ async def _inspect_page(page, url: str, width: int, height: int, stage='') -> di
         controls:controls.length, regions:document.querySelectorAll('main,section,article,aside,nav').length,
         repairAnchors:[...anchors], gridColumns, horizontalOverflow:overflow, narrowPrimary:narrow, narrowText:narrowText.slice(0,8), collapsedElements:collapsed,
         blockedControls:blocked.slice(0,12), emptyPage:visibleText.length===0, pageWidth:document.documentElement.scrollWidth};
-    }""") | {"pageErrors": errors}
+    }""")
+    interaction_errors = await page.evaluate("""async (currentStage) => {
+      if (!['home', 'setup'].includes(currentStage)) return [];
+      const source = document.querySelector('#sourceStart');
+      const scratch = document.querySelector('#scratchStart');
+      const form = document.querySelector('#scratchDesignForm');
+      const title = document.querySelector('#scratchTitle');
+      const path = document.querySelector('#projectPath');
+      if (!source || !scratch || !form || !title || !path) return ['setup_toggle_controls_missing'];
+      const errors = [];
+      const visible = el => { const s = getComputedStyle(el), r = el.getBoundingClientRect();
+        return !el.hidden && s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+      await scratch.click();
+      if (!visible(form) || document.activeElement !== title || scratch.getAttribute('aria-expanded') !== 'true')
+        errors.push('scratch_toggle_unreachable');
+      await source.click();
+      if (visible(form) || document.activeElement !== path || source.getAttribute('aria-pressed') !== 'true')
+        errors.push('source_toggle_unreachable');
+      await scratch.click();
+      if (!visible(form) || document.activeElement !== title) errors.push('scratch_toggle_not_reversible');
+      return errors;
+    }""", stage)
+    result['interactionErrors'] = interaction_errors
+    result['pageErrors'] = errors
+    return result
 
 
 async def _serve(directory: Path):
@@ -304,6 +328,7 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
                 if result["collapsedElements"]: issues.append({"kind":"collapsed_content", "entry":result["entry"], "viewport":result["viewport"]})
                 if result["blockedControls"]: issues.append({"kind":"blocked_controls", "entry":result["entry"], "viewport":result["viewport"], "controls":result["blockedControls"]})
                 if result["pageErrors"]: issues.append({"kind":"page_error", "entry":result["entry"], "viewport":result["viewport"]})
+                if result["interactionErrors"]: issues.append({"kind":"unreachable_interaction", "entry":result["entry"], "viewport":result["viewport"], "details":result["interactionErrors"]})
             return {"candidate_sha256":digest, "status":"blocked" if issues else "passed", "checked":results, "issues":issues,
                     "elapsed_ms":round((time.monotonic()-started)*1000)}
         except asyncio.TimeoutError as exc:

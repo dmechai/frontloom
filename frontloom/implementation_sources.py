@@ -267,9 +267,37 @@ def _validate_css_page_isolation(before: str, after: str) -> None:
             if previous == body.strip() or not sensitive.search(body):
                 continue
             # `body .inventory-page ...` is scoped; `body ...` alone is not.
-            if generic.match(item) and not page_scope.search(item):
+            workflow_scope = (item.startswith('body[data-workspace-home] #project .entry-options > ')
+                             and re.search(r'\.setup-(?:source|scratch)-caption\s*$', item))
+            if generic.match(item) and not page_scope.search(item) and not workflow_scope:
                 raise UnsafePresentation(422, "共享样式包含未限定到页面的全局/通用容器布局或显隐规则；请为具体页面根节点加作用域，避免串改其他页面。")
 
+
+
+def _verified_workspace_entry_visibility(selector: str, dom, source_context: dict[str, str] | None) -> bool:
+    """Defer only the documented setup-caption toggle to the browser render gate.
+
+    This is intentionally narrower than ``local_visibility``: the exact static
+    target must be explanatory spans, both alternative actions must remain outside
+    that target, and the real workspace handlers must be present in the source set.
+    """
+    prefix = 'body[data-workspace-home] #project '
+    if not selector.startswith(prefix) or not (
+            selector.endswith('.entry-options > .setup-source-caption')
+            or selector.endswith('.entry-options > .setup-scratch-caption')) or dom is None:
+        return False
+    if dom.objects(selector.removeprefix(prefix)) != ['local']:
+        return False
+    sources = '\n'.join((source_context or {}).values())
+    required = (
+        "$('sourceStart').onclick",
+        "$('scratchStart').onclick",
+        "$('scratchTitle').focus()",
+        "$('projectPath').focus()",
+    )
+    if not all(token in sources for token in required):
+        return False
+    return 'id="sourceStart"' in sources and 'id="scratchStart"' in sources
 
 
 def validate_implementation(
@@ -355,17 +383,24 @@ def validate_implementation(
             # New stylesheets are fully evaluated too; otherwise the first shared CSS file could bypass guards.
             introduced_risks = _layout_risk_rules(after, before=before or '', path=name, dom=dom)
             if introduced_risks:
-                selector, kind, reason = introduced_risks[0]
-                if kind in {'side_track', 'local_visibility'}:
+                # A local visibility finding may enter isolated rendering only for
+                # the known setup-caption switch; hard layout/scope failures always win.
+                severity = {'scope': 0, 'unknown': 1, 'narrow': 2, 'side_track': 3, 'local_visibility': 4}
+                selector, kind, reason = min(introduced_risks, key=lambda risk: severity.get(risk[1], 0))
+                if kind == 'local_visibility' and _verified_workspace_entry_visibility(
+                        selector, dom, source_context):
+                    pass
+                elif kind in {'side_track', 'local_visibility'}:
                     advice = '请使用可收缩的单列或自动换行布局。' if kind == 'side_track' else '请保留原有显隐条件。'
                     error = UnsafePresentation(422, f'{name}: {reason}（选择器 {selector}）；{advice}')
                     error.reason = kind
                     raise error
-                if kind == 'unknown':
+                elif kind == 'unknown':
                     raise UnsafePresentation(422, f'{name}: 作用对象无法确认（选择器 {selector}）；作用范围无法确认，保持安全拦截。')
-                if kind == 'scope':
+                elif kind == 'scope':
                     raise UnsafePresentation(422, f'{name}: 全局/通用容器布局或显隐范围无法确认（选择器 {selector}）；保持安全拦截。')
-                raise UnsafePresentation(422, f"{name}: {reason}（选择器 {selector}，窄固定网格列或主容器轨道），可能挤压本页或误伤其他页面；请改用可收缩布局并验证目标视口。")
+                else:
+                    raise UnsafePresentation(422, f"{name}: {reason}（选择器 {selector}，窄固定网格列或主容器轨道），可能挤压本页或误伤其他页面；请改用可收缩布局并验证目标视口。")
             # Backward-compatible concise guard for unclassified fixed tracks.
             def narrow_content_tracks(value: str) -> list[str]:
                 findings = []

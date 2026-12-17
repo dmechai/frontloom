@@ -89,6 +89,46 @@ def test_scoped_title_hide_only_narrows_existing_condition():
         })
 
 
+def test_scoped_visibility_exception_requires_same_unconditional_value_and_priority():
+    target = '#workspace #project .setup-columns .setup-result:has(#projectNext:enabled) #projectChecksTitle'
+    scoped = 'body[data-workspace-home] ' + target
+    assert implementation_sources.validate_implementation({
+        'workspace-layout.css': {'before': target + '{display:none}', 'after': scoped + '{display:none}'}
+    })['checked'] == ['workspace-layout.css']
+
+    for before, after in (
+        (target + '{display:block}', scoped + '{display:none}'),
+        (target + '{display:none!important}', scoped + '{display:none}'),
+        (target + '{display:none}', scoped + '{display:none!important}'),
+        (target + '{display:none}' + target + '{display:block}', scoped + '{display:none}'),
+    ):
+        with pytest.raises(implementation_sources.UnsafePresentation):
+            implementation_sources.validate_implementation({'workspace-layout.css': {'before': before, 'after': after}})
+
+
+def test_only_real_setup_caption_switch_can_defer_visibility_to_render():
+    html = '''<section id="project"><div class="entry-options">
+    <button id="sourceStart">接入源码</button><button id="scratchStart">从零设计</button>
+    <span class="setup-entry-caption setup-source-caption">现有项目说明</span>
+    <span class="setup-entry-caption setup-scratch-caption">新建项目说明</span></div></section>'''
+    handlers = "$('sourceStart').onclick = () => $('projectPath').focus(); $('scratchStart').onclick = () => $('scratchTitle').focus();"
+    css = 'body[data-workspace-home] #project .entry-options > .setup-source-caption { display:none; }'
+    result = implementation_sources.validate_implementation(
+        {'style.css': {'before': '', 'after': css}},
+        source_context={'index.html': html, 'workspace.js': handlers},
+    )
+    assert result['checked'] == ['style.css']
+
+    with pytest.raises(implementation_sources.UnsafePresentation):
+        implementation_sources.validate_implementation(
+            {'style.css': {'before': '', 'after': css}}, source_context={'index.html': html})
+    with pytest.raises(implementation_sources.UnsafePresentation, match='全局/通用'):
+        implementation_sources.validate_implementation(
+            {'style.css': {'before': '', 'after': css + ' body{display:none}'},
+             'index.html': {'before': html, 'after': html}},
+            source_context={'workspace.js': handlers})
+
+
 def test_16_percent_hidden_sidebar_regression_is_static_blocked():
     before = "#pagesPanel { display: block; } .briefs-sidebar { display: block; }"
     incident = "#pagesPanel { display: grid; grid-template-columns: 16% minmax(0, 1fr); } .briefs-sidebar { display: none; }"

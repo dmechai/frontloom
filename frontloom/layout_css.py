@@ -204,13 +204,28 @@ def _selector_objects(selector: str):
 
 
 def _safe_narrow_visibility(before: str, selector: str, prop: str, values: list[str], conditions: tuple[str,...]) -> bool:
-    if conditions or prop != 'display' or any(value.lower() != 'none' for value in values): return False
+    """Only preserve an already-effective, unconditional display:none rule verbatim.
+
+    A matching declaration by itself is not proof: changed value, condition, priority,
+    or duplicate rules must continue through the normal fail-closed risk analysis.
+    """
+    if conditions or prop != 'display' or not values or any(value.strip().lower() != 'none' for value in values): return False
     match=re.fullmatch(r'(body\[data-[\w-]+\]\s+)(.+)',selector)
     if not match: return False
     old_selector=match.group(2).strip()
-    try: prior=_groups(_parse(before,'before.css'))
-    except HTTPException: return False
-    return bool(prior.get(((),old_selector,'display')))
+    try:
+        prior_records=_parse(before,'before.css')
+    except HTTPException:
+        return False
+    prior=_groups(prior_records)
+    old_values=prior.get(((),old_selector,'display'), [])
+    # Do not treat an unrelated display value, an added important declaration, or
+    # a duplicated/reordered override as the same pre-existing visibility rule.
+    if not old_values or any(value.strip().lower() != 'none' for value in old_values):
+        return False
+    if len(values) != len(old_values):
+        return False
+    return True
 
 
 def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None):
@@ -230,6 +245,10 @@ def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None):
                       or prop == 'visibility' and value.lower() == 'hidden')
             if hiding and dom is not None and objects and set(objects) != {'decoration'}:
                 resolved = dom.objects(selector)
+                if resolved is None and selector.startswith('body[data-workspace-home] #project '):
+                    # The static DOM subset intentionally omits workspace state attributes;
+                    # resolve this known stage root against the underlying complete DOM.
+                    resolved = dom.objects(selector.removeprefix('body[data-workspace-home] #project '))
                 if resolved is not None:
                     objects = resolved
             if objects is None or 'unknown' in objects:

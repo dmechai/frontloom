@@ -38,7 +38,8 @@ def public(data, active=False):
             item['state'] = 'unknown' if item['state'] == 'sending' else 'failed'
         pages.append(item)
     unknown = any(p['state'] == 'unknown' for p in pages)
-    return dict(batch_id=data['id'], pages=pages, completed=len(data['entries']), total=len(pages),
+    verified = {entry['index'] for entry in data.get('entries', []) if entry.get('verified')}
+    return dict(batch_id=data['id'], pages=pages, completed=len(verified), total=len(pages),
                 shared_file_policy=data['policy'], auto_repair=data['auto'], uncertain=unknown,
                 **({'reason': 'result_unknown', 'detail': UNKNOWN} if unknown else {}))
 
@@ -94,6 +95,14 @@ class Batch:
             raise HTTPException(409, '批次已变化，请查询后台任务。')
         if old.get('pages'):
             view = public(old)
+            # Only entries explicitly marked after the complete render gate are
+            # eligible for reuse. Staged/static-checked edits are never success.
+            verified = {entry['index'] for entry in old.get('entries', []) if entry.get('verified')}
+            if verified != set(range(len(old['pages']))):
+                for index, page in enumerate(view['pages']):
+                    if index not in verified and page['state'] not in ('unknown', 'failed'):
+                        page['state'] = 'queued'
+                view['completed'] = len(verified)
             if old['owner'] != owner:
                 raise HTTPException(409, '其他会话有未结束的写码批次，请回原会话核对。')
             if view['uncertain'] and not (options.previous_batch and options.confirm_unknown):
@@ -116,8 +125,10 @@ class Batch:
                     auto=self.options.auto_repair, entries=[], pages=[
                         dict(id=p['id'], title=p['title'], state='queued') for p in pages])
         if self.previous:
-            data['pages'] = public(self.previous)['pages']
-            data['entries'] = self.previous['entries']
+            verified = {entry['index'] for entry in self.previous.get('entries', []) if entry.get('verified')}
+            data['pages'] = [dict(page, state='verified' if index in verified else 'queued')
+                             for index, page in enumerate(public(self.previous)['pages'])]
+            data['entries'] = [entry for entry in self.previous['entries'] if entry.get('verified')]
         self.save(data)
         job_history.save(job_history.code_file(self.plan), self.id, 'running')
 
@@ -135,6 +146,14 @@ class Batch:
         entries = self.data['entries']
         if entry:
             entries = [*entries, entry]
+        self.save(dict(self.data, pages=pages, entries=entries))
+
+    def verify_entries(self, indexes):
+        indexes = set(indexes)
+        entries = [dict(entry, verified=True) if entry.get('index') in indexes else entry
+                   for entry in self.data.get('entries', [])]
+        pages = [dict(page, state='verified' if index in indexes else page['state'], updated=time())
+                 for index, page in enumerate(self.data['pages'])]
         self.save(dict(self.data, pages=pages, entries=entries))
 
     def finish(self, task):

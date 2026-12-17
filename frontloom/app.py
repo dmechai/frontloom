@@ -3699,7 +3699,7 @@ async def logged_implementation_plan(
                         validate_implementation(
                             {name: {"before": page_source[name], "after": text} for name, text in page_changes.items() if name not in reduced_paths},
                             parse_cache=parse_cache,
-                            source_context=page_source,
+                            source_context={**page_source, **page_changes},
                         )
                         if unit is not None:
                             unit['proposed_paths'] = list(page_changes)
@@ -3993,7 +3993,7 @@ async def logged_implementation_plan(
                 }
 
                 if batch:
-                    batch.mark(idx, 'saved', dict(index=idx, edits=page_edits, offsets=span_offsets,
+                    batch.mark(idx, 'staged', dict(index=idx, edits=page_edits, offsets=span_offsets,
                                                   rebased=rebased, files=list(page_changes),
                                                   coverage=coverage_by_index[idx]))
                 implementation_page_context.set(None)
@@ -4052,7 +4052,7 @@ async def logged_implementation_plan(
         key=lambda name: (file_first_touch.get(name, (len(pages), 0)), name),
     )
     # 合并后仍要看未修改文件中的选择器和脚本引用，不能只看发生编辑的文件。
-    anchor_context = {**source, **full_originals}
+    anchor_context = {**source, **full_sources}
     validation = validate_implementation(
         {name: {"before": full_originals[name], "after": full_sources[name]} for name in ordered_changed_names},
         parse_cache=parse_cache,
@@ -4060,8 +4060,9 @@ async def logged_implementation_plan(
     )
     files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
     def validate_candidate(candidate):
+        candidate_context = {**anchor_context, **{n: f['after'] for n, f in candidate.items()}}
         return validate_implementation({n: {'before': full_originals[n], 'after': f['after']} for n, f in candidate.items()},
-                                       source_context=anchor_context)
+                                       source_context=candidate_context)
 
     files, report = await visual_repair.check(project_id, key, root, project, designs, page_images, files,
                                              coverage_report, text_channel, implementation_progress[key],
@@ -4072,6 +4073,8 @@ async def logged_implementation_plan(
                                         render_check=report)
     if report['rounds']:
         validation = validate_candidate(files)
+    if batch and report.get('status') in ('passed', 'minor'):
+        batch.verify_entries({entry['index'] for entry in batch.data.get('entries', [])})
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     basis_summary = proposal_basis_summary(project, designs, source_version or "", root)

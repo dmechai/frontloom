@@ -1327,7 +1327,7 @@ class WorkspaceTests(unittest.TestCase):
                     self.fail('generation did not settle')
 
                 result = submit({})
-                self.assertEqual(result.get('completed'), 3, result)
+                self.assertEqual(result.get('completed'), 0, result)
                 self.assertEqual(sent, [0, 1, 2, 3])
                 self.assertEqual(result['reason'], 'result_unknown')
                 retry = dict(previous_batch=result['batch_id'], confirm_unknown=True)
@@ -1337,7 +1337,7 @@ class WorkspaceTests(unittest.TestCase):
                 source.write_text(original)
                 result = submit(retry)
                 self.assertEqual(result['status'], 'ready', result)
-                self.assertEqual(sent, [0, 1, 2, 3, 3, 4, 5, 6])
+                self.assertEqual(sent, [0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6])
                 self.assertEqual(len(result['proposal']['coverage']), 7)
                 self.assertEqual(result['proposal']['render_check']['status'], 'passed')
                 for i in range(7):
@@ -1434,8 +1434,8 @@ class WorkspaceTests(unittest.TestCase):
                 url = f'/api/implementation/{project}/jobs'
                 if resume:
                     self.assertEqual(result['reason'], 'result_unknown', result)
-                    self.assertEqual(result['completed'], 1)
-                    self.assertEqual([p['state'] for p in result['pages']], ['saved', 'unknown'])
+                    self.assertEqual(result['completed'], 0)
+                    self.assertEqual([p['state'] for p in result['pages']], ['staged', 'unknown'])
                     module.implementation_jobs.clear()
                     module.implementation_progress.clear()
                     def snapshot():
@@ -1443,7 +1443,7 @@ class WorkspaceTests(unittest.TestCase):
                     before = snapshot()
                     recovered = client.get(url).json()
                     self.assertEqual(snapshot(), before)
-                    self.assertEqual(recovered['completed'], 1)
+                    self.assertEqual(recovered['completed'], 0)
                     self.assertNotIn('edits', recovered)
                     self.assertEqual(client.post(url).status_code, 409)
                     retry = dict(previous_batch=recovered['batch_id'], confirm_unknown=True)
@@ -1453,13 +1453,13 @@ class WorkspaceTests(unittest.TestCase):
                         if result['status'] != 'running':
                             break
                         time.sleep(0.01)
-                    self.assertEqual([c[0] for c in calls], [page_ids['one']]*2 + [page_ids['two']]*2)
+                    self.assertEqual([c[0] for c in calls], [page_ids['one']]*2 + [page_ids['two'], page_ids['one'], page_ids['two']])
                     self.assertEqual(client.post(url, json=retry).status_code, 409)
                     self.assertEqual(client.post(url).status_code, 409)
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual([item["page_id"] for item in proposal["coverage"]], [page_ids["one"], page_ids["two"]])
-                expected = [page_ids['one']]*2 + [page_ids['two']] * (2 if resume else 1)
+                expected = [page_ids['one']] * (3 if resume else 2) + [page_ids['two']] * (2 if resume else 1)
                 self.assertEqual(sorted(call[0] for call in calls), sorted(expected))
                 self.assertEqual([call[2] for call in calls], [1]*len(expected))
                 self.assertNotIn("unrelated", proposal["diff"])
