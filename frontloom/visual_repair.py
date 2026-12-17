@@ -100,7 +100,8 @@ def improved(previous, candidate, targets):
 
 
 async def check(pid, key, root, project, designs, images, files, coverage, channel, progress, validate,
-                *, auto=True, previous=None, page_id=None, rules=(), checkpoint=None):
+                *, auto=True, previous=None, page_id=None, rules=(), checkpoint=None, reserve_correction=None,
+                correction_status=None):
     ids = list(images)
     baseline = {}
     rounds = (previous or {}).get('rounds', 0)
@@ -129,6 +130,10 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                 break
             if not page_id:
                 rounds += 1
+            if reserve_correction is not None and not reserve_correction():
+                if not page_id:
+                    rounds -= 1
+                break
             progress.update(stage='repairing', rounds=rounds, repairing=list(targets), manual=bool(page_id),
                             pages=report['pages'], completed=len(report['pages']), history=history[-8:])
             try:

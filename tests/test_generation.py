@@ -81,6 +81,39 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
         generation.Batch(path, plan, retry)
 
 
+
+
+def test_correction_budget_is_shared_and_resumed(tmp_path):
+    path = tmp_path / 'generation.json'
+    plan = tmp_path / 'plan.json'
+    pages = [dict(id='one', title='one')]
+    batch = generation.Batch(path, plan, app.ImplementationPlanInput())
+    batch.begin(pages, 'basis')
+    assert [batch.reserve_correction() for _ in range(3)] == [True, True, False]
+    assert generation.status(path, plan)['correction_requests_remaining'] == 0
+    batch.lock.close()
+
+    resumed = generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=batch.id))
+    try:
+        resumed.begin(pages, 'basis')
+        assert resumed.reserve_correction() is False
+        assert generation.status(path, plan)['correction_requests_used'] == 2
+    finally:
+        resumed.lock.close()
+
+
+def test_correction_budget_disabled_when_auto_repair_is_off(tmp_path):
+    path = tmp_path / 'generation.json'
+    plan = tmp_path / 'plan.json'
+    batch = generation.Batch(path, plan, app.ImplementationPlanInput(auto_repair=False))
+    try:
+        batch.begin([dict(id='one', title='one')], 'basis')
+        assert batch.reserve_correction() is False
+        assert generation.status(path, plan)['correction_requests_used'] == 0
+    finally:
+        batch.lock.close()
+
+
 def test_sealed_independent_page_survives_interruption_but_not_legacy_or_tampering(tmp_path):
     path, plan = tmp_path/'generation.json', tmp_path/'plan.json'
     pages = [dict(id=str(i), title=str(i)) for i in range(3)]
@@ -106,6 +139,7 @@ def test_sealed_independent_page_survives_interruption_but_not_legacy_or_tamperi
         assert generation.public(retry.data)['completed'] == 0
     finally:
         retry.lock.close()
+
 
 
 def test_save_failure_never_advances_progress(tmp_path, monkeypatch):

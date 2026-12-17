@@ -3587,6 +3587,23 @@ async def logged_implementation_plan(
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
     batch = generation.current.get()
+    correction_state = {'remaining': generation.CORRECTION_LIMIT}
+
+    def reserve_correction():
+        if batch:
+            return batch.reserve_correction()
+        if not auto_repair or correction_state['remaining'] <= 0:
+            return False
+        correction_state['remaining'] -= 1
+        return True
+
+    def correction_status():
+        if batch:
+            used = batch.data.get('correction_requests_used', 0)
+            return used, max(0, generation.CORRECTION_LIMIT - used)
+        used = generation.CORRECTION_LIMIT - correction_state['remaining']
+        return used, correction_state['remaining']
+
     task_id = batch.id if batch else implementation_task_context.get() or uuid4().hex
     implementation_task_context.set(task_id)
     implementation_page_context.set(None)
@@ -3632,7 +3649,7 @@ async def logged_implementation_plan(
                 "Do not introduce broad descendant selectors, :has(), display: contents, zero-width/empty grid columns, or spacer/placeholder elements to position content. Build with explicit semantic containers and real content; use responsive grid/flex rules that collapse cleanly at narrow widths. Keep every column tied to visible content and avoid fixed empty tracks. "
                 "编辑 HTML 前核对 protected_dom_anchors：保留现有功能节点及其 id、事件绑定、data-* 属性和选择器/业务依赖的原值。"
                 "尤其保留提示节点及其 data-en、data-placeholder-en 等翻译属性、非空译文和语言切换结构；不要用 SVG 或新文案替换、移动或删除这些节点。装饰插图放在翻译节点外。"
-                "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。直接从页面唯一根节点定位具体子元素。"
+                "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。导航、导航轨道及其标题不得因视觉修复被隐藏；若命中 setup-route-rail 或导航相关 display:none，只允许定向移除该新增隐藏或恢复原导航，并对全部阶段完整复检，不得放行或笼统重试 scope。直接从页面唯一根节点定位具体子元素。"
                 "主列和副列均不要混用百分比、rem、clamp 与弹性网格轨道，尤其不要使用 minmax(0, 1fr) minmax(220px, 25%)。优先保留安全的现有分栏，需调整时用 min-width: 0、可换行 flex 或 minmax(0, 1fr) 单列，窄屏堆叠，隐藏侧栏不留占位。"
                 "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
                 "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
@@ -3673,7 +3690,7 @@ async def logged_implementation_plan(
             page_coverage = None
             page_edits = None
             model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
-            for attempt in range(2):
+            for attempt in range(2 if auto_repair else 1):
                 implementation_attempt.set(attempt + 1)
                 with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
                               page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
@@ -3717,10 +3734,13 @@ async def logged_implementation_plan(
                         raise UnsafePresentation(422, '检测到运行时样式注入，已拦截。') from exc
                     except UnsafePresentation as exc:
                         # 可纠正的局部显隐/侧栏风险进入既有的唯一修复轮；其余安全禁项仍立即拦截。
-                        if getattr(exc, 'reason', None) not in {'local_visibility', 'side_track'} or attempt == 1:
+                        if getattr(exc, 'reason', None) not in {'local_visibility', 'side_track'} or attempt == 1 or not auto_repair:
                             raise
                         last_error = str(exc.detail)
-                        retry_summary = f"安全检查拦截了局部布局：{last_error[:400]}；保留原显隐条件并改用可收缩布局，然后重新校验。"
+                        if 'setup-route-rail' in last_error or '导航' in last_error:
+                            retry_summary = f"导航显隐校验拦截：{last_error[:400]}；仅定向恢复原导航并保留其阶段条件，然后对所有阶段完整复检，不得隐藏导航或放行未知 scope。"
+                        else:
+                            retry_summary = f"安全检查拦截了局部布局：{last_error[:400]}；保留原显隐条件并改用可收缩布局，然后重新校验。"
                     except HTTPException as exc:
                         if "upstream relay returned http" in str(exc.detail).lower():
                             raise HTTPException(422, "文本模型拒绝本次请求，请检查模型设置或减少选中页面。") from exc
@@ -3744,6 +3764,8 @@ async def logged_implementation_plan(
                 if attempt == 1:
                     # Internal diagnostic for the generation run; the job boundary maps it to fixed advice.
                     raise HTTPException(502, f"页面「{page['title']}」经过 2 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
+                if not reserve_correction():
+                    raise HTTPException(502, f"页面「{page['title']}」的纠正请求额度已用尽，未写入任何文件。")
                 # Keep retry context compact: never re-inject 30 KB of rejected JSON into history.
                 messages = [
                     *base_messages,
@@ -4096,7 +4118,10 @@ async def logged_implementation_plan(
 
     files, report = await visual_repair.check(project_id, key, root, project, designs, page_images, files,
                                              coverage_report, text_channel, implementation_progress[key],
-                                             validate_candidate, auto=auto_repair, rules=rules, checkpoint=checkpoint)
+                                             validate_candidate, auto=auto_repair, rules=rules, checkpoint=checkpoint,
+                                             reserve_correction=reserve_correction, correction_status=correction_status)
+    used, remaining = correction_status()
+    report = dict(report, correction_requests_used=used, correction_requests_remaining=remaining)
     if asyncio.current_task().cancelling() or implementation_progress[key].get('status') in ('stopping', 'cancelled'):
         raise asyncio.CancelledError
     visual_gate.require_states(report, rules, files)
@@ -4297,9 +4322,21 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
                                                    source_context=context, defer_visibility=True)
 
                 rules = validate(plan['files']).get('visibility', ())
+                initial_used = previous.get('correction_requests_used', 0)
+                manual_budget = {'remaining': max(0, generation.CORRECTION_LIMIT - initial_used)}
+
+                def reserve_manual_correction():
+                    if manual_budget['remaining'] <= 0:
+                        return False
+                    manual_budget['remaining'] -= 1
+                    return True
+
                 files, report = await visual_repair.check(project_id, key, root, project, designs, images,
                     plan['files'], plan['coverage'], text_channel, progress, validate, auto=previous.get('auto_repair', True),
-                    previous=previous, page_id=payload.page_id, rules=rules)
+                    previous=previous, page_id=payload.page_id, rules=rules,
+                    reserve_correction=reserve_manual_correction)
+                report['correction_requests_used'] = generation.CORRECTION_LIMIT - manual_budget['remaining']
+                report['correction_requests_remaining'] = manual_budget['remaining']
                 visual_gate.require_states(report, rules, files)
                 if progress['status'] != 'running' or asyncio.current_task().cancelling():
                     raise asyncio.CancelledError

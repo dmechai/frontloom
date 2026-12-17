@@ -12,6 +12,7 @@ from . import job_history, project_storage
 
 current = ContextVar('generation', default=None)
 UNKNOWN = '响应超时或连接中断，未收到完整结果。上游结果未知，未自动重发。'
+CORRECTION_LIMIT = 2
 
 
 def digest(value):
@@ -56,6 +57,8 @@ def public(data, active=False):
     unknown = any(p['state'] == 'unknown' for p in pages)
     return dict(batch_id=data['id'], pages=pages, completed=len(verified), total=len(pages),
                 shared_file_policy=data['policy'], auto_repair=data['auto'], uncertain=unknown,
+                correction_requests_used=data.get('correction_requests_used', 0),
+                correction_requests_remaining=max(0, CORRECTION_LIMIT - data.get('correction_requests_used', 0)),
                 **({'reason': 'result_unknown', 'detail': UNKNOWN} if unknown else {}))
 
 
@@ -129,11 +132,12 @@ class Batch:
             raise HTTPException(409, '源码已变化或生成依据不一致，不能续跑。')
         data = dict(id=self.id, owner=digest(str(self.plan)), basis=basis,
                     previous=self.options.previous_batch, policy=self.options.shared_file_policy,
-                    auto=self.options.auto_repair, entries=[], pages=[
+                    auto=self.options.auto_repair, correction_requests_used=0, entries=[], pages=[
                         dict(id=p['id'], title=p['title'], state='queued') for p in pages])
         if self.previous:
             data['pages'] = public(self.previous)['pages']
             data['entries'] = list(verified_entries(self.previous))
+            data['correction_requests_used'] = self.previous.get('correction_requests_used', 0)
         self.save(data)
         job_history.save(job_history.code_file(self.plan), self.id, 'running')
 
@@ -142,6 +146,13 @@ class Batch:
             raise HTTPException(409, '批次已结束。')
         project_storage.atomic_text(self.path, json.dumps(data))
         self.data = data
+
+    def reserve_correction(self):
+        used = self.data.get('correction_requests_used', 0)
+        if not self.options.auto_repair or used >= CORRECTION_LIMIT:
+            return False
+        self.save(dict(self.data, correction_requests_used=used + 1))
+        return True
 
     def mark(self, index, state):
         pages = list(self.data['pages'])
