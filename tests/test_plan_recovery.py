@@ -7,7 +7,9 @@ from PIL import Image
 from frontloom import app as module
 
 
-def test_plan_endpoint_passes_page_subset_and_shared_file_policy(monkeypatch):
+def test_plan_endpoint_passes_page_subset_and_shared_file_policy(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, 'workspace_data', lambda: tmp_path)
+    monkeypatch.setattr(module, 'implementation_project', lambda *a, **kw: None)
     captured = {}
 
     async def generate(project_id, text_channel, **options):
@@ -24,7 +26,7 @@ def test_plan_endpoint_passes_page_subset_and_shared_file_policy(monkeypatch):
     assert result == {"status": "ready"}
     assert captured == {
         "project_id": "project", "channel": ("text",),
-        "options": {"page_ids": ["two"], "shared_file_policy": "page_only"},
+        "options": {"page_ids": ["two"], "shared_file_policy": "page_only", "auto_repair": True},
     }
 
 

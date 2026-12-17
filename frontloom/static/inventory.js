@@ -1,4 +1,4 @@
-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=128';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=129';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();

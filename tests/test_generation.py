@@ -1,0 +1,97 @@
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from frontloom import app, generation, relay
+
+
+@pytest.mark.parametrize('failure', [httpx.Response(408), httpx.Response(524), httpx.ReadTimeout('late'),
+                                     httpx.ReadError('lost'), relay.RelayStreamInterrupted('partial')])
+def test_no_transport_or_stream_replay_in_generation(monkeypatch, failure):
+    send = AsyncMock(return_value=failure, side_effect=failure if isinstance(failure, Exception) else None)
+    monkeypatch.setattr(app, 'relay_request', send)
+    token = generation.current.set(object())
+    try:
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(relay.chat_with_channel([{'role': 'user', 'content': 'test'}],
+                                                ('https://relay.invalid/v1', 'test', 'mock', 'openai')))
+        assert caught.value.detail == generation.UNKNOWN
+        send.assert_awaited_once()
+    finally:
+        generation.current.reset(token)
+
+
+def test_disconnect_after_only_heartbeat():
+    token = generation.current.set(object())
+    try:
+        parser = relay.RelayEventText('openai')
+        parser.feed(': keepalive')
+        with pytest.raises(relay.RelayStreamInterrupted):
+            parser.text()
+    finally:
+        generation.current.reset(token)
+
+
+def test_project_lock_process_loss_and_stale_attempt(tmp_path):
+    path = tmp_path / 'generation.json'
+    plan = tmp_path / 'browser' / 'implementation.json'
+    other = tmp_path / 'other' / 'implementation.json'
+    options = app.ImplementationPlanInput()
+    pages = [dict(id=str(i), title=str(i)) for i in range(7)]
+    assert generation.status(path, plan) == {} and not list(tmp_path.iterdir())
+    batch = generation.Batch(path, plan, options)
+    batch.begin(pages, 'original')
+    for index in range(3):
+        batch.mark(index, 'sending')
+    batch.mark(0, 'saved', {'index': 0})
+    assert generation.status(path, plan)['status'] == 'running'
+    assert not generation.status(path, other)
+    for target in (plan, other):
+        with pytest.raises(HTTPException):
+            generation.Batch(path, target, options)
+    batch.lock.close()  # 模拟进程退出，未执行 finish。
+    before = path.stat().st_mtime_ns, path.read_bytes()
+    state = generation.status(path, plan)
+    assert state['status'] == 'interrupted'
+    assert state['completed'] == 1
+    assert [p['state'] for p in state['pages']] == ['saved', 'unknown', 'unknown'] + ['queued']*4
+    generation.job_history.code_file(plan).unlink()
+    assert generation.status(path, plan) == state  # 会话索引丢失，检查点仍有效。
+    retry = app.ImplementationPlanInput(previous_batch=batch.id, confirm_unknown=True)
+    with pytest.raises(HTTPException):
+        generation.Batch(path, other, retry)
+    next_batch = generation.Batch(path, plan, retry)
+    try:
+        with pytest.raises(HTTPException):
+            next_batch.begin(pages, 'changed')
+        assert (path.stat().st_mtime_ns, path.read_bytes()) == before
+        next_batch.begin(pages, 'original')
+        with pytest.raises(HTTPException):
+            batch.mark(1, 'saved', {'index': 1})
+        assert json.loads(path.read_bytes())['id'] == next_batch.id
+    finally:
+        next_batch.lock.close()
+    with pytest.raises(HTTPException):
+        generation.Batch(path, plan, retry)
+
+
+def test_save_failure_never_advances_progress(tmp_path, monkeypatch):
+    path = tmp_path / 'generation.json'
+    plan = tmp_path / 'implementation.json'
+    batch = generation.Batch(path, plan, app.ImplementationPlanInput())
+    try:
+        batch.begin([dict(id='one', title='one')], 'basis')
+        batch.mark(0, 'checking')
+        def fail(*args):
+            raise OSError('no space')
+        monkeypatch.setattr(generation.project_storage, 'atomic_text', fail)
+        with pytest.raises(OSError):
+            batch.mark(0, 'saved', {'index': 0})
+        assert not batch.data['entries']
+        assert generation.status(path, plan)['completed'] == 0
+    finally:
+        batch.lock.close()

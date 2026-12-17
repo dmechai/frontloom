@@ -12,7 +12,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlparse
 import httpx
 from fastapi import HTTPException, Request
-from . import run_logs
+from . import generation, run_logs
 
 # 在调用时读取应用绑定，保留运行时替换的配置、上下文与回调。
 
@@ -323,7 +323,7 @@ class RelayEventText:
                 self.chunks.append(choice.get("delta", {}).get("content") or "")
 
     def text(self, *, require_completion: bool = True) -> str:
-        if require_completion and any(self.chunks) and not self.finished:
+        if not self.finished and (generation.current.get() or (require_completion and any(self.chunks))):
             raise RelayStreamInterrupted("收到部分内容后，数据流提前结束。")
         return "".join(self.chunks)
 
@@ -354,6 +354,8 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
                                            raw_transport_errors=True, stream_protocol=stream_protocol)
             if implementation_task_context.get():
                 implementation_log("model_http_response", http_status=response.status_code, retry_count=attempt)
+            if response.status_code == 408 and generation.current.get():
+                raise HTTPException(504, generation.UNKNOWN)
             if response.status_code in {502, 503, 504, 524}:
                 check_relay_response(response)
             if protocol != "openai":
@@ -375,6 +377,8 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
             if exc.status_code not in {502, 503, 504}:
                 raise
             last_error = exc
+        if generation.current.get():
+            raise HTTPException(504, generation.UNKNOWN) from last_error
         if attempt < 1:
             delay = 1.5 * (attempt + 1)
             if implementation_task_context.get():
@@ -451,7 +455,7 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
             ]
     response_protocol = protocol
     # The upstream relay already retries; bound additional stream replays here.
-    max_stream_retries = 1
+    max_stream_retries = 0 if generation.current.get() else 1
     for stream_attempt in range(max_stream_retries + 1):
         implementation_end_reason.set(None)
         try:
@@ -491,6 +495,8 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
                 return text
             raise HTTPException(502, "Text relay returned no usable text.")
         except (RelayStreamInterrupted, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            if generation.current.get():
+                raise HTTPException(504, generation.UNKNOWN) from exc
             if stream_attempt == max_stream_retries:
                 detail = exc.detail if isinstance(exc, RelayStreamInterrupted) else "读取上游数据流时连接中断。"
                 raise HTTPException(502, f"模型生成中断，已重试 {stream_attempt} 次。{detail}") from (exc.__cause__ or exc)

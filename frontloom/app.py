@@ -27,7 +27,7 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
 
-from . import deployment, jobs, project_storage, job_history, render_gate, visual_gate, visual_repair, write_recovery
+from . import generation, deployment, jobs, project_storage, job_history, render_gate, visual_gate, visual_repair, write_recovery
 from .deployment import ApplyImplementationInput, deployment_recipe, deployment_status, request_deployment
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -313,6 +313,10 @@ class GenerateInput(BaseModel):
 
 
 class ImplementationPlanInput(BaseModel):
+    previous_batch: str | None = None
+    confirm_unknown: bool = False
+    restart: bool = False
+    replace_token: str | None = None
     auto_repair: bool = True
     page_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     shared_file_policy: Literal["include_shared", "page_only"] = "include_shared"
@@ -597,6 +601,8 @@ def has_active_plan_job(project_id: str) -> bool:
 def has_active_implementation_job(project_id: str) -> bool:
     ws_dir = workspace_data()
     if any(k[0] == ws_dir and k[1] == project_id and not task.done() for k, task in implementation_jobs.items()):
+        return True
+    if generation.busy(generation_file(project_id)):
         return True
     progress = implementation_progress.get(implementation_plan_file(project_id)) or {}
     return progress.get("status") in {"writing", "stopping"}
@@ -3448,6 +3454,28 @@ async def gather_plan_pages(awaitables):
         raise
 
 
+def generation_file(project_id):
+    return workspace_data() / 'projects' / project_id / 'generation.json'
+
+
+def start_batch(project_id, options, text_channel, *, direct=False):
+    plan = implementation_plan_file(project_id)
+    batch = generation.Batch(generation_file(project_id), plan, options)
+    token = generation.current.set(batch)
+    try:
+        implementation_progress[plan] = dict(status='running', stage='starting', completed=0,
+                                             total=len(options.page_ids or []), task_id=batch.id)
+        work = (generate_implementation_plan(project_id, text_channel, page_ids=options.page_ids,
+                    shared_file_policy=options.shared_file_policy, auto_repair=options.auto_repair)
+                if direct else run_implementation_job(project_id, text_channel, batch.id, options.page_ids,
+                                                       options.shared_file_policy, options.auto_repair))
+        task = jobs.start(implementation_jobs, implementation_job_key(project_id), work)
+        task.add_done_callback(batch.finish)
+        return task
+    finally:
+        generation.current.reset(token)
+
+
 @app.post("/api/implementation/{project_id}/plan")
 async def plan_implementation(
     project_id: str, request: Request, payload: ImplementationPlanInput | None = None,
@@ -3456,12 +3484,8 @@ async def plan_implementation(
     key = implementation_job_key(project_id)
     if jobs.active(implementation_jobs, key) or implementation_progress.get(implementation_plan_file(project_id), {}).get('status') == 'stopping':
         raise HTTPException(409, '已有检查正在进行，请查看当前进度。')
-    plan_key = implementation_plan_file(project_id)
-    implementation_progress[plan_key] = dict(status='running', stage='starting', completed=0, total=0)
-    task = jobs.start(implementation_jobs, key, generate_implementation_plan(
-        project_id, channel(request, 'text'), page_ids=options.page_ids,
-        shared_file_policy=options.shared_file_policy, **({} if options.auto_repair else {'auto_repair': False}),
-    ))
+    implementation_project(project_id, require_write=False, page_ids=options.page_ids)
+    task = start_batch(project_id, options, channel(request, 'text'), direct=True)
     try:
         return await task
     except asyncio.CancelledError:
@@ -3553,7 +3577,8 @@ async def logged_implementation_plan(
     file_first_touch: dict[str, tuple[int, int]] = {}
     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
     key = implementation_plan_file(project_id)
-    task_id = implementation_task_context.get() or uuid4().hex
+    batch = generation.current.get()
+    task_id = batch.id if batch else implementation_task_context.get() or uuid4().hex
     implementation_task_context.set(task_id)
     implementation_page_context.set(None)
     plan_started = time.monotonic()
@@ -3647,7 +3672,11 @@ async def logged_implementation_plan(
                         async with asyncio.timeout_at(model_deadline):
                             if asyncio.get_running_loop().time() >= model_deadline:
                                 raise TimeoutError
+                            if batch:
+                                batch.mark(index, 'sending')
                             result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                            if batch:
+                                batch.mark(index, 'checking')
                     except TimeoutError as exc:
                         implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))
                         raise HTTPException(504, f"页面「{page['title']}」的文本模型响应超时。请重试，或在模型设置中换用响应更快的模型。") from exc
@@ -3751,6 +3780,14 @@ async def logged_implementation_plan(
                             updated_at=datetime.now(timezone.utc).isoformat(),
                         )
                 return result
+            except HTTPException as exc:
+                if batch:
+                    uncertain = (batch.data['pages'][index]['state'] == 'sending' and
+                                 (exc.status_code in (504, 524) or exc.detail == generation.UNKNOWN))
+                    batch.mark(index, 'unknown' if uncertain else 'failed')
+                    if uncertain:
+                        raise HTTPException(504, generation.UNKNOWN) from exc
+                raise
             finally:
                 async with progress_lock:
                     active_pages.discard(page["id"])
@@ -3775,8 +3812,30 @@ async def logged_implementation_plan(
         for i, children in dag_edges.items() for j in children
     ]
     in_degree = {i: len(dag_deps[i]) for i in range(len(pages))}
+    if batch:
+        basis = generation.digest([source_version, source_hashes, str(root), pages, designs, page_images,
+                                   analysis, shared_context, paths_by_page, shared_file_policy, auto_repair,
+                                   text_channel[0], text_channel[2:]])
+        batch.begin(pages, basis)
+        for entry in batch.data['entries']:
+            idx = entry['index']
+            if (in_degree[idx] or idx in coverage_by_index or entry['coverage']['page_id'] != pages[idx]['id']
+                    or any(edit['path'] not in paths_by_page[pages[idx]['id']] for edit in entry['edits'])):
+                raise HTTPException(409, '暂存页依赖已变化。')
+            merge_page_edits_transactionally(
+                entry['edits'], root=root, source_hashes=source_hashes, full_sources=full_sources,
+                full_originals=full_originals, staged=staged, modified_spans=modified_spans,
+                span_offsets=entry['offsets'], check_original_overlap=not entry['rebased'],
+                page_index=idx, full_bases=full_bases, staged_appends=staged_appends, parse_cache=parse_cache)
+            for order, name in enumerate(entry['files']):
+                file_first_touch[name] = min(file_first_touch.get(name, (idx, order)), (idx, order))
+            coverage_by_index[idx] = entry['coverage']
+            for succ in dag_edges[idx]:
+                in_degree[succ] -= 1
+        generated_count = len(coverage_by_index)
+        implementation_progress[key].update(completed=generated_count, generated=generated_count)
     ready_queue = sorted(
-        (i for i in range(len(pages)) if in_degree[i] == 0),
+        (i for i in range(len(pages)) if in_degree[i] == 0 and i not in coverage_by_index),
         key=lambda node: (-downstream_depth[node], node),
     )
     implementation_log(
@@ -3795,7 +3854,7 @@ async def logged_implementation_plan(
     all_spawned: set[asyncio.Task] = set()
     first_error: BaseException | None = None
     error_event = asyncio.Event()
-    completed_count = 0
+    completed_count = len(coverage_by_index)
 
     def _on_node_done(done_task: asyncio.Task) -> None:
         nonlocal first_error
@@ -3842,6 +3901,7 @@ async def logged_implementation_plan(
                 page = pages[idx]
                 design = designs[idx]
                 page_changes, page_coverage, page_edits, attempt, elapsed_page = task.result()
+                rebased = False
                 try:
                     merge_page_edits_transactionally(
                         page_edits,
@@ -3858,6 +3918,7 @@ async def logged_implementation_plan(
                         parse_cache=parse_cache,
                     )
                 except MergeConflictError as conflict:
+                    rebased = True
                     implementation_log(
                         "page_merge_conflict",
                         page_id=page["id"],
@@ -3931,6 +3992,10 @@ async def logged_implementation_plan(
                     "conflicts": page_coverage.get("conflicts", []),
                 }
 
+                if batch:
+                    batch.mark(idx, 'saved', dict(index=idx, edits=page_edits, offsets=span_offsets,
+                                                  rebased=rebased, files=list(page_changes),
+                                                  coverage=coverage_by_index[idx]))
                 implementation_page_context.set(None)
                 completed_count += 1
                 prior_durations = implementation_progress[key].get("durations", [])
@@ -4013,6 +4078,8 @@ async def logged_implementation_plan(
     token = uuid4().hex
     with implementation_lock:
         plan_path = implementation_plan_file(project_id)
+        if batch and (batch.lock.closed or job_history.read(job_history.code_file(plan_path)).get('id') != batch.id):
+            raise HTTPException(409, '批次已变化，请查询后台任务。')
         plan_path.parent.mkdir(parents=True, exist_ok=True)
         with run_logs.measure('write_ms'):
             project_storage.atomic_text(plan_path, json.dumps({
@@ -4044,6 +4111,8 @@ async def logged_implementation_plan(
 
 
 def implementation_error_advice(detail: str) -> str:
+    if detail == generation.UNKNOWN:
+        return detail
     lowered = detail.lower()
     if '超时' in detail or any(term in lowered for term in ('timed out', 'timeout', '524')):
         return '文本模型响应超时，请稍后重试或换用可用的模型。'
@@ -4084,30 +4153,13 @@ async def start_implementation_job(
     if has_active_page_brief_jobs(project_id):
         raise HTTPException(409, "页面简报正在生成中，请等待完成后再生成实现方案。")
     options = payload or ImplementationPlanInput()
-    project, _, designs = implementation_project(project_id, require_write=False, page_ids=options.page_ids)
+    implementation_project(project_id, require_write=False, page_ids=options.page_ids)
     key = implementation_job_key(project_id)
     plan_key = implementation_plan_file(project_id)
     if implementation_progress.get(plan_key, {}).get('status') == 'stopping':
         raise HTTPException(409, '正在停止上一次检查。')
     if not jobs.active(implementation_jobs, key):
-        text_channel = channel(request, "text")
-        pages = [page for page in project["pages"] if page["id"] in {item["page_id"] for item in designs}]
-        implementation_progress[plan_key] = {
-            "status": "running", "completed": 0, "total": len(pages),
-            "page": pages[0]["title"] if pages else "", "stage": "starting", "durations": [], "started_at": time.time(), "eta_seconds": None,
-        }
-        task_id = uuid4().hex
-        history = job_history.code_file(plan_key)
-        job_history.save(history, task_id, 'running')
-        task = jobs.start(implementation_jobs, key, run_implementation_job(
-            project_id, text_channel, task_id, options.page_ids, options.shared_file_policy, options.auto_repair,
-        ))
-
-        def finish(done):
-            if job_history.read(history) == {'id': task_id, 'status': 'running'}:
-                status = 'cancelled' if done.cancelled() else 'failed' if done.exception() else done.result()['status']
-                job_history.save(history, task_id, status)
-        task.add_done_callback(finish)
+        start_batch(project_id, options, channel(request, 'text'))
     return {"status": "running"}
 
 
@@ -4130,7 +4182,17 @@ async def run_implementation_job(
                 'source_state': 'unchanged', 'preview_state': 'unchanged'}
     except HTTPException as exc:
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
-        return {"status": "failed", "detail": implementation_error_advice(str(exc.detail))}
+        detail = str(exc.detail)
+        batch = generation.current.get()
+        if batch and batch.previous and not batch.data and exc.status_code == 409:
+            return {'status': 'failed', 'reason': 'basis_changed', 'detail': '生成依据不一致，未续跑，原进度已保留。'}
+        if 'no usable text' in detail or 'unreadable event stream' in detail:
+            return {'status': 'failed', 'reason': 'format', 'detail': '未收到可用的方案正文。'}
+        if 'upstream relay returned HTTP 4' in detail:
+            return {'status': 'failed', 'reason': 'model', 'detail': implementation_error_advice(detail)}
+        return {"status": "failed", "detail": implementation_error_advice(detail)}
+    except OSError:
+        return {'status': 'failed', 'reason': 'storage', 'detail': '无法保存写码进度，请核对存储空间和权限。'}
     except Exception:
         logging.getLogger(__name__).exception("Implementation generation failed")
         return {"status": "failed", "detail": "方案生成未完成，请稍后重试或联系管理员。"}
@@ -4169,7 +4231,7 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
     project_record(project_id)
     key = implementation_plan_file(project_id)
     job_key = implementation_job_key(project_id)
-    if jobs.active(implementation_jobs, job_key) or implementation_progress.get(key, {}).get('status') == 'stopping':
+    if jobs.active(implementation_jobs, job_key) or generation.busy(generation_file(project_id)) or implementation_progress.get(key, {}).get('status') == 'stopping':
         raise HTTPException(409, '本批仍在检查，请等待结果。')
     plan = job_history.read(key)
     previous = plan.get('render_check') or {}
@@ -4246,7 +4308,10 @@ async def cancel_implementation_job(project_id: str) -> dict[str, str | int]:
     progress.update(status="stopping", stage="stopping")
     await jobs.cancel_and_wait(task)
     progress.update(status="cancelled", stage="cancelled")
-    job_history.save(job_history.code_file(key), progress.get('task_id') or uuid4().hex, 'cancelled')
+    # 批次回调在释放项目锁前登记停止；不在释放后覆盖下一批的记录。
+    history = job_history.code_file(key)
+    if job_history.read(history) == {'id': progress.get('task_id'), 'status': 'running'}:
+        job_history.save(history, progress['task_id'], 'cancelled')
     implementation_log("generation_job_cancelled", stage="cancelled", completed=progress.get("completed", 0), total=progress.get("total", 0))
     return {'status': 'cancelled', 'completed': progress.get('completed', 0), 'total': progress.get('total', 0)}
 
@@ -4313,7 +4378,15 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
     progress = implementation_progress.get(implementation_plan_file(project_id), {})
     if progress.get('status') in {'writing', 'complete', 'write_failed', 'partial_failure', 'restored'}:
         return {k: v for k, v in progress.items() if k not in ('recovery_backups', 'recovery_hashes')}
+    saved = await asyncio.to_thread(generation.status, generation_file(project_id), implementation_plan_file(project_id))
     task = implementation_jobs.get(implementation_job_key(project_id))
+    if saved and (task is None or task.done()):
+        if task and not task.cancelled() and not task.exception() and task.result().get('status') == 'failed':
+            failure = task.result()
+            if failure.get('reason') in ('basis_changed', 'storage'):
+                return {**saved, **failure}
+            return {**failure, **saved}
+        return saved
     if task is None:
         result = await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))
         if isinstance(result, dict) and result.get("status") == "ready":
@@ -4330,7 +4403,9 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
         if isinstance(result, dict) and result.get("status") == "ready":
             result = await asyncio.to_thread(verify_recovered_proposal, project_id, result)
         return result
-    state = dict(progress or {"status": "running"})
+    if saved.get('batch_id') != progress.get('task_id'):
+        saved = {}
+    state = {**saved, **(progress or {"status": "running"})}
     state.setdefault("status", "running")
     state["alive"] = True
     state["heartbeat_at"] = datetime.now(timezone.utc).isoformat()

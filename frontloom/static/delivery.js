@@ -1,12 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views} from './core.js?v=128';
-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=128';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=128';
+  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=129';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=129';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=129';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=128';
-import {reviewBriefVersion} from './review.js?v=128';
+  renderArtifacts} from './design.js?v=129';
+import {reviewBriefVersion} from './review.js?v=129';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -295,7 +295,7 @@ function renderImplementationPlan(proposal, facts) {
   $('planGenerate').setAttribute('aria-disabled', String(Boolean(next)));
   $('planGenerate').setAttribute('aria-busy', String(generatingPlan));
   $('planCommand').dataset.state = next ? 'waiting' : 'ready';
-  $('planCheckJob').hidden = issue?.kind !== 'unknown';
+  $('planCheckJob').hidden = !['unknown', 'result_unknown'].includes(issue?.kind) && !issue?.batch;
   $('planCheckJob').setAttribute('aria-disabled', String(working));
   const unverified = proposal && verdict(proposal.render_check) === 'unverified';
   $('planModelSettings').hidden = !unverified && textReady && issue?.kind !== 'model';
@@ -303,7 +303,7 @@ function renderImplementationPlan(proposal, facts) {
   renderCheck(proposal, working, repairPage, keepOriginal);
   $('planGenerate').disabled = !!next;
   implementationText('planCommandHelp', next || (ws.project.writable === true && !facts.records.get(pages[0]?.id)?.reasons?.includes('read_only') ? tr('写入前可选看差异，需另行确认。', 'Diff optional. Writing requires confirmation.') : tr('只读项目可生成和导出方案，不可写回。', 'Read only: generate and export only.')));
-  implementationText('planGenerate', generatingPlan ? tr('正在生成代码方案…', 'Generating proposal…') : issue ? tr('重试生成代码方案', 'Retry proposal generation') : proposal ? tr('重新生成代码方案', 'Regenerate proposal') : tr('生成代码方案', 'Generate code proposal'));
+  implementationText('planGenerate', generatingPlan ? tr('正在生成代码方案…', 'Generating proposal…') : issue?.batch ? tr('核对并继续', 'Review and continue') : issue ? tr('重试生成代码方案', 'Retry proposal generation') : proposal ? tr('重新生成代码方案', 'Regenerate proposal') : tr('生成代码方案', 'Generate code proposal'));
   implementationText('planError', issue ? implementationPlanError(issue.kind) : '');
   updateImplementationPlanTask(proposal);
   $('planResult').hidden = !proposal || generatingPlan;
@@ -333,6 +333,14 @@ function updateImplementationPlanTask(proposal) {
       : proposal && !ws.implementationGenerationIssue ? tr('方案已生成，可查看代码差异。', 'Proposal generated. The code diff is available.') : '');
 }
 
+function pageProgress(batch) {
+  if (!batch?.pages?.length) return '';
+  const names = {queued:tr('未开始','Queued'), sending:tr('等待响应','Waiting'), checking:tr('校验中','Checking'),
+    saved:tr('已暂存','Saved'), unknown:tr('结果未知','Unknown'), failed:tr('未通过','Rejected')};
+  const pages = batch.pages.map(p => `${p.title}：${names[p.state] || '—'}`).join(' · ');
+  return ` ${tr('批次','Batch')} ${batch.batch_id.slice(0,8)} · ${tr('已暂存','Saved')} ${batch.completed}/${batch.total} · ${pages}`;
+}
+
 function implementationPlanError(kind, pageId = ws.implementationGenerationIssue?.pageId) {
   const base = {
     local_visibility: tr('无法确认局部显隐改动只缩小了原有范围，已停止生成，未写入源码。请保留原有显隐条件后重新生成。', 'The visibility change could not be verified as narrower. Nothing was written. Preserve existing conditions and regenerate.'),
@@ -342,17 +350,21 @@ function implementationPlanError(kind, pageId = ws.implementationGenerationIssue
     legacy_plan: tr('保留有旧版方案，但缺少差异或校验记录，请重新生成。','Legacy proposal lacks review data. Regenerate it.'),
     complete: tr('上次写回已完成，请验证项目。','Last write completed. Verify the project.'),
     write_interrupted: tr('写回结果不明，请逐文件核对后再操作。','Write result uncertain. Check files first.'),
-    cancelled: tr('已停止，可重新生成。','Stopped. You can regenerate.'),
+    other_session: tr('其他会话有未结束的写码批次，请回原会话核对。','Check the unfinished batch in the original session.'),
+    basis_changed: tr('源码、确认稿、模型或生成范围已变化，未续跑。原进度已保留，请恢复原条件或明确放弃暂存。','Inputs changed. Progress kept. Restore the original inputs or explicitly restart.'),
+    result_unknown: tr('未收到完整响应，上游结果未知。没有自动重发。请先核对用量，再决定是否发起新尝试。','No complete response. Upstream result unknown; no automatic retry. Check usage first.'),
+    storage: tr('无法保存进度，请核对存储空间和权限。','Cannot save progress. Check storage and permissions.'),
+    cancelled: tr('本地已停止，不代表上游已撤销。','Stopped locally. Upstream cancellation is not guaranteed.'),
     unknown: tr('连续多次未能连接到后台服务，任务可能仍在后台运行。请先点击「查询后台任务」确认或恢复；已选范围仍保留。', 'Could not reach the background service after several retries; the task may still be running. Check background task status first. Your selected scope is kept.'),
     material: tr('生成依据已变更或无法访问。请从接入或材料来源重新核对，再重试。', 'An input changed or could not be accessed. Recheck Setup and the input views, then retry.'),
     validation: tr('代码方案未通过校验，请核对源码和确认稿后重新生成。', 'Check the source and approved designs, then regenerate.'),
-    model: tr('文本模型未能处理生成请求。请核对渠道和图片输入能力后重试。', 'The text model could not process the request. Check its channel and image-input support, then retry.'),
+    model: tr('文本模型未能处理请求，请核对渠道或服务状态。', 'Check the text model channel or service status.'),
     format: tr('服务返回的方案无法读取。请稍后重新生成；已有方案仍可查看。', 'The returned proposal could not be read. Try generating again later. Any previous proposal is still available.'),
     access: tr('部署服务拒绝了生成或查询请求。请让管理员核对该接口的访问规则。', 'The deployment rejected proposal generation or lookup. Ask the administrator to check access.'),
     service: tr('方案生成未完成。请检查服务连接后重试。', 'Proposal generation did not complete. Check the service connection and retry.'),
   }[kind] || tr('方案生成失败。请检查材料和文本模型后重试。', 'Generation failed. Check the inputs and text model, then retry.');
   const page = pageId && ws.project?.pages?.find(item => item.id === pageId);
-  return page ? `${page.title}：${base}` : base;
+  return (page ? `${page.title}：${base}` : base) + pageProgress(ws.implementationGenerationIssue?.batch);
 }
 
 
@@ -488,7 +500,7 @@ function updateImplementationControls() {
           : ['conflict', 'write-result'].includes(proposal?.invalid) ? tr('此次写回未获完整确认。请先核对目标项目中的源码，再重新生成方案。', 'This write was not fully confirmed. Inspect the target source before generating a new proposal.')
             : tr('写入前由服务器复查源文件及方案是否仍有效。', 'The server rechecks the source and proposal before writing.');
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', stale ? fresh : '');
-  implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成失败；仍显示之前的方案，并非本次生成结果。', 'Generation failed. The previous proposal is still shown; it is not a new result.') : '');
+  implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成未完成；仍显示之前的方案，并非本次生成结果。', 'Generation did not complete. The previous proposal is still shown; it is not a new result.') : '');
   $('applyImplementation').disabled = !permitted || planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
   implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'minor' ? tr('接受差异并继续','Accept differences and continue') : tr('写入项目源码…', 'Write to project source…'));
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
@@ -1088,7 +1100,7 @@ async function withImplementationProgress(message, action, operation = 'generate
         : state.eta_seconds != null
           ? tr(` · 预计还需约 ${Math.max(1, Math.ceil(state.eta_seconds / 60))} 分钟`, ` · about ${Math.max(1, Math.ceil(state.eta_seconds / 60))} min remaining`)
           : tr(' · 正在估算剩余时间', ' · estimating remaining time');
-      implementationText('implementationProgressText', tr(`${message} 已完成 ${state.completed}/${state.total} 页${activeText}${eta}`, `${message} ${state.completed}/${state.total} pages complete${activeText}${eta}`));
+      implementationText('implementationProgressText', tr(`${message} 已完成 ${state.completed}/${state.total} 页${activeText}${eta}`, `${message} ${state.completed}/${state.total} pages complete${activeText}${eta}`) + pageProgress(state));
       updateImplementationPlanTask();
     }
   };
@@ -1204,9 +1216,20 @@ const implementationJobError = kind => Object.assign(new Error(), {kind});
 
 function failedImplementationJob(state) {
   const safetyReasons = ['unsafe_presentation', 'side_track', 'local_visibility'];
-  const kind = safetyReasons.includes(state.reason)
+  const kind = ['result_unknown','storage','basis_changed','format','model'].includes(state.reason) ? state.reason
+    : ['interrupted','cancelled'].includes(state.status) ? state.status : safetyReasons.includes(state.reason)
     ? state.reason : implementationFailureKind({detail: state.detail});
   const error = implementationJobError(kind);
+  if (state.batch_id && state.pages?.length) {
+    error.batch = {batch_id: state.batch_id, pages: state.pages, total: state.total, completed: state.completed,
+      shared_file_policy: state.shared_file_policy, auto_repair: state.auto_repair, uncertain: state.uncertain};
+    if (!selection().edited) {
+      const ids = new Set(state.pages.map(p => p.id));
+      selection().excluded = new Set(handoffPages().filter(p => !ids.has(p.id)).map(p => p.id));
+      selection().policy = state.shared_file_policy;
+      $('autoRepair').checked = state.auto_repair;
+    }
+  }
   if (safetyReasons.includes(kind)) {
     error.pageId = ws.project?.pages?.find(page => page.id === state.page_id)?.id;
   }
@@ -1216,6 +1239,9 @@ function failedImplementationJob(state) {
 function implementationFailureKind(error) {
   if (error.kind) return error.kind;
   const detail = error.detail || error.message || '';
+  if (error.status === 409 && /查询后台任务|上游结果未知/.test(detail)) return 'unknown';
+  if (/其他会话/.test(detail)) return 'other_session';
+  if (/524|超时|timeout|断流|连接中断/i.test(detail)) return 'result_unknown';
   if (/高风险布局|越界样式|功能锚点变更/.test(detail)) return 'unsafe_presentation';
   if (/model|provider|upstream|relay|模型|上游/i.test(detail) || error.status === 503) return 'model';
   if (/校验|语法|validation|syntax/i.test(detail)) return 'validation';
@@ -1250,11 +1276,7 @@ async function waitForImplementation(owner, onProgress) {
     }
     if (ws.project !== owner) return;
     if (state?.status === 'ready') return verifyImplementationResult(state.proposal);
-    if (state?.status === 'failed') {
-      throw failedImplementationJob(state);
-    }
-    if (state?.status === 'cancelled') throw implementationJobError('cancelled');
-    if (state?.status === 'interrupted') throw implementationJobError('interrupted');
+    if (['failed','cancelled','interrupted'].includes(state?.status)) throw failedImplementationJob(state);
     if (state?.status === 'idle') throw implementationJobError('service');
     if (state?.status === 'running' || state?.status === 'stopping') {
       unavailable = 0;
@@ -1295,6 +1317,7 @@ async function restoreImplementation(id, manual = false) {
       notice($('implementationFeedback'), tr('已恢复，请重新生成方案。', 'Restored. Regenerate the proposal.'));
       return;
     }
+    if (result?.batch_id && ['failed','cancelled','interrupted'].includes(result.status)) throw failedImplementationJob(result);
     if (['interrupted','legacy_plan','complete','cancelled','write_interrupted'].includes(result?.status)) throw implementationJobError(result.status);
     if (['partial_failure','write_failed'].includes(result?.status)) throw implementationJobError('write_interrupted');
     if (result?.status === 'failed') {
@@ -1332,7 +1355,7 @@ async function restoreImplementation(id, manual = false) {
     if (!manual && [403, 404].includes(error.status)) return;
     const kind = implementationFailureKind(error);
     const resolvedKind = kind === 'access' && manual || !error.kind && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name) ? 'unknown' : kind;
-    ws.implementationGenerationIssue = {id, kind: resolvedKind, pageId: error.pageId};
+    ws.implementationGenerationIssue = {id, kind: resolvedKind, pageId: error.pageId, batch: error.batch};
   } finally {
     if (ws.implementationLookup === lookup) ws.implementationLookup = undefined;
     renderHandoff();
@@ -1341,7 +1364,8 @@ async function restoreImplementation(id, manual = false) {
 }
 
 $('planCheckJob').onclick = () => {
-  if (ws.implementationGenerationIssue?.kind === 'unknown' && ws.implementationGenerationIssue.id === ws.project?.id) restoreImplementation(ws.project.id, true);
+  const issue = ws.implementationGenerationIssue;
+  if ((['unknown', 'result_unknown'].includes(issue?.kind) || issue?.batch) && issue.id === ws.project?.id) restoreImplementation(ws.project.id, true);
 };
 
 async function keepOriginal(proposal) {
@@ -1402,7 +1426,21 @@ $('planGenerate').onclick = async () => {
   const send = tr('将所选内容单元的确认稿、功能文档和相关源码片段发送给当前文本模型以生成差异？不会发送整个仓库或写入项目。服务商可能收费。', 'Send the selected content units’ approved designs, briefs, and relevant source excerpts to the current text model to generate a diff? This does not send the whole repository or write to the project. Provider charges may apply.');
   const replace = ws.implementation?.projectId === ws.project.id ? tr('生成成功后，新方案将替换当前审阅方案。', 'If generation succeeds, the new proposal will replace the one under review.') : '';
   const inspect = tr(`会将隔离副本的页面截图发给当前模型对照确认稿。${options.auto_repair ? '最多自动修复两轮，可能消耗写码额度。' : '仅检查，不自动修复。'}`, 'Screenshots will be compared by the current model. Repair may use coding credits.');
-  if (!await frontloomConfirm([send, inspect, summary, direction, impact, replace].filter(Boolean).join('\n\n'))) return;
+  const message = [send, inspect, summary, direction, impact, replace].filter(Boolean).join('\n\n');
+  const batch = facts.issue?.batch;
+  const priorIssue = facts.issue;
+  if (ws.implementation?.projectId === target.id) options.replace_token = ws.implementation.token;
+  if (batch) {
+    const same = batch.shared_file_policy === options.shared_file_policy && batch.auto_repair === options.auto_repair &&
+      JSON.stringify(batch.pages.map(p => p.id)) === JSON.stringify(options.page_ids);
+    const modes = [{value:'restart', label:tr('放弃暂存并重新生成','Discard progress and restart'), description:tr('按当前范围重新发送全部选中页。','Resend all selected pages.')}];
+    if (same) modes.unshift({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复核生成依据，保留暂存页，整批仍需校验和视觉检查。','Recheck inputs, reuse saved pages and run full checks.')});
+    const choice = await frontloomChoiceDialog({title:tr('核对写码进度','Review generation'), message: pageProgress(batch) + '\n' + message,
+      modes, defaultMode:modes[0].value, confirmText:tr('确认新尝试','Confirm new attempt'),
+      warnings:batch.uncertain ? [{text:tr('无法取回原请求结果。请先核对用量，确认后将重新发送选中的未知页，可能重复计费。','Original results cannot be retrieved. Check usage first. Retrying unknown pages may incur duplicate charges.')}] : []});
+    if (!choice?.confirmed) return;
+    Object.assign(options, {previous_batch:batch.batch_id, confirm_unknown:batch.uncertain, restart:choice.mode === 'restart'});
+  } else if (!await frontloomConfirm(message)) return;
   const current = implementationPlanFacts();
   if (target !== ws.project || current.next || facts.policy !== current.policy || JSON.stringify(inputs) !== JSON.stringify(implementationInputs(current.pages))) return;
   const owner = ws.project;
@@ -1442,7 +1480,7 @@ $('planGenerate').onclick = async () => {
       return;
     }
     const kind = ws.project === owner ? implementationFailureKind(error) : 'unknown';
-    ws.implementationGenerationIssue = {id, kind, pageId: error.pageId};
+    ws.implementationGenerationIssue = {id, kind, pageId: error.pageId, batch: error.batch || (kind === 'material' ? priorIssue?.batch : undefined)};
     notice($('implementationFeedback'), implementationPlanError(kind));
     updateImplementationControls();
   }

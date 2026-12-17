@@ -1075,7 +1075,7 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertNotIn("Relay unavailable", failed["detail"])
                 self.assertIn("http_status=503", "\n".join(logs.output))
                 self.assertNotIn("test-key", "\n".join(logs.output))
-                response = client.post(jobs_url, headers=headers)
+                response = client.post(jobs_url, headers=headers, json={'previous_batch': failed['batch_id']})
                 self.assertEqual(response.status_code, 202, response.text)
                 for _ in range(100):
                     result = client.get(jobs_url).json()
@@ -1188,7 +1188,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("After", result.json()["diff"])
                 self.assertEqual(len(progress), 1)
 
-                started = client.post(f"{implementation_url}/jobs")
+                self.assertEqual(client.post(f"{implementation_url}/jobs").status_code, 409)
+                started = client.post(f"{implementation_url}/jobs", json={'replace_token': result.json()['token']})
                 self.assertEqual(started.status_code, 202, started.text)
                 for _ in range(100):
                     status = client.get(f"{implementation_url}/jobs").json()
@@ -1242,7 +1243,7 @@ class WorkspaceTests(unittest.TestCase):
                     relay.assert_not_awaited()
 
                 with patch.object(module, "IMPLEMENTATION_PAGE_TIMEOUT_SECONDS", 0.05):
-                    self.assertEqual(client.post(jobs_url).status_code, 202)
+                    self.assertEqual(client.post(jobs_url, json={'previous_batch': status['batch_id']}).status_code, 202)
                     for _ in range(100):
                         status = client.get(jobs_url).json()
                         if status["status"] != "running":
@@ -1252,7 +1253,12 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertIn("响应超时", status["detail"])
                     relay.assert_awaited_once()
 
-                self.assertEqual(client.post(jobs_url).status_code, 202)
+                self.assertEqual(status['reason'], 'result_unknown')
+                self.assertEqual(client.post(jobs_url).status_code, 409)
+                self.assertEqual(client.post(jobs_url, json={'previous_batch': status['batch_id']}).status_code, 409)
+                relay.assert_awaited_once()
+                retry = {'previous_batch': status['batch_id'], 'confirm_unknown': True}
+                self.assertEqual(client.post(jobs_url, json=retry).status_code, 202)
                 for _ in range(100):
                     status = client.get(jobs_url).json()
                     if status.get("stage") == "model_request":
@@ -1262,7 +1268,10 @@ class WorkspaceTests(unittest.TestCase):
                 cancelled = client.post(f"{jobs_url}/cancel")
                 self.assertEqual(cancelled.status_code, 200, cancelled.text)
                 self.assertEqual(cancelled.json(), {"status": "cancelled", "completed": 0, "total": 1})
-                self.assertEqual(client.get(jobs_url).json()["status"], "cancelled")
+                stopped = client.get(jobs_url).json()
+                self.assertEqual(stopped['status'], 'cancelled')
+                self.assertTrue(stopped['uncertain'])
+                self.assertEqual(client.post(jobs_url, json=retry).status_code, 409)
                 self.assertEqual(source.read_text(), "<main>Before</main>")
 
     def test_multi_page_implementation_is_staged_sequentially_before_one_write(self):
@@ -1271,7 +1280,75 @@ class WorkspaceTests(unittest.TestCase):
     def test_large_spa_prompts_are_scoped_but_writes_preserve_other_sections(self):
         self._check_staged_implementation(large=True)
 
-    def _check_staged_implementation(self, large):
+    def test_seven_page_gateway_recovery_keeps_shared_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'site'
+            root.mkdir()
+            source = root / 'index.html'
+            original = '<main>' + ''.join(f'<p>Page {i}</p>' for i in range(7)) + '</main>'
+            source.write_text(original)
+            image = io.BytesIO()
+            Image.new('RGB', (8, 8)).save(image, format='PNG')
+            ids, sent = [], []
+
+            async def send(*args):
+                pid = module.implementation_page_context.get()
+                i = ids.index(pid)
+                sent.append(i)
+                if i == 3 and sent.count(i) == 1:
+                    return module.httpx.Response(524, content=b'')
+                text = json.dumps(dict(coverage=dict(page_id=pid, component='p', files=['index.html'],
+                    summary=f'Restyle page {i}', consistency='Kept shared rules'),
+                    edits=[dict(path='index.html', old=f'<p>Page {i}</p>', new=f'<p class="new{i}">Page {i}</p>')]))
+                return module.httpx.Response(200, json={'choices': [{'message': {'content': text}}]})
+
+            with (patch.object(module.settings, 'allowed_project_roots', tmp),
+                  patch.object(module.settings, 'data_dir', Path(tmp) / 'data'),
+                  patch.object(module, 'channel', return_value=('https://relay.invalid/v1', 'test', 'mock', 'openai')),
+                  patch.object(module, 'send_relay', side_effect=send), TestClient(module.app) as client):
+                project = client.post('/api/projects', json={'path': str(root), 'writable': False}).json()['id']
+                module.store(project, {'analysis': {'design_brief': 'Use consistent spacing.'}})
+                for i in range(7):
+                    pid = client.post('/api/pages', json=dict(project_id=project, title=f'P{i}', path=f'/view{i}')).json()['id']
+                    ids.append(pid)
+                    client.patch(f'/api/pages/{project}/{pid}', json={'document': f'# Page {i}'})
+                    aid = client.post(f'/api/designs/import/{project}/{pid}', content=image.getvalue()).json()['id']
+                    self.assertEqual(client.post(f'/api/artifacts/{project}/{aid}/approve').status_code, 200)
+                url = f'/api/implementation/{project}/jobs'
+
+                def submit(options):
+                    response = client.post(url, json=options)
+                    self.assertEqual(response.status_code, 202, response.text)
+                    for _ in range(200):
+                        state = client.get(url).json()
+                        if state['status'] != 'running':
+                            return state
+                        time.sleep(.01)
+                    self.fail('generation did not settle')
+
+                result = submit({})
+                self.assertEqual(result.get('completed'), 3, result)
+                self.assertEqual(sent, [0, 1, 2, 3])
+                self.assertEqual(result['reason'], 'result_unknown')
+                retry = dict(previous_batch=result['batch_id'], confirm_unknown=True)
+                source.write_text(original + '\n<!-- changed -->')
+                self.assertEqual(submit(retry)['reason'], 'basis_changed')
+                self.assertEqual(sent, [0, 1, 2, 3])
+                source.write_text(original)
+                result = submit(retry)
+                self.assertEqual(result['status'], 'ready', result)
+                self.assertEqual(sent, [0, 1, 2, 3, 3, 4, 5, 6])
+                self.assertEqual(len(result['proposal']['coverage']), 7)
+                self.assertEqual(result['proposal']['render_check']['status'], 'passed')
+                for i in range(7):
+                    self.assertIn(f'class="new{i}"', result['proposal']['diff'])
+                self.assertEqual(source.read_text(), original)
+
+    def test_resume_staged_pages_after_gateway_timeout(self):
+        with patch.object(module, 'PLAN_GENERATION_CONCURRENCY', 1):
+            self._check_staged_implementation(large=False, resume=True)
+
+    def _check_staged_implementation(self, large, resume=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "index.html"
@@ -1313,7 +1390,12 @@ class WorkspaceTests(unittest.TestCase):
                         component, summary = "section#one", "Applied the approved hero hierarchy to the first page section."
                 else:
                     # Concurrent read-only drafting starts from the immutable baseline snapshot.
-                    self.assertNotIn('id="one" class="hero"', current)
+                    if resume:
+                        self.assertIn('id="one" class="hero"', current)
+                        if len(calls) == 3:
+                            raise module.HTTPException(504, '524')
+                    else:
+                        self.assertNotIn('id="one" class="hero"', current)
                     edit = {"path": "index.html", "old": '<section id="two">Two</section>', "new": '<section id="two" class="feature-grid">Two</section>'}
                     component, summary = "section#two", "Applied the distinct feature layout to the second page section."
                 return json.dumps({
@@ -1349,11 +1431,37 @@ class WorkspaceTests(unittest.TestCase):
                     if result["status"] != "running":
                         break
                     time.sleep(0.01)
+                url = f'/api/implementation/{project}/jobs'
+                if resume:
+                    self.assertEqual(result['reason'], 'result_unknown', result)
+                    self.assertEqual(result['completed'], 1)
+                    self.assertEqual([p['state'] for p in result['pages']], ['saved', 'unknown'])
+                    module.implementation_jobs.clear()
+                    module.implementation_progress.clear()
+                    def snapshot():
+                        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (root / 'data').rglob('*.json')}
+                    before = snapshot()
+                    recovered = client.get(url).json()
+                    self.assertEqual(snapshot(), before)
+                    self.assertEqual(recovered['completed'], 1)
+                    self.assertNotIn('edits', recovered)
+                    self.assertEqual(client.post(url).status_code, 409)
+                    retry = dict(previous_batch=recovered['batch_id'], confirm_unknown=True)
+                    self.assertEqual(client.post(url, json=retry).status_code, 202)
+                    for _ in range(100):
+                        result = client.get(url).json()
+                        if result['status'] != 'running':
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual([c[0] for c in calls], [page_ids['one']]*2 + [page_ids['two']]*2)
+                    self.assertEqual(client.post(url, json=retry).status_code, 409)
+                    self.assertEqual(client.post(url).status_code, 409)
                 self.assertEqual(result["status"], "ready", result)
                 proposal = result["proposal"]
                 self.assertEqual([item["page_id"] for item in proposal["coverage"]], [page_ids["one"], page_ids["two"]])
-                self.assertEqual(sorted(call[0] for call in calls), sorted([page_ids["one"], page_ids["one"], page_ids["two"]]))
-                self.assertEqual([call[2] for call in calls], [1, 1, 1])
+                expected = [page_ids['one']]*2 + [page_ids['two']] * (2 if resume else 1)
+                self.assertEqual(sorted(call[0] for call in calls), sorted(expected))
+                self.assertEqual([call[2] for call in calls], [1]*len(expected))
                 self.assertNotIn("unrelated", proposal["diff"])
                 self.assertIn("Shared controls retained.", proposal["coverage"][0]["consistency"])
                 self.assertIn('class="hero"', proposal["diff"])
