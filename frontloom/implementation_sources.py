@@ -243,9 +243,9 @@ def _validate_html_anchor_contract(path: str, before: str, after: str, source_co
         raise UnsafePresentation(422, f"{path}: 依赖的 DOM 锚点检查未通过（{'；'.join(details)}）；请保留功能节点、属性和依赖值。")
 
 
-def _layout_risk_rules(css: str, *, before: str = '', path: str = '') -> list[tuple[str, str, str]]:
+def _layout_risk_rules(css: str, *, before: str = '', path: str = '', dom=None) -> list[tuple[str, str, str]]:
     from .layout_css import analyze_layout_css
-    return analyze_layout_css(css, path=path, before=before)
+    return analyze_layout_css(css, path=path, before=before, dom=dom)
 
 
 def _validate_css_page_isolation(before: str, after: str) -> None:
@@ -281,6 +281,17 @@ def validate_implementation(
     checked = []
     skipped = []
     node = shutil.which("node")
+    from .layout_dom import LayoutDOM
+    # 先合并所有候选 HTML，避免 CSS/HTML 编辑顺序或旧源码导致误分类。
+    # 同时保留修改前节点的角色证据，防止改标签掩盖原有容器。
+    documents = {name: text for name, text in (source_context or {}).items() if Path(name).suffix.lower() == '.html'}
+    previous_documents = []
+    for name, change in files.items():
+        if Path(name).suffix.lower() == '.html':
+            documents[name] = change['after']
+            if change.get('before'):
+                previous_documents.append(change['before'])
+    dom = LayoutDOM([*documents.values(), *previous_documents]) if documents else None
     for name, change in files.items():
         before = change.get("before")
         after = change["after"]
@@ -342,7 +353,7 @@ def validate_implementation(
             if parse_css_statements(text, allow_line_comments=(suffix == ".scss"), parse_cache=parse_cache) is None:
                 raise HTTPException(422, f"{name}: Invalid CSS syntax (unbalanced braces, strings, or comments). Generate a new proposal.")
             # New stylesheets are fully evaluated too; otherwise the first shared CSS file could bypass guards.
-            introduced_risks = _layout_risk_rules(after, before=before or '', path=name)
+            introduced_risks = _layout_risk_rules(after, before=before or '', path=name, dom=dom)
             if introduced_risks:
                 selector, kind, reason = introduced_risks[0]
                 if kind in {'side_track', 'local_visibility'}:

@@ -213,7 +213,7 @@ def _safe_narrow_visibility(before: str, selector: str, prop: str, values: list[
     return bool(prior.get(((),old_selector,'display')))
 
 
-def analyze_layout_css(css: str, *, path: str, before: str = ''):
+def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None):
     after, old = _groups(_parse(css,path)), _groups(_parse(before,path) if before else [])
     risks=[]
     for (conditions, selector, prop), values in after.items():
@@ -225,6 +225,13 @@ def analyze_layout_css(css: str, *, path: str, before: str = ''):
             if prop=='unknown': risks.append((selector,'unknown','嵌套选择器作用对象无法确认')); continue
             if prop not in _LAYOUT_PROPS: continue
             objects=_selector_objects(selector) if selector else None
+            # 本次只细化隐藏规则的作用对象，尺寸/轨道及复杂选择器沿用原保护边界。
+            hiding = (prop == 'display' and value.lower() == 'none'
+                      or prop == 'visibility' and value.lower() == 'hidden')
+            if hiding and dom is not None and objects and set(objects) != {'decoration'}:
+                resolved = dom.objects(selector)
+                if resolved is not None:
+                    objects = resolved
             if objects is None or 'unknown' in objects:
                 if prop == 'display' and value.lower() == 'none' and any(x in selector for x in ('projectChecksTitle','projectNext')):
                     risks.append((selector, 'local_visibility', '无法确认局部显隐条件'))
