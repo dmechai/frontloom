@@ -67,6 +67,53 @@ def test_shared_conflict_and_read_only_reconciliation(scratch, legacy):
     assert app.get_project(scratch)['analysis']['shared_request_id'] is None
 
 
+def test_clean_shared_context_excludes_old_direction_without_losing_inventory(scratch):
+    from frontloom import brief_material
+
+    project = app.project_record(scratch)
+    project['analysis']['design_brief'] = '旧冲突规则：不要带入新方向'
+    project['analysis']['summary'] = '最新七页盘点'
+    project['pages'] = [project['pages'][0]] + [
+        {'id': f'page-{i}', 'title': f'第{i}页', 'path': f'/p{i}', 'purpose': f'用途{i}'}
+        for i in range(2, 8)
+    ]
+    context = brief_material.shared_context(project, project['pages'], [], {}, include_existing=False)
+    assert context['existing_design_brief'] == ''
+    assert context['inventory_summary'] == '最新七页盘点'
+    assert [page['path'] for page in context['pages']] == [page['path'] for page in project['pages']]
+
+
+def test_clean_shared_commit_preserves_old_text_and_all_seven_pages(scratch):
+    project = app.project_record(scratch)
+    project['analysis'].update(design_brief='旧方向完整原文', shared_revision='old-revision')
+    project['pages'] = [project['pages'][0]] + [
+        {'id': f'page-{i}', 'title': f'第{i}页', 'path': f'/p{i}', 'document': f'原文简报{i}'}
+        for i in range(2, 8)
+    ]
+    app.store(scratch, {'analysis': project['analysis'], 'pages': project['pages']})
+    project = app.project_record(scratch)
+    ids_before = [page['id'] for page in project['pages']]
+    app.commit_shared(scratch, project, project['analysis'], '干净的新方向', None, 'once', preserve_previous=True)
+    saved = app.project_record(scratch)
+    assert saved['analysis']['design_brief'] == '干净的新方向'
+    assert saved['analysis']['previous_design_brief'] == {'content': '旧方向完整原文', 'revision': 'old-revision'}
+    assert [page['id'] for page in saved['pages']] == ids_before
+    assert [page['document'] for page in saved['pages']] == [page['document'] for page in project['pages']]
+
+
+def test_stale_concurrent_shared_commit_cannot_overwrite_winner(scratch):
+    stale = app.project_record(scratch)
+    current = app.project_record(scratch)
+    current['analysis'].update(design_brief='并发窗口已保存', shared_revision='winner-revision')
+    app.store(scratch, {'analysis': current['analysis']})
+    with pytest.raises(app.HTTPException) as exc:
+        app.commit_shared(scratch, stale, stale['analysis'], '迟到的生成结果', None, 'late', preserve_previous=True)
+    assert exc.value.status_code == 409
+    saved = app.project_record(scratch)['analysis']
+    assert saved['design_brief'] == '并发窗口已保存'
+    assert 'previous_design_brief' not in saved
+
+
 @pytest.mark.parametrize('change', ['legacy', 'shared', 'page', 'approval', 'reverted'])
 def test_reject_stale_proposal(scratch, change, tmp_path, monkeypatch):
     project = app.project_record(scratch)
