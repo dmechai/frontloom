@@ -3699,7 +3699,7 @@ async def logged_implementation_plan(
                         validate_implementation(
                             {name: {"before": page_source[name], "after": text} for name, text in page_changes.items() if name not in reduced_paths},
                             parse_cache=parse_cache,
-                            source_context={**page_source, **page_changes},
+                            source_context=page_source, defer_visibility=True,
                         )
                         if unit is not None:
                             unit['proposed_paths'] = list(page_changes)
@@ -3827,6 +3827,8 @@ async def logged_implementation_plan(
                 full_originals=full_originals, staged=staged, modified_spans=modified_spans,
                 span_offsets=entry['offsets'], check_original_overlap=not entry['rebased'],
                 page_index=idx, full_bases=full_bases, staged_appends=staged_appends, parse_cache=parse_cache)
+            if entry.get('candidate_hash') != generation.digest({n: full_sources[n] for n in entry['files']}):
+                raise HTTPException(409, '暂存页版本已变化。')
             for order, name in enumerate(entry['files']):
                 file_first_touch[name] = min(file_first_touch.get(name, (idx, order)), (idx, order))
             coverage_by_index[idx] = entry['coverage']
@@ -3854,6 +3856,8 @@ async def logged_implementation_plan(
     all_spawned: set[asyncio.Task] = set()
     first_error: BaseException | None = None
     error_event = asyncio.Event()
+    independent = {}
+    initial_tasks = set()
     completed_count = len(coverage_by_index)
 
     def _on_node_done(done_task: asyncio.Task) -> None:
@@ -3878,6 +3882,8 @@ async def logged_implementation_plan(
             # The draft already sees these edits. Only later commits can race it.
             span_offsets = {name: len(modified_spans[name]) for name in page_source_snapshot if name in modified_spans}
             prior_snapshot = [coverage_by_index[k] for k in sorted(coverage_by_index)]
+            if not prior_snapshot and not dag_deps[idx]:
+                initial_tasks.add(idx)
             task = asyncio.create_task(run_page(idx, page, design, page_source_snapshot, prior_snapshot))
             task.add_done_callback(_on_node_done)
             in_flight[task] = (idx, span_offsets)
@@ -3904,7 +3910,7 @@ async def logged_implementation_plan(
                 rebased = False
                 try:
                     merge_page_edits_transactionally(
-                        page_edits,
+                        page_edits, defer_visibility=True,
                         root=root,
                         source_hashes=source_hashes,
                         full_sources=full_sources,
@@ -3949,7 +3955,7 @@ async def logged_implementation_plan(
                     elapsed_page += rebase_elapsed
                     try:
                         merge_page_edits_transactionally(
-                            page_edits,
+                            page_edits, defer_visibility=True,
                             root=root,
                             source_hashes=source_hashes,
                             full_sources=full_sources,
@@ -3992,10 +3998,12 @@ async def logged_implementation_plan(
                     "conflicts": page_coverage.get("conflicts", []),
                 }
 
-                if batch:
-                    batch.mark(idx, 'staged', dict(index=idx, edits=page_edits, offsets=span_offsets,
-                                                  rebased=rebased, files=list(page_changes),
-                                                  coverage=coverage_by_index[idx]))
+                # Keep trial merges and dependent drafts in memory, never in generation.json.
+                if batch and idx in initial_tasks and not rebased and len(page_changes) == 1:
+                    name = next(iter(page_changes))
+                    if name.endswith('.html'):
+                        independent[page['id']] = dict(index=idx, edits=page_edits, offsets=span_offsets,
+                                                       rebased=False, files=[name], coverage=coverage_by_index[idx])
                 implementation_page_context.set(None)
                 completed_count += 1
                 prior_durations = implementation_progress[key].get("durations", [])
@@ -4010,7 +4018,7 @@ async def logged_implementation_plan(
                     eta = None
                 async with progress_lock:
                     implementation_progress[key].update(
-                        status="running", completed=completed_count, total=len(pages),
+                        status="running", completed=len(batch.data['entries']) if batch else 0, total=len(pages),
                         stage="merging", durations=prior_durations[-10:], eta_seconds=eta,
                         updated_at=datetime.now(timezone.utc).isoformat(),
                     )
@@ -4052,29 +4060,37 @@ async def logged_implementation_plan(
         key=lambda name: (file_first_touch.get(name, (len(pages), 0)), name),
     )
     # 合并后仍要看未修改文件中的选择器和脚本引用，不能只看发生编辑的文件。
-    anchor_context = {**source, **full_sources}
+    anchor_context = {**source, **full_originals}
     validation = validate_implementation(
         {name: {"before": full_originals[name], "after": full_sources[name]} for name in ordered_changed_names},
         parse_cache=parse_cache,
-        source_context=anchor_context,
+        source_context=anchor_context, defer_visibility=True,
     )
     files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
     def validate_candidate(candidate):
-        candidate_context = {**anchor_context, **{n: f['after'] for n, f in candidate.items()}}
         return validate_implementation({n: {'before': full_originals[n], 'after': f['after']} for n, f in candidate.items()},
-                                       source_context=candidate_context)
+                                       source_context=anchor_context, defer_visibility=True)
+
+    def checkpoint(page):
+        entry = independent.get(page['page_id'])
+        name = page['entry']
+        if (entry and page['status'] == 'passed' and not page['issues'] and entry['files'] == [name] and name in full_sources
+                and sum(name in c['file_impact'] for c in coverage_report) == 1
+                and not re.search(r'<(?:script|link|iframe|object|base)\b|@import|\bsrc\s*=', full_sources[name], re.I)):
+            batch.checkpoint(entry, generation.digest({name: full_sources[name]}))
+
+    rules = validation.get('visibility', ())
 
     files, report = await visual_repair.check(project_id, key, root, project, designs, page_images, files,
                                              coverage_report, text_channel, implementation_progress[key],
-                                             validate_candidate, auto=auto_repair)
+                                             validate_candidate, auto=auto_repair, rules=rules, checkpoint=checkpoint)
     if asyncio.current_task().cancelling() or implementation_progress[key].get('status') in ('stopping', 'cancelled'):
         raise asyncio.CancelledError
+    visual_gate.require_states(report, rules, files)
     implementation_progress[key].update(status='ready', stage='review_ready', completed=len(pages), total=len(pages),
                                         render_check=report)
     if report['rounds']:
         validation = validate_candidate(files)
-    if batch and report.get('status') in ('passed', 'minor'):
-        batch.verify_entries({entry['index'] for entry in batch.data.get('entries', [])})
     diff = "\n".join(line.rstrip("\r\n") if line.endswith("\n") or not line.startswith(("+", "-", " ")) or line.startswith(("+++ ", "--- ")) else line + "\n\\ No newline at end of file" for name in files for line in difflib.unified_diff(
         full_originals[name].splitlines(keepends=True), files[name]["after"].splitlines(keepends=True), f"a/{name}", f"b/{name}", lineterm=""))
     basis_summary = proposal_basis_summary(project, designs, source_version or "", root)
@@ -4265,12 +4281,13 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
 
                 def validate(files):
                     return validate_implementation({n: dict(before=originals[n], after=f['after']) for n, f in files.items()},
-                                                   source_context=context)
+                                                   source_context=context, defer_visibility=True)
 
-                validate(plan['files'])
+                rules = validate(plan['files']).get('visibility', ())
                 files, report = await visual_repair.check(project_id, key, root, project, designs, images,
                     plan['files'], plan['coverage'], text_channel, progress, validate, auto=previous.get('auto_repair', True),
-                    previous=previous, page_id=payload.page_id)
+                    previous=previous, page_id=payload.page_id, rules=rules)
+                visual_gate.require_states(report, rules, files)
                 if progress['status'] != 'running' or asyncio.current_task().cancelling():
                     raise asyncio.CancelledError
                 diff = '\n'.join(line for n, f in files.items() for line in difflib.unified_diff(
@@ -4471,7 +4488,8 @@ def logged_apply(project_id, payload, row):
                 validation_files[name] = {"before": current_text, "after": change["after"]}
             source_names, _ = inventory(root)
             source_context = implementation_sources(root, source_names, project.get("pages", []))
-            validate_implementation(validation_files, source_context=source_context)
+            checked_files = validate_implementation(validation_files, source_context=source_context, defer_visibility=True)
+            visual_gate.require_states(report, checked_files.get('visibility'), plan['files'])
         except HTTPException as exc:
             implementation_progress[plan_path] = {"status": "write_failed", "stage": "review_failed", "completed": 0, "total": len(plan["files"]), "task_id": task_id}
             implementation_log("write_validation_failed", stage="reviewing", http_status=exc.status_code, parse_result="rejected", error_type="HTTPException")

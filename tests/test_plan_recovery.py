@@ -7,6 +7,14 @@ from PIL import Image
 from frontloom import app as module
 
 
+@pytest.fixture(autouse=True)
+def isolate_dag_review(monkeypatch):
+    # Synthetic DAG routes are not renderable; exercise the real gate in test_visibility_flow.
+    async def inspect(pid, key, root, project, designs, images, *args):
+        return dict(status='passed', pages=[dict(page_id=i,status='passed',issues=[]) for i in images])
+    monkeypatch.setattr(module.visual_gate, 'inspect_batch', inspect)
+
+
 def test_plan_endpoint_passes_page_subset_and_shared_file_policy(monkeypatch, tmp_path):
     monkeypatch.setattr(module, 'workspace_data', lambda: tmp_path)
     monkeypatch.setattr(module, 'implementation_project', lambda *a, **kw: None)
@@ -662,7 +670,7 @@ def test_seven_page_job_with_scoped_hide_and_ordinary_match_retry(tmp_path, monk
         if pid == 'p0':
             if attempts.count(pid) == 1:
                 return _proposal(pid, {'path': 'index.html', 'old': 'missing', 'new': 'ignored'})
-            return _proposal(pid, {'path': 'style.css', 'old': title, 'new': 'body[data-workspace-home] ' + title})
+            return _proposal(pid, {'path': 'style.css', 'old': title, 'new': title + ' #project .caption{color:blue}'})
         return _proposal(pid, {'path': 'index.html', 'old': 'Page ' + pid[1:], 'new': 'Updated ' + pid[1:]})
 
     monkeypatch.setattr(module, 'chat_with_channel', respond)

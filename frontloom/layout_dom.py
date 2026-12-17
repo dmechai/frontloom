@@ -97,6 +97,18 @@ class LayoutDOM:
             except (ValueError, AssertionError, RecursionError):
                 self.valid = False
 
+    def explanations(self, selector):
+        # Only called after objects() has resolved this exact selector.
+        for document in self.documents:
+            for node in _selected(document.nodes, selector.replace('>', ' > ').split()):
+                parent = node['parent']
+                if (not parent or node['tag'] not in {'span', 'small', 'p'} or
+                        set(node['attrs']) - {'class', 'data-en', 'aria-hidden'} or
+                        not {'sourceStart', 'scratchStart'} <= {
+                            child['attrs'].get('id') for child in parent['children'] if child['tag'] == 'button'}):
+                    return False
+        return True
+
     def objects(self, selector: str) -> list[str] | None:
         if not self.documents or not self.valid:
             return None

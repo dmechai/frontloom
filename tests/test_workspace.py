@@ -1435,7 +1435,7 @@ class WorkspaceTests(unittest.TestCase):
                 if resume:
                     self.assertEqual(result['reason'], 'result_unknown', result)
                     self.assertEqual(result['completed'], 0)
-                    self.assertEqual([p['state'] for p in result['pages']], ['staged', 'unknown'])
+                    self.assertEqual([p['state'] for p in result['pages']], ['failed', 'unknown'])
                     module.implementation_jobs.clear()
                     module.implementation_progress.clear()
                     def snapshot():
@@ -1906,7 +1906,7 @@ class WorkspaceTests(unittest.TestCase):
             plan_path = root / "implementation.json"
             plan_path.write_text(json.dumps({
                 "basis": module.proposal_basis({"pages": []}, []),
-                "token": "apply-token", "designs": [], "coverage": [],
+                "token": "apply-token", "designs": [], "coverage": [], "render_check": {"status": "passed"},
                 "files": {
                     "first.html": {"before": module.sha256(b"old first").hexdigest(), "after": "written first"},
                     "second.html": {"before": module.sha256(b"old second").hexdigest(), "after": "written second"},

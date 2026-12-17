@@ -243,12 +243,12 @@ def _validate_html_anchor_contract(path: str, before: str, after: str, source_co
         raise UnsafePresentation(422, f"{path}: 依赖的 DOM 锚点检查未通过（{'；'.join(details)}）；请保留功能节点、属性和依赖值。")
 
 
-def _layout_risk_rules(css: str, *, before: str = '', path: str = '', dom=None) -> list[tuple[str, str, str]]:
+def _layout_risk_rules(css: str, *, before: str = '', path: str = '', dom=None, pending=None) -> list[tuple[str, str, str]]:
     from .layout_css import analyze_layout_css
-    return analyze_layout_css(css, path=path, before=before, dom=dom)
+    return analyze_layout_css(css, path=path, before=before, dom=dom, pending=pending)
 
 
-def _validate_css_page_isolation(before: str, after: str) -> None:
+def _validate_css_page_isolation(before: str, after: str, pending=()) -> None:
     """Reject newly changed global layout/visibility rules in shared stylesheets."""
     rule = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
     # 同一选择器在基础样式和响应式断点中可多次出现，不能用最后一条覆盖先前证据。
@@ -267,45 +267,21 @@ def _validate_css_page_isolation(before: str, after: str) -> None:
             if previous == body.strip() or not sensitive.search(body):
                 continue
             # `body .inventory-page ...` is scoped; `body ...` alone is not.
-            workflow_scope = (item.startswith('body[data-workspace-home] #project .entry-options > ')
-                             and re.search(r'\.setup-(?:source|scratch)-caption\s*$', item))
+            workflow_scope = (any(r['selector'] == item for r in pending) and
+                              re.fullmatch(r'\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*;?\s*', body, re.I))
             if generic.match(item) and not page_scope.search(item) and not workflow_scope:
                 raise UnsafePresentation(422, "共享样式包含未限定到页面的全局/通用容器布局或显隐规则；请为具体页面根节点加作用域，避免串改其他页面。")
 
 
 
-def _verified_workspace_entry_visibility(selector: str, dom, source_context: dict[str, str] | None) -> bool:
-    """Defer only the documented setup-caption toggle to the browser render gate.
-
-    This is intentionally narrower than ``local_visibility``: the exact static
-    target must be explanatory spans, both alternative actions must remain outside
-    that target, and the real workspace handlers must be present in the source set.
-    """
-    prefix = 'body[data-workspace-home] #project '
-    if not selector.startswith(prefix) or not (
-            selector.endswith('.entry-options > .setup-source-caption')
-            or selector.endswith('.entry-options > .setup-scratch-caption')) or dom is None:
-        return False
-    if dom.objects(selector.removeprefix(prefix)) != ['local']:
-        return False
-    sources = '\n'.join((source_context or {}).values())
-    required = (
-        "$('sourceStart').onclick",
-        "$('scratchStart').onclick",
-        "$('scratchTitle').focus()",
-        "$('projectPath').focus()",
-    )
-    if not all(token in sources for token in required):
-        return False
-    return 'id="sourceStart"' in sources and 'id="scratchStart"' in sources
-
-
 def validate_implementation(
     files: dict[str, Any],
     *,
+    defer_visibility=False,
     parse_cache: ExcerptParseCache | None = None,
     source_context: dict[str, str] | None = None,
-) -> dict[str, list[str]]:
+) -> dict[str, list]:
+    pending = []
     checked = []
     skipped = []
     node = shutil.which("node")
@@ -375,22 +351,24 @@ def validate_implementation(
                 diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("SyntaxError:")), "Invalid JavaScript syntax")
                 raise HTTPException(422, f"{name}: {diagnostic}. Generate a new proposal.")
         elif suffix in {".css", ".scss"}:
-            if not is_within_parse_limit(text):
+            if not is_within_parse_limit(text) or not is_within_parse_limit(before or ''):
+                if re.search(r'\b(?:display|visibility|all)\s*:', (before or '') + text, re.I):
+                    raise UnsafePresentation(422, '样式过大，无法核对完整显隐规则。')
                 skipped.append(name)
                 continue
             if parse_css_statements(text, allow_line_comments=(suffix == ".scss"), parse_cache=parse_cache) is None:
                 raise HTTPException(422, f"{name}: Invalid CSS syntax (unbalanced braces, strings, or comments). Generate a new proposal.")
             # New stylesheets are fully evaluated too; otherwise the first shared CSS file could bypass guards.
-            introduced_risks = _layout_risk_rules(after, before=before or '', path=name, dom=dom)
+            local = []
+            introduced_risks = _layout_risk_rules(after, before=before or '', path=name, dom=dom,
+                                                  pending=local if defer_visibility else None)
+            pending.extend(local)
             if introduced_risks:
                 # A local visibility finding may enter isolated rendering only for
                 # the known setup-caption switch; hard layout/scope failures always win.
-                severity = {'scope': 0, 'unknown': 1, 'narrow': 2, 'side_track': 3, 'local_visibility': 4}
+                severity = {'scope': 0, 'narrow': 1, 'unknown': 2, 'side_track': 3, 'local_visibility': 4}
                 selector, kind, reason = min(introduced_risks, key=lambda risk: severity.get(risk[1], 0))
-                if kind == 'local_visibility' and _verified_workspace_entry_visibility(
-                        selector, dom, source_context):
-                    pass
-                elif kind in {'side_track', 'local_visibility'}:
+                if kind in {'side_track', 'local_visibility'}:
                     advice = '请使用可收缩的单列或自动换行布局。' if kind == 'side_track' else '请保留原有显隐条件。'
                     error = UnsafePresentation(422, f'{name}: {reason}（选择器 {selector}）；{advice}')
                     error.reason = kind
@@ -412,7 +390,7 @@ def validate_implementation(
             prior_tracks = narrow_content_tracks(before or "")
             if any(track not in prior_tracks for track in introduced_tracks):
                 raise UnsafePresentation(422, f"{name}: 检测到新增窄固定网格列，可能挤压卡片或文字；请改用 minmax(0, 1fr)、min-width: 0 和响应式折行布局后重试。")
-            _validate_css_page_isolation(before or "", text)
+            _validate_css_page_isolation(before or "", text, local)
             if not is_within_parse_limit(text):
                 skipped.append(name)
                 continue
@@ -429,7 +407,7 @@ def validate_implementation(
             skipped.append(name)
             continue
         checked.append(name)
-    return {"checked": checked, "skipped": skipped}
+    return {"checked": checked, "skipped": skipped, **({'visibility': pending} if pending else {})}
 
 
 def _find_all_occurrences(text: str, needle: str) -> list[int]:
@@ -887,6 +865,7 @@ def merge_page_edits_transactionally(
     page_index: int = 0,
     full_bases: dict[str, str] | None = None,
     staged_appends: dict[str, dict[int, list[str]]] | None = None,
+    defer_visibility: bool = False,
     parse_cache: ExcerptParseCache | None = None,
 ) -> dict[str, str]:
     """Validate and apply one page's edits atomically onto accumulated full_sources and staged."""
@@ -1001,7 +980,8 @@ def merge_page_edits_transactionally(
     try:
         validate_implementation(
             {name: {"before": candidate_originals[name], "after": text} for name, text in candidate_full.items()},
-            parse_cache=parse_cache,
+            parse_cache=parse_cache, source_context={**staged, **full_sources, **candidate_originals},
+            defer_visibility=defer_visibility,
         )
     except UnsafePresentation:
         raise

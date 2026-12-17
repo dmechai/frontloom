@@ -30,15 +30,30 @@ def busy(path):
     return False
 
 
+def verified_entries(data):
+    for item in data.get('entries') or []:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        seal = entry.pop('seal', None)
+        idx = entry.get('index')
+        if (data.get('basis') and type(idx) is int and 0 <= idx < len(data['pages'])
+                and data['pages'][idx]['state'] == 'saved'
+                and seal == digest(['isolated-html-v1', data['basis'], entry])):
+            yield item
+
+
 def public(data, active=False):
+    verified = {entry['index'] for entry in verified_entries(data)}
     pages = []
-    for page in data['pages']:
+    for index, page in enumerate(data['pages']):
         item = dict(page)
+        if index not in verified and item['state'] in ('saved','verified','staged'):
+            item['state'] = 'checking'
         if not active and item['state'] in ('sending', 'checking'):
             item['state'] = 'unknown' if item['state'] == 'sending' else 'failed'
         pages.append(item)
     unknown = any(p['state'] == 'unknown' for p in pages)
-    verified = {entry['index'] for entry in data.get('entries', []) if entry.get('verified')}
     return dict(batch_id=data['id'], pages=pages, completed=len(verified), total=len(pages),
                 shared_file_policy=data['policy'], auto_repair=data['auto'], uncertain=unknown,
                 **({'reason': 'result_unknown', 'detail': UNKNOWN} if unknown else {}))
@@ -95,14 +110,6 @@ class Batch:
             raise HTTPException(409, '批次已变化，请查询后台任务。')
         if old.get('pages'):
             view = public(old)
-            # Only entries explicitly marked after the complete render gate are
-            # eligible for reuse. Staged/static-checked edits are never success.
-            verified = {entry['index'] for entry in old.get('entries', []) if entry.get('verified')}
-            if verified != set(range(len(old['pages']))):
-                for index, page in enumerate(view['pages']):
-                    if index not in verified and page['state'] not in ('unknown', 'failed'):
-                        page['state'] = 'queued'
-                view['completed'] = len(verified)
             if old['owner'] != owner:
                 raise HTTPException(409, '其他会话有未结束的写码批次，请回原会话核对。')
             if view['uncertain'] and not (options.previous_batch and options.confirm_unknown):
@@ -118,17 +125,15 @@ class Batch:
             raise HTTPException(409, '请先核对写回状态。')
 
     def begin(self, pages, basis):
-        if self.previous and self.previous['basis'] != basis:
+        if self.previous and self.previous.get('basis') != basis:
             raise HTTPException(409, '源码已变化或生成依据不一致，不能续跑。')
         data = dict(id=self.id, owner=digest(str(self.plan)), basis=basis,
                     previous=self.options.previous_batch, policy=self.options.shared_file_policy,
                     auto=self.options.auto_repair, entries=[], pages=[
                         dict(id=p['id'], title=p['title'], state='queued') for p in pages])
         if self.previous:
-            verified = {entry['index'] for entry in self.previous.get('entries', []) if entry.get('verified')}
-            data['pages'] = [dict(page, state='verified' if index in verified else 'queued')
-                             for index, page in enumerate(public(self.previous)['pages'])]
-            data['entries'] = [entry for entry in self.previous['entries'] if entry.get('verified')]
+            data['pages'] = public(self.previous)['pages']
+            data['entries'] = list(verified_entries(self.previous))
         self.save(data)
         job_history.save(job_history.code_file(self.plan), self.id, 'running')
 
@@ -138,23 +143,22 @@ class Batch:
         project_storage.atomic_text(self.path, json.dumps(data))
         self.data = data
 
-    def mark(self, index, state, entry=None):
+    def mark(self, index, state):
         pages = list(self.data['pages'])
         page = pages[index] = dict(pages[index], state=state, updated=time())
         if state == 'sending':
             page.update(attempt_id=uuid4().hex, started=time())
-        entries = self.data['entries']
-        if entry:
-            entries = [*entries, entry]
-        self.save(dict(self.data, pages=pages, entries=entries))
+        self.save(dict(self.data, pages=pages))
 
-    def verify_entries(self, indexes):
-        indexes = set(indexes)
-        entries = [dict(entry, verified=True) if entry.get('index') in indexes else entry
-                   for entry in self.data.get('entries', [])]
-        pages = [dict(page, state='verified' if index in indexes else page['state'], updated=time())
-                 for index, page in enumerate(self.data['pages'])]
-        self.save(dict(self.data, pages=pages, entries=entries))
+    def checkpoint(self, entry, candidate_hash):
+        pages = list(self.data['pages'])
+        index = entry['index']
+        if pages[index]['state'] != 'checking':
+            return
+        pages[index] = dict(pages[index], state='saved', updated=time())
+        record = dict(entry, candidate_hash=candidate_hash)
+        record['seal'] = digest(['isolated-html-v1', self.data['basis'], record])
+        self.save(dict(self.data, pages=pages, entries=[*self.data['entries'], record]))
 
     def finish(self, task):
         try:

@@ -22,7 +22,7 @@ LABELS = {'passed': '通过', 'minor': '轻微视觉差异', 'unverified': '未�
 PROBLEMS = {
     'layout': {'empty_page': '页面为空', 'narrow_primary': '正文挤在左侧，右侧大面积空白',
                'horizontal_overflow': '页面出现横向滚动', 'single_character_column': '正文挤成单字列',
-               'blocked_controls': '操作控件被遮挡',
+               'collapsed_content': '内容区塌陷', 'blocked_controls': '操作控件被遮挡',
                'overlap': '文字或控件重叠，无法正常使用'},
     'design': {'missing_core': '缺少核心区域', 'swapped': '主次栏目位置互换', 'distorted': '主图明显变形',
                'hierarchy': '核心信息层级颠倒', 'structure': '页面结构明显走样'},
@@ -172,7 +172,7 @@ def proof(root, files, workspace, project, designs, images):
     routes = scenes(files, workspace, project['pages'], images)
     return dict(candidate_sha256=digest(files), basis=proposal_basis(project, designs), designs=[d['id'] for d in designs],
                 references=digest(images), routes=routes, target=digest(str(root)),
-                protocol=2, viewports=[list(pair) for pair in render_gate.RENDERED_VIEWPORTS])
+                protocol=3, viewports=[list(pair) for pair in render_gate.RENDERED_VIEWPORTS])
 
 
 def require(report, root, project, designs, pid, changes, accepted=None):
@@ -246,9 +246,17 @@ async def compare(channel, reference, rows, regression, title):
         return [issue('vision')]
 
 
-async def capture(files, routes, workspace):
-    result = await asyncio.to_thread(render_gate.check_files, files, list(routes), capture=True, workspace=workspace)
-    return {(r['entry'], r['viewport']['width']): r for r in result['checked']}, result['issues']
+async def capture(files, routes, workspace, **options):
+    # Bound each sandbox request (time and PNG budget), keeping the full, identical bundle.
+    entries = list(routes)
+    size = 2 if options.get('selectors') else max(1, len(entries))
+    rows, issues = {}, []
+    for start in range(0, len(entries), size):
+        result = await asyncio.to_thread(render_gate.check_files, files, entries[start:start+size],
+                                         capture=True, workspace=workspace, **options)
+        rows.update({(r['entry'], r['viewport']['width']): r for r in result['checked']})
+        issues.extend(result['issues'])
+    return rows, issues
 
 
 def unavailable(page_ids, code='render'):
@@ -256,7 +264,74 @@ def unavailable(page_ids, code='render'):
     return dict(pages=pages, **outcome(pages))
 
 
-async def inspect_batch(pid, key, root, project, designs, images, changes, channel, progress, baseline):
+def probe_options(rules):
+    if not rules:
+        return {}
+    widths = {375}
+    for rule in rules:
+        for condition in rule['media']:
+            boundary = int(re.search(r'(\d+)px', condition, re.I)[1])
+            if not 320 < boundary < 1600:
+                raise ValueError
+            widths.update((boundary-1, boundary, boundary+1))
+    return dict(selectors=[r['selector'] for r in rules], widths=sorted(widths - {w for w, _ in render_gate.RENDERED_VIEWPORTS}))
+
+
+def check_states(rules, routes, images, before, actual):
+    widths = set(probe_options(rules)['widths']) | {w for w, _ in render_gate.RENDERED_VIEWPORTS}
+    expected = {(entry, w) for entry in routes for w in widths}
+    if set(actual) != expected or set(before) != expected:
+        raise ValueError
+    observed = set()
+    targets = {}
+    for (entry, width), row in actual.items():
+        old = before[entry, width]
+        if old['pageErrors'] or row['pageErrors'] or not row['states']:
+            raise ValueError
+        for prior, state in zip(old['states'], row['states'], strict=True):
+            if (state['overflow'] or prior['controls'] != state['controls'] or
+                    len(state['hits']) != len(rules) or len(prior['hits']) != len(rules)):
+                raise ValueError
+            for i, rule in enumerate(rules):
+                hits, previous = state['hits'][i], prior['hits'][i]
+                key = (entry, i)
+                if targets.setdefault(key, len(hits)) != len(hits):
+                    raise ValueError
+                if not hits and not previous:
+                    continue
+                if routes[entry] not in images:
+                    if hits != previous:
+                        raise ValueError
+                    continue
+                active = all((width >= int(re.search(r'(\d+)px', c, re.I)[1]) if 'min' in c.lower()
+                              else width <= int(re.search(r'(\d+)px', c, re.I)[1])) for c in rule['media'])
+                if previous and len(previous) != len(hits):
+                    raise ValueError
+                if not active:
+                    if previous and previous != hits:
+                        raise ValueError
+                    continue
+                if not hits or any(h[0] or not h[1 if rule['prop']=='display' else 2] for h in hits):
+                    raise ValueError
+                if len(row['states']) == 5 and state['alternative']:
+                    observed.add(i)
+                elif len(row['states']) != 1 or hits != previous:
+                    raise ValueError
+    if observed != set(range(len(rules))):
+        raise ValueError
+
+
+def require_states(report, rules, changes):
+    if (not report or report.get('status') == 'unverified' or any(
+            issue['status'] == 'unverified' for page in report.get('pages', []) for issue in page['issues'])):
+        raise HTTPException(422, '未能验证完整候选，未保存。')
+    if rules and (report.get('status') not in ('passed', 'minor') or not report.get('proof')
+                  or not report.get('pages') or not report.get('version')
+                  or report.get('visibility') != digest([rules, changes, report['proof']])):
+        raise HTTPException(422, '无法完整验证显隐切换和受影响页面，未保存候选。')
+
+
+async def inspect_batch(pid, key, root, project, designs, images, changes, channel, progress, baseline, rules=(), checkpoint=None):
     files, workspace = bundle(root, changes)
     binding = proof(root, files, workspace, project, designs, images)
     routes = binding['routes']
@@ -266,11 +341,14 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
     progress.update(stage='rendering', completed=0, total=len(routes), pages=[], source_state='unchanged', preview_state='unchanged',
                     checklist=[dict(page_id=pid, title=titles.get(pid, entry), regression=pid not in images)
                                for entry, pid in routes.items()])
+    options = probe_options(rules)
     if not baseline:
         original, _ = bundle(root, {})
-        before, _ = await capture(original, routes, workspace)
+        before, _ = await capture(original, routes, workspace, **options)
         baseline.update(before)
-    actual, errors = await capture(files, routes, workspace)
+    actual, errors = await capture(files, routes, workspace, **options)
+    if rules:
+        check_states(rules, routes, images, baseline, actual)
     for entry, page_id in routes.items():
         if asyncio.current_task().cancelling() or progress.get('status') in ('stopping', 'cancelled'):
             raise asyncio.CancelledError
@@ -300,5 +378,10 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
                     and re.fullmatch(r'[.#][a-zA-Z_][a-zA-Z0-9_-]{0,63}', s)]
         pages.append(dict(page_id=page_id, title=title, entry=entry, regression=regression, images=refs,
                           issues=issues, geometry=geometry, **outcome(issues)))
+        if checkpoint and not workspace and not regression:
+            checkpoint(pages[-1])
         progress.update(pages=list(pages), completed=len(pages), version=version)
-    return dict(version=version, proof=binding, pages=pages, **outcome(pages))
+    report = dict(version=version, proof=binding, pages=pages, **outcome(pages))
+    if rules:
+        report['visibility'] = digest([rules, changes, binding])
+    return report

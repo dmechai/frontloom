@@ -47,7 +47,7 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     batch.begin(pages, 'original')
     for index in range(3):
         batch.mark(index, 'sending')
-    batch.mark(0, 'staged', {'index': 0})
+    batch.mark(0, 'checking')
     assert generation.status(path, plan)['status'] == 'running'
     assert not generation.status(path, other)
     for target in (plan, other):
@@ -58,7 +58,7 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     state = generation.status(path, plan)
     assert state['status'] == 'interrupted'
     assert state['completed'] == 0
-    assert [p['state'] for p in state['pages']] == ['staged', 'unknown', 'unknown'] + ['queued']*4
+    assert [p['state'] for p in state['pages']] == ['failed', 'unknown', 'unknown'] + ['queued']*4
     generation.job_history.code_file(plan).unlink()
     assert generation.status(path, plan) == state  # 会话索引丢失，检查点仍有效。
     retry = app.ImplementationPlanInput(previous_batch=batch.id, confirm_unknown=True)
@@ -71,14 +71,41 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
         assert (path.stat().st_mtime_ns, path.read_bytes()) == before
         next_batch.begin(pages, 'original')
         assert next_batch.data['entries'] == []
-        assert all(page['state'] == 'queued' for page in next_batch.data['pages'])
+        assert [p['state'] for p in next_batch.data['pages']][:3] == ['failed','unknown','unknown']
         with pytest.raises(HTTPException):
-            batch.mark(1, 'saved', {'index': 1})
+            batch.mark(1, 'checking')
         assert json.loads(path.read_bytes())['id'] == next_batch.id
     finally:
         next_batch.lock.close()
     with pytest.raises(HTTPException):
         generation.Batch(path, plan, retry)
+
+
+def test_sealed_independent_page_survives_interruption_but_not_legacy_or_tampering(tmp_path):
+    path, plan = tmp_path/'generation.json', tmp_path/'plan.json'
+    pages = [dict(id=str(i), title=str(i)) for i in range(3)]
+    batch = generation.Batch(path, plan, app.ImplementationPlanInput())
+    batch.begin(pages, 'basis')
+    for i in range(3):
+        batch.mark(i, 'checking')
+    batch.checkpoint(dict(index=0, files=['a.html']), 'candidate')
+    batch.lock.close()
+    data = json.loads(path.read_text())
+    data['pages'][1]['state'] = 'saved'
+    data['entries'].append(dict(index=1, verified=True, seal=None))
+    path.write_text(json.dumps(data))
+    snapshot = path.read_bytes(), path.stat().st_mtime_ns
+    state = generation.status(path, plan)
+    assert state['completed'] == 1 and [p['state'] for p in state['pages']] == ['saved','failed','failed']
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == snapshot
+    retry = generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=batch.id))
+    try:
+        retry.begin(pages, 'basis')
+        assert retry.data['entries'] == data['entries'][:1]
+        retry.data['entries'][0]['files'] = ['changed.html']
+        assert generation.public(retry.data)['completed'] == 0
+    finally:
+        retry.lock.close()
 
 
 def test_save_failure_never_advances_progress(tmp_path, monkeypatch):
@@ -92,7 +119,7 @@ def test_save_failure_never_advances_progress(tmp_path, monkeypatch):
             raise OSError('no space')
         monkeypatch.setattr(generation.project_storage, 'atomic_text', fail)
         with pytest.raises(OSError):
-            batch.mark(0, 'saved', {'index': 0})
+            batch.checkpoint({'index': 0}, 'digest')
         assert not batch.data['entries']
         assert generation.status(path, plan)['completed'] == 0
     finally:

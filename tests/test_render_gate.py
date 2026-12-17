@@ -71,20 +71,20 @@ def test_scoped_title_hide_only_narrows_existing_condition():
     def check(after):
         return implementation_sources.validate_implementation({'workspace-layout.css': {'before': old, 'after': after}})
 
-    assert check(scoped)['checked'] == ['workspace-layout.css']
-    for unsafe in (scoped.replace('#projectNext', '#other'), scoped.replace('#projectChecksTitle', '#project'),
+    # 增加祖先改变优先级，不能再把它当作原规则。
+    assert check(old)['checked'] == ['workspace-layout.css']
+    for unsafe in (scoped, scoped.replace('#projectNext', '#other'), scoped.replace('#projectChecksTitle', '#project'),
                    scoped.replace('display:none;', 'display:none;position:fixed;'),
                    scoped.replace(' #workspace', ', body #workspace'), scoped + ' body {display:none}',
                    'body[data-workspace-home] #workspace { display:none; }',
                    old + scoped, scoped + ' .panel {display:contents}'):
         with pytest.raises(implementation_sources.UnsafePresentation):
             check(unsafe)
-    with pytest.raises(implementation_sources.UnsafePresentation, match='局部显隐') as rejected:
+    with pytest.raises(implementation_sources.UnsafePresentation):
         check(scoped.replace('#projectNext', '#different'))
-    assert rejected.value.reason == 'local_visibility'
     with pytest.raises(implementation_sources.UnsafePresentation, match='全局/通用'):
         implementation_sources.validate_implementation({
-            'page.css': {'before': old, 'after': scoped},
+            'page.css': {'before': old, 'after': old},
             'other.css': {'before': '', 'after': 'body {display:none}'},
         })
 
@@ -93,10 +93,13 @@ def test_scoped_visibility_exception_requires_same_unconditional_value_and_prior
     target = '#workspace #project .setup-columns .setup-result:has(#projectNext:enabled) #projectChecksTitle'
     scoped = 'body[data-workspace-home] ' + target
     assert implementation_sources.validate_implementation({
-        'workspace-layout.css': {'before': target + '{display:none}', 'after': scoped + '{display:none}'}
+        'workspace-layout.css': {'before': target + '{display:none}', 'after': target + '{display:none;color:red}'}
     })['checked'] == ['workspace-layout.css']
 
     for before, after in (
+        ('.x{display:none}.y{display:block}', '.y{display:block}.x{display:none}'),
+        ('.x{display:none;display:block}', '.x{display:none}'),
+        ('', '.x{display:none ! important}'),
         (target + '{display:block}', scoped + '{display:none}'),
         (target + '{display:none!important}', scoped + '{display:none}'),
         (target + '{display:none}', scoped + '{display:none!important}'),
@@ -115,9 +118,12 @@ def test_only_real_setup_caption_switch_can_defer_visibility_to_render():
     css = 'body[data-workspace-home] #project .entry-options > .setup-source-caption { display:none; }'
     result = implementation_sources.validate_implementation(
         {'style.css': {'before': '', 'after': css}},
-        source_context={'index.html': html, 'workspace.js': handlers},
+        source_context={'index.html': html, 'workspace.js': handlers}, defer_visibility=True,
     )
-    assert result['checked'] == ['style.css']
+    assert result['visibility'][0]['selector'] == css.split(' {')[0]
+    with pytest.raises(implementation_sources.UnsafePresentation):
+        implementation_sources.validate_implementation({'style.css': {'before': '', 'after': css + '#sourceStart{display:none}'}},
+            source_context={'index.html': html, 'workspace.js': handlers}, defer_visibility=True)
 
     with pytest.raises(implementation_sources.UnsafePresentation):
         implementation_sources.validate_implementation(

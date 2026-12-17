@@ -1,6 +1,7 @@
 """Fail-closed layout-risk classification for supported CSS rule structures."""
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 import re
 from fastapi import HTTPException
 
@@ -203,52 +204,45 @@ def _selector_objects(selector: str):
     return result
 
 
-def _safe_narrow_visibility(before: str, selector: str, prop: str, values: list[str], conditions: tuple[str,...]) -> bool:
-    """Only preserve an already-effective, unconditional display:none rule verbatim.
-
-    A matching declaration by itself is not proof: changed value, condition, priority,
-    or duplicate rules must continue through the normal fail-closed risk analysis.
-    """
-    if conditions or prop != 'display' or not values or any(value.strip().lower() != 'none' for value in values): return False
-    match=re.fullmatch(r'(body\[data-[\w-]+\]\s+)(.+)',selector)
-    if not match: return False
-    old_selector=match.group(2).strip()
-    try:
-        prior_records=_parse(before,'before.css')
-    except HTTPException:
-        return False
-    prior=_groups(prior_records)
-    old_values=prior.get(((),old_selector,'display'), [])
-    # Do not treat an unrelated display value, an added important declaration, or
-    # a duplicated/reordered override as the same pre-existing visibility rule.
-    if not old_values or any(value.strip().lower() != 'none' for value in old_values):
-        return False
-    if len(values) != len(old_values):
-        return False
-    return True
+def _visibility(records):
+    return [(r['chain'], r['selector'], r['prop'], r['value']) for r in records
+            if r['prop'] in ('display', 'visibility', 'all')]
 
 
-def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None):
-    after, old = _groups(_parse(css,path)), _groups(_parse(before,path) if before else [])
+def _ordered_risks(previous, current):
+    # Removing a winner can expose a hidden rule from another selector/file.
+    for op, i, j, k, end in SequenceMatcher(None, previous, current, autojunk=False).get_opcodes():
+        if op in ('equal', 'insert'):
+            continue
+        for offset, row in enumerate(previous[i:j]):
+            replacement = current[k + offset] if k + offset < end else None
+            if (not replacement or replacement[:3] != row[:3] or
+                    ('!' in row[3]) != ('!' in replacement[3])):
+                yield row[1], 'unknown', '显隐声明被删除、重排或优先级改变'
+
+
+def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None, pending=None):
+    current, previous = _parse(css,path), _parse(before,path) if before else []
+    after, old = _groups(current), _groups(previous)
     risks=[]
     for (conditions, selector, prop), values in after.items():
-        if before and selector and _safe_narrow_visibility(before, selector, prop, values, conditions):
-            continue
         prev=old.get((conditions,selector,prop),[])
         for value in values:
             if value in prev: prev.remove(value); continue
             if prop=='unknown': risks.append((selector,'unknown','嵌套选择器作用对象无法确认')); continue
+            if prop == 'all' or (prop in ('display', 'visibility') and not re.fullmatch(
+                    r'(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table(?:-row|-cell)?|list-item|flow-root|visible|hidden|none)', value, re.I)):
+                risks.append((selector, 'unknown', '显隐值或优先级无法确认'))
+                continue
             if prop not in _LAYOUT_PROPS: continue
             objects=_selector_objects(selector) if selector else None
             # 本次只细化隐藏规则的作用对象，尺寸/轨道及复杂选择器沿用原保护边界。
             hiding = (prop == 'display' and value.lower() == 'none'
                       or prop == 'visibility' and value.lower() == 'hidden')
+            resolved = None
             if hiding and dom is not None and objects and set(objects) != {'decoration'}:
-                resolved = dom.objects(selector)
-                if resolved is None and selector.startswith('body[data-workspace-home] #project '):
-                    # The static DOM subset intentionally omits workspace state attributes;
-                    # resolve this known stage root against the underlying complete DOM.
-                    resolved = dom.objects(selector.removeprefix('body[data-workspace-home] #project '))
+                target = selector.removeprefix('body[data-workspace-home] ')
+                resolved = dom.objects(target)
                 if resolved is not None:
                     objects = resolved
             if objects is None or 'unknown' in objects:
@@ -275,10 +269,15 @@ def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None):
                     elif set(objects)!={'container'}: risks.append((selector,'unknown','响应式网格对象无法确认'))
                     else: risks.append((selector,'narrow','主容器响应式窄轨道风险无法排除'))
             elif prop in {'display','visibility'} and (value.lower() == 'none' if prop == 'display' else value.lower() == 'hidden'):
-                if set(objects) == {'container'}: risks.append((selector,'scope','全局/通用布局容器被隐藏'))
+                if 'container' in objects: risks.append((selector,'scope','全局/通用布局容器被隐藏'))
+                elif (pending is not None and dom is not None and resolved == ['local']
+                      and path.endswith('.css') and dom.explanations(target)
+                      and all(re.fullmatch(r'@media\s*\(\s*(?:min|max)-width\s*:\s*\d{3,4}px\s*\)', c, re.I) for c in conditions)):
+                    pending.append(dict(file=path, selector=selector, media=list(conditions), prop=prop))
                 else: risks.append((selector,'local_visibility','局部控件或内容被隐藏，影响无法确认'))
             elif prop=='position' and value.lower() in {'absolute','fixed'} and set(objects)!={'decoration'}:
                 risks.append((selector,'unknown','绝对定位覆盖范围无法确认'))
             if conditions and any(c.lower().startswith(('@supports','@layer')) for c in conditions) and prop in {'width','min-width','max-width','flex-basis','grid-template-columns','grid-template','position','display','visibility'} and set(objects)!={'decoration'}:
                 risks.append((selector,'unknown','条件规则作用范围需渲染或构建证据确认'))
+    risks.extend(_ordered_risks(_visibility(previous), _visibility(current)))
     return risks

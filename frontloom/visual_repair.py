@@ -100,7 +100,7 @@ def improved(previous, candidate, targets):
 
 
 async def check(pid, key, root, project, designs, images, files, coverage, channel, progress, validate,
-                *, auto=True, previous=None, page_id=None):
+                *, auto=True, previous=None, page_id=None, rules=(), checkpoint=None):
     ids = list(images)
     baseline = {}
     rounds = (previous or {}).get('rounds', 0)
@@ -108,13 +108,13 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
     if project.get('source_mode', 'server') != 'server':
         return files, dict(gate.unavailable(ids, 'upload'), rounds=rounds)
 
-    async def inspect(candidate):
-        return await gate.inspect_batch(pid, key, root, project, designs, images, candidate, channel, progress, baseline)
+    async def inspect(candidate, save=None):
+        return await gate.inspect_batch(pid, key, root, project, designs, images, candidate, channel, progress, baseline, rules, save)
 
     async def run():
         nonlocal rounds, files, report
         if not page_id:
-            report = await inspect(files)
+            report = await inspect(files, checkpoint)
         while page_id or (auto and rounds < 2):
             if asyncio.current_task().cancelling() or progress.get('status') in ('stopping', 'cancelled'):
                 raise asyncio.CancelledError
@@ -135,7 +135,8 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                 candidate = await repair(files, coverage, targets, channel, root == gate.preview.SOURCE, images)
                 if asyncio.current_task().cancelling() or progress.get('status') in ('stopping', 'cancelled'):
                     raise asyncio.CancelledError
-                validate(candidate)
+                if (validate(candidate) or {}).get('visibility', ()) != rules:
+                    raise ValueError
             except Exception:
                 report = dict(report, stop_reason='无法在允许的展示范围和预算内修复，请检查模型或调整方案。')
                 break
