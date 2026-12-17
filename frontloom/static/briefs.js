@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=131';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=132';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=131';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=132';
 
 const inventoryBriefNotices = new Map();
 
@@ -1441,9 +1441,12 @@ $('draftSharedDesignBrief').onclick = async () => {
   if ($('draftSharedDesignBrief').disabled || ws.sharedBriefBusy) return;
   const existing = Boolean(ws.project?.analysis?.design_brief?.trim());
   const dirty = ws.sharedBriefDrafts.has(ws.project.id);
-  const send = tr('将把最新盘点结果、现有总纲及你的修改想法发送给文本模型，生成并保存新版总纲。', 'Send the latest inventory, existing brief, and your refinement ideas to the text model.');
+  const cleanRegenerate = Boolean($('excludeExistingSharedBrief')?.checked);
+  const send = cleanRegenerate
+    ? tr('将仅使用最新盘点结果和本次想法生成新版共享方向，不把当前方向作为输入。', 'Generate a clean shared direction from the latest inventory and these ideas, without using the current direction as input.')
+    : tr('将把最新盘点结果、现有总纲及你的修改想法发送给文本模型，生成并保存新版总纲。', 'Send the latest inventory, existing brief, and your refinement ideas to the text model.');
   const owner = ws.project;
-  const replacement = existing || dirty ? tr('成功后替换共享方向，相关设计稿须复核，不覆盖页面简报。', 'Replacing the shared direction requires design review and keeps page briefs.') : '';
+  const replacement = existing || dirty ? tr('成功后替换共享方向，旧原文保留备查；相关设计稿须复核，不覆盖页面简报。', 'On success, replace the shared direction while preserving its previous text for reference; designs require review and page briefs stay unchanged.') : '';
   if (!await frontloomConfirm([send, replacement].filter(Boolean).join('\n\n')) || owner !== ws.project || $('draftSharedDesignBrief').disabled) return;
   const id = ws.project.id;
   const notes = $('sharedStyleNotes').value.trim();
@@ -1455,7 +1458,8 @@ $('draftSharedDesignBrief').onclick = async () => {
   try {
     try {
       await api(`/projects/${enc(id)}/design-brief`, json('POST', {language: ws.language, style_notes: notes,
-        expected_revision: sharedRevision(owner.analysis), request_id: requestId}), 'text');
+        expected_revision: sharedRevision(owner.analysis), request_id: requestId,
+        exclude_existing: Boolean($('excludeExistingSharedBrief')?.checked)}), 'text');
     } catch (error) {
       if (error.status && (error.status < 500 || error.detail)) throw error;
     }

@@ -135,6 +135,19 @@ async function run(browser,width,height) {
   await snap('pending');assert(await page.isVisible('#specPageRecovery'));assert(!await page.isVisible('#briefsContinue'));
   assert(!await page.isVisible('#refreshSource'));
   await go('briefs');assert(await page.isVisible('#specHeading'));
+  await page.locator('.spec-refinement').evaluate(el=>el.open=true);
+  await click('#briefsEditMode');
+  const longSharedDraft='## 手动编辑\\n\\n保留我的原文与规则。\\n'.repeat(800);
+  await page.locator('#sharedDesignBrief').fill(longSharedDraft);
+  await page.locator('#excludeExistingSharedBrief').check();
+  const sharedMetrics=await page.evaluate(()=>({viewport:innerWidth,rootScrollWidth:document.documentElement.scrollWidth,
+    offenders:[...document.querySelectorAll('#briefsSharedPanel *')].filter(el=>el.getBoundingClientRect().width && el.getBoundingClientRect().right>innerWidth+1)
+      .map(el=>({id:el.id,tag:el.tagName,right:Math.round(el.getBoundingClientRect().right)}))}));
+  console.log('shared-brief-layout',JSON.stringify(sharedMetrics));
+  assert(sharedMetrics.rootScrollWidth<=sharedMetrics.viewport,JSON.stringify(sharedMetrics));
+  assert.deepEqual(sharedMetrics.offenders,[],JSON.stringify(sharedMetrics));
+  assert.equal(await page.locator('#sharedDesignBrief').inputValue(),longSharedDraft);
+  assert(await page.locator('#saveSharedDesignBrief').isEnabled());
   assert(await page.locator('#briefsSharedPreview strong').count());
   await go('design');await firstScreen(page,'openDesignRevision');
   assert((await page.locator('#canvasViewport').boundingBox()).y<height-100);

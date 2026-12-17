@@ -1314,6 +1314,18 @@ def test_document_part_number_includes_merge():
     assert events == [event for part in range(1, run.count + 1) for event in (part, 'send')]
 
 
+def test_shared_markdown_refuses_oversized_merge_instead_of_concatenating():
+    async def send(msg):
+        assert size(msg) <= DOCUMENT_LIMIT
+        return "候选章节\\n" * 8000
+
+    run = ModelRun('p', 'shared', send)
+    with pytest.raises(HTTPException, match='无法在预算内安全合并') as exc:
+        asyncio.run(markdown(run, 'shared_brief', 'write', {'existing': '来源章节\\n' * 12000}, require_merge=True))
+    assert exc.value.status_code == 422
+    assert run.count > 1
+
+
 def test_discovery_batches_run_concurrently_with_configured_limit(tmp_path):
     for number in range(20):
         (tmp_path / f'page-{number}.html').write_text(f'<title>页面 {number}</title><main>内容</main>')

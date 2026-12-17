@@ -196,12 +196,12 @@ def materials(index, root, targets, all_pages):
     return versions, list(excerpts.values()), neighbors
 
 
-def shared_context(project, targets, excerpts, style):
+def shared_context(project, targets, excerpts, style, *, include_existing=True):
     analysis = project["analysis"]
     return {
         **{k: analysis.get(k) for k in ("scope", "target_page", "product_brief", "design_system", "journeys", "instructions")},
         "inventory_summary": analysis.get("summary", ""),
-        "existing_design_brief": analysis.get("design_brief", ""),
+        "existing_design_brief": analysis.get("design_brief", "") if include_existing else "",
         "shared_rules": distinct(s for p in targets for s in p.get("shared_rules", [])),
         "pages": [{k: p.get(k) for k in ("title", "path", "purpose", "evidence", "evidence_refs")} for p in targets],
         "user_style_direction": style,

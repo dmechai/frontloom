@@ -191,7 +191,7 @@ def context_parts(value, fits):
             raise HTTPException(422, "说明字段标识过长，无法在预算内发送。")
 
 
-async def markdown(run, stage, system, context, page=""):
+async def markdown(run, stage, system, context, page="", *, require_merge=False):
     nominal = messages(system, context)
     if size(nominal) <= DOCUMENT_LIMIT:
         run.log(stage=stage, page=page, batches=1, compressed_bytes=size(nominal))
@@ -218,4 +218,6 @@ async def markdown(run, stage, system, context, page=""):
                      {"chapters": drafts})
     if len(drafts) > 1 and size(merge) <= DOCUMENT_LIMIT:
         return await run.call(stage + "_merge", DOCUMENT_LIMIT, merge, page)
+    if require_merge:
+        raise HTTPException(422, "共享方向分片无法在预算内安全合并；原有共享方向未更改，请缩短输入或稍后重试。")
     return "\n\n".join(drafts)
