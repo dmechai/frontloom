@@ -682,7 +682,7 @@ def test_seven_page_job_with_scoped_hide_and_ordinary_match_retry(tmp_path, monk
 
 
 @pytest.mark.parametrize('match_failure', [False, True])
-def test_unsafe_side_track_ends_job_without_repair(tmp_path, monkeypatch, match_failure):
+def test_unsafe_side_track_gets_one_repair_then_is_rechecked(tmp_path, monkeypatch, match_failure):
     project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
     calls = []
 
@@ -700,7 +700,11 @@ def test_unsafe_side_track_ends_job_without_repair(tmp_path, monkeypatch, match_
     result = asyncio.run(module.run_implementation_job(project_id, ('https://relay.example', 'key', 'model', 'responses')))
     assert result['status'] == 'failed' and result['reason'] == 'side_track'
     assert result['page_id'] == 'p0' and 'setup-columns' not in str(result)
-    assert len(calls) == 1 + match_failure
+    assert len(calls) == 2
+    if match_failure:
+        assert '逐字复制唯一 old' in calls[-1][-1]['content']
+    else:
+        assert '安全检查拦截了局部布局' in calls[-1][-1]['content']
     assert not module.implementation_plan_file(project_id).exists()
     assert (root / 'style.css').read_text() == texts['style.css']
 

@@ -3715,8 +3715,12 @@ async def logged_implementation_plan(
                         break
                     except UnsafeEdit as exc:
                         raise UnsafePresentation(422, '检测到运行时样式注入，已拦截。') from exc
-                    except UnsafePresentation:
-                        raise
+                    except UnsafePresentation as exc:
+                        # 可纠正的局部显隐/侧栏风险进入既有的唯一修复轮；其余安全禁项仍立即拦截。
+                        if getattr(exc, 'reason', None) not in {'local_visibility', 'side_track'} or attempt == 1:
+                            raise
+                        last_error = str(exc.detail)
+                        retry_summary = f"安全检查拦截了局部布局：{last_error[:400]}；保留原显隐条件并改用可收缩布局，然后重新校验。"
                     except HTTPException as exc:
                         if "upstream relay returned http" in str(exc.detail).lower():
                             raise HTTPException(422, "文本模型拒绝本次请求，请检查模型设置或减少选中页面。") from exc
