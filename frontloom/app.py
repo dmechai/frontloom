@@ -3734,10 +3734,13 @@ async def logged_implementation_plan(
                         raise UnsafePresentation(422, '检测到运行时样式注入，已拦截。') from exc
                     except UnsafePresentation as exc:
                         # 可纠正的局部显隐/侧栏风险进入既有的唯一修复轮；其余安全禁项仍立即拦截。
-                        if getattr(exc, 'reason', None) not in {'local_visibility', 'side_track'} or attempt == 1 or not auto_repair:
-                            raise
                         last_error = str(exc.detail)
-                        if 'setup-route-rail' in last_error or '导航' in last_error:
+                        targeted_navigation = (getattr(exc, 'reason', None) == 'scope'
+                                               and 'setup-route-rail' in last_error)
+                        if (getattr(exc, 'reason', None) not in {'local_visibility', 'side_track'}
+                                and not targeted_navigation) or attempt == 1 or not auto_repair:
+                            raise
+                        if targeted_navigation:
                             retry_summary = f"导航显隐校验拦截：{last_error[:400]}；仅定向恢复原导航并保留其阶段条件，然后对所有阶段完整复检，不得隐藏导航或放行未知 scope。"
                         else:
                             retry_summary = f"安全检查拦截了局部布局：{last_error[:400]}；保留原显隐条件并改用可收缩布局，然后重新校验。"

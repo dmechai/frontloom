@@ -681,6 +681,54 @@ def test_seven_page_job_with_scoped_hide_and_ordinary_match_retry(tmp_path, monk
     assert all((root / path).read_text() == text for path, text in texts.items())
 
 
+def test_setup_navigation_scope_hide_is_corrected_and_rechecked(tmp_path, monkeypatch):
+    project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
+    original = "#project.setup-workspace > .setup-route-rail { display: flex; }"
+    hidden = "#project.setup-workspace > .setup-route-rail { display: none; }"
+    texts['index.html'] = texts['index.html'].replace('<main>', '<main id="project" class="setup-workspace"><nav class="setup-route-rail">导航</nav>')
+    texts['style.css'] += original + '\n'
+    for path, text in texts.items():
+        (root / path).write_text(text)
+    calls = []
+
+    async def respond(messages, channel, *, images=()):
+        calls.append(messages)
+        if len(calls) == 1:
+            return _proposal('p0', {'path': 'style.css', 'old': original, 'new': hidden})
+        assert '仅定向恢复原导航' in messages[-1]['content']
+        return _proposal('p0', {'path': 'style.css', 'old': original, 'new': original.replace('display: flex', 'display: block')})
+
+    monkeypatch.setattr(module, 'chat_with_channel', respond)
+    result = asyncio.run(module.run_implementation_job(project_id, ('https://relay.example', 'key', 'model', 'responses')))
+    assert result['status'] == 'ready', result
+    assert len(calls) == 2
+    assert 'display: none' not in (root / 'style.css').read_text()
+    assert result['proposal']['render_check']['correction_requests_used'] == 1
+    assert 'setup-route-rail' in (root / 'style.css').read_text()
+
+
+
+def test_setup_navigation_scope_hide_still_fails_closed(tmp_path, monkeypatch):
+    project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)
+    original = "#project.setup-workspace > .setup-route-rail { display: flex; }"
+    hidden = "#project.setup-workspace > .setup-route-rail { display: none; }"
+    texts['index.html'] = texts['index.html'].replace('<main>', '<main id="project" class="setup-workspace"><nav class="setup-route-rail">导航</nav>')
+    texts['style.css'] += original + '\n'
+    for path, text in texts.items():
+        (root / path).write_text(text)
+    calls = []
+
+    async def respond(messages, channel, *, images=()):
+        calls.append(messages)
+        return _proposal('p0', {'path': 'style.css', 'old': original, 'new': hidden})
+
+    monkeypatch.setattr(module, 'chat_with_channel', respond)
+    result = asyncio.run(module.run_implementation_job(project_id, ('https://relay.example', 'key', 'model', 'responses')))
+    assert result['status'] == 'failed' and result['reason'] == 'scope'
+    assert len(calls) == 2
+    assert (root / 'style.css').read_text() == texts['style.css']
+
+
 @pytest.mark.parametrize('match_failure', [False, True])
 def test_unsafe_side_track_gets_one_repair_then_is_rechecked(tmp_path, monkeypatch, match_failure):
     project_id, root, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, 1)

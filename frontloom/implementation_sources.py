@@ -376,7 +376,9 @@ def validate_implementation(
                 elif kind == 'unknown':
                     raise UnsafePresentation(422, f'{name}: 作用对象无法确认（选择器 {selector}）；作用范围无法确认，保持安全拦截。')
                 elif kind == 'scope':
-                    raise UnsafePresentation(422, f'{name}: 全局/通用容器布局或显隐范围无法确认（选择器 {selector}）；保持安全拦截。')
+                    error = UnsafePresentation(422, f'{name}: 全局/通用容器布局或显隐范围无法确认（选择器 {selector}）；保持安全拦截。')
+                    error.reason = kind
+                    raise error
                 else:
                     raise UnsafePresentation(422, f"{name}: {reason}（选择器 {selector}，窄固定网格列或主容器轨道），可能挤压本页或误伤其他页面；请改用可收缩布局并验证目标视口。")
             # Backward-compatible concise guard for unclassified fixed tracks.
