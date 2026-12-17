@@ -243,49 +243,9 @@ def _validate_html_anchor_contract(path: str, before: str, after: str, source_co
         raise UnsafePresentation(422, f"{path}: 依赖的 DOM 锚点检查未通过（{'；'.join(details)}）；请保留功能节点、属性和依赖值。")
 
 
-# 只识别单一后代链：工作区、页面、具体条件和末端 ID。不能用页面标记豁免整个规则组。
-_SCOPED_HIDE = re.compile(
-    r"(body\[data-[\w-]+\]\s+)(#[\w-]+\s+#[\w-]+(?:\s+\.[\w-]+)+"
-    r":has\(#[\w-]+:enabled\)\s+#[\w-]+)"
-)
-_SIDE_TRACK = re.compile(
-    r"minmax\(\s*0\s*,\s*1fr\s*\)\s+minmax\(\s*\d+px\s*,\s*\d+(?:\.\d+)?%\s*\)\s*", re.I
-)
-
-
-def _layout_risk_rules(css: str, *, before: str = '') -> list[tuple[str, str, str]]:
-    risks = []
-    risky_container = re.compile(r"^(?:html|body|main|#app|\.app|\.container|\.workspace|\.page|\.content|\.layout)(?:$|[\s.#:[>+~])", re.I)
-    page_container = re.compile(r"(?:main|container|workspace|page|content|layout|inventory|recent|project|list|panel|column)", re.I)
-    narrow_relative = re.compile(r"(?:\d+(?:\.\d+)?%|\b(?:[1-9]|1\d|20)(?:\.\d+)?rem\b|clamp\([^)]*(?:%|rem)[^)]*\))", re.I)
-    hidden_sidebar = re.compile(r"(?:sidebar|side[-_]?nav|briefs-sidebar)[^{]*\{[^}]*display\s*:\s*none", re.I)
-    has_hidden_sidebar = bool(hidden_sidebar.search(css))
-    for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
-        selector, body = rule.groups()
-        selector = selector.strip()
-        declarations = body.strip()
-        narrow = re.search(r"(?:width|min-width|max-width|flex-basis)\s*:\s*(?:[1-9]\d?|1[0-5]\d)px\b", declarations, re.I)
-        narrow_track = re.search(r"(?:grid-template-columns|grid-template)\s*:[^;{}]*(?:\b(?:[1-9]\d?|1[0-5]\d)px\b|minmax\(\s*(?:[1-9]\d?|1[0-5]\d)px)", declarations, re.I)
-        grid_tracks = re.search(r"grid-template-columns\s*:\s*([^;{}]+)", declarations, re.I)
-        relative_track = bool(grid_tracks and narrow_relative.search(grid_tracks.group(1)) and re.search(r"\b(?:fr|minmax|clamp)\b", grid_tracks.group(1), re.I))
-        layout_declarations = re.findall(r"(?:width|min-width|max-width|flex-basis|grid-template(?:-columns)?|display|position)\s*:\s*[^;]+", declarations, re.I)
-        side_track = relative_track and _SIDE_TRACK.fullmatch(grid_tracks.group(1))
-        if side_track and page_container.search(selector):
-            risks.append((selector, 'side_track', '百分比副列有最小宽度，无法确认窄屏下能安全折行: ' + ';'.join(layout_declarations)))
-        elif (narrow or narrow_track or relative_track) and page_container.search(selector):
-            risks.append((selector, 'narrow', "主容器/内容区使用过窄固定宽度或响应式窄轨道: " + ";".join(layout_declarations)))
-        if has_hidden_sidebar and relative_track and page_container.search(selector):
-            risks.append((selector, 'narrow', "侧栏隐藏时仍保留窄网格占位: " + ";".join(layout_declarations)))
-        if risky_container.search(selector) and layout_declarations:
-            scoped = _SCOPED_HIDE.fullmatch(selector)
-            if scoped and re.fullmatch(r'display\s*:\s*none\s*;?', declarations, re.I):
-                # 只有原位置、原条件、原声明不变，仅增加祖先限制时才可证明是旧规则收窄。
-                start = rule.start() + len(rule.group(1)) - len(rule.group(1).lstrip())
-                if len(css) - len(before) != len(scoped[1]) or css[:start] + css[start + len(scoped[1]):] != before:
-                    risks.append((selector, 'local_visibility', '无法确认局部显隐规则仅收窄了原有条件: ' + declarations))
-            else:
-                risks.append((selector, 'scope', "全局/通用容器规则包含布局属性: " + ";".join(layout_declarations)))
-    return risks
+def _layout_risk_rules(css: str, *, before: str = '', path: str = '') -> list[tuple[str, str, str]]:
+    from .layout_css import analyze_layout_css
+    return analyze_layout_css(css, path=path, before=before)
 
 
 def _validate_css_page_isolation(before: str, after: str) -> None:
@@ -376,9 +336,13 @@ def validate_implementation(
                 diagnostic = next((line for line in result.stderr.splitlines() if line.startswith("SyntaxError:")), "Invalid JavaScript syntax")
                 raise HTTPException(422, f"{name}: {diagnostic}. Generate a new proposal.")
         elif suffix in {".css", ".scss"}:
+            if not is_within_parse_limit(text):
+                skipped.append(name)
+                continue
+            if parse_css_statements(text, allow_line_comments=(suffix == ".scss"), parse_cache=parse_cache) is None:
+                raise HTTPException(422, f"{name}: Invalid CSS syntax (unbalanced braces, strings, or comments). Generate a new proposal.")
             # New stylesheets are fully evaluated too; otherwise the first shared CSS file could bypass guards.
-            before_risks = set(_layout_risk_rules(before or ""))
-            introduced_risks = [risk for risk in _layout_risk_rules(after, before=before or '') if risk not in before_risks]
+            introduced_risks = _layout_risk_rules(after, before=before or '', path=name)
             if introduced_risks:
                 selector, kind, reason = introduced_risks[0]
                 if kind in {'side_track', 'local_visibility'}:
@@ -386,9 +350,11 @@ def validate_implementation(
                     error = UnsafePresentation(422, f'{name}: {reason}（选择器 {selector}）；{advice}')
                     error.reason = kind
                     raise error
+                if kind == 'unknown':
+                    raise UnsafePresentation(422, f'{name}: 作用对象无法确认（选择器 {selector}）；作用范围无法确认，保持安全拦截。')
                 if kind == 'scope':
-                    raise UnsafePresentation(422, f'{name}: {reason}（选择器 {selector}）；请保留既有显隐条件并避免修改通用容器。')
-                raise UnsafePresentation(422, f"{name}: {reason}（窄固定网格列或主容器轨道，选择器 {selector}），可能挤压本页或误伤其他页面；请改用可收缩的 minmax(0, 1fr)、min-width: 0、内容驱动宽度或页面作用域选择器后重试。")
+                    raise UnsafePresentation(422, f'{name}: 全局/通用容器布局或显隐范围无法确认（选择器 {selector}）；保持安全拦截。')
+                raise UnsafePresentation(422, f"{name}: {reason}（选择器 {selector}，窄固定网格列或主容器轨道），可能挤压本页或误伤其他页面；请改用可收缩布局并验证目标视口。")
             # Backward-compatible concise guard for unclassified fixed tracks.
             def narrow_content_tracks(value: str) -> list[str]:
                 findings = []

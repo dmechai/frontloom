@@ -243,6 +243,37 @@ def test_duplicate_translation_and_business_anchor_are_not_waived():
         assert 'secret-action' not in error.value.detail
 
 
+def test_layout_rules_classify_real_objects_not_selector_substrings():
+    pseudo_before = '''#workspace #project { display:grid; grid-template-columns:1fr 1fr;
+      & .entry-options > button.workspace-control::before { content:""; position:absolute; width:22px; height:22px; }
+    }'''
+    assert sources.validate_implementation({'workspace-layout.css': {'before': '', 'after': pseudo_before}})['checked'] == ['workspace-layout.css']
+
+    real_narrow = '#project .main-content { display:grid; grid-template-columns: 80px 1fr; }'
+    with pytest.raises(sources.UnsafePresentation, match='窄固定网格列'):
+        sources.validate_implementation({'style.css': {'before': '', 'after': real_narrow}})
+
+    for uncertain in [
+        '@media (max-width: 700px) { #project .main-content { width:80px; } }',
+        '#project :is(.main-content,.sidebar) { width:80px; }',
+        '#project { & :where(.main-content) { width:80px; } }',
+    ]:
+        with pytest.raises(sources.UnsafePresentation):
+            sources.validate_implementation({'style.css': {'before': '', 'after': uncertain}})
+
+    # Moving a 22px width onto the actual layout box is not covered by the pseudo-element case.
+    actual_container = '#workspace #project .entry-options { width:22px; }'
+    with pytest.raises(sources.UnsafePresentation):
+        sources.validate_implementation({'style.css': {'before': '', 'after': actual_container}})
+    with pytest.raises(sources.UnsafePresentation):
+        sources.validate_implementation({'style.css': {'before': '', 'after': '#project #submitProject { display:none; }'}})
+
+
+def test_layout_parser_does_not_treat_comments_or_strings_as_rules():
+    css = '/* .main { width:20px } */ .card { content:"width: 20px;"; color:red; }'
+    assert sources.validate_implementation({'style.css': {'before': '', 'after': css}})['checked'] == ['style.css']
+
+
 def test_layout_validator_rejects_new_narrow_generic_container_and_global_layout_rules():
     cases = [
         (".container { width: auto; }", ".container { width: 72px; }"),
