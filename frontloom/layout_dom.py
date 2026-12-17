@@ -97,6 +97,18 @@ class LayoutDOM:
             except (ValueError, AssertionError, RecursionError):
                 self.valid = False
 
+    def navigation(self, selector):
+        # Only a unique semantic rail below an explicit page root. The browser
+        # independently resolves it again against every entry and viewport.
+        match = re.fullmatch(r'(#[a-zA-Z_][\w-]*)(?:\.[\w-]+)*(?:\s*>\s*|\s+)(?:nav|[.#][\w-]+)', selector)
+        if not match or match[1].lower() in {'#app', '#root', '#workspace', '#pagespanel', '#main'}:
+            return False
+        parts = selector.replace('>', ' > ').split()
+        roots = [n for doc in self.documents for n in _selected(doc.nodes, [match[1]])]
+        nodes = [n for doc in self.documents for n in _selected(doc.nodes, parts)]
+        return (len(roots) == len(nodes) == 1 and roots[0]['tag'] not in {'html', 'body'}
+                and (nodes[0]['tag'] == 'nav' or nodes[0]['attrs'].get('role') == 'navigation'))
+
     def explanations(self, selector):
         # Only called after objects() has resolved this exact selector.
         for document in self.documents:

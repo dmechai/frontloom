@@ -71,12 +71,14 @@ def encode_project(root: Path, names: list[str], changes: dict[str, Any]) -> tup
 
 
 def check_files(files: dict[str, str], entries: list[str], *, timeout: float | None = None,
-                capture=False, workspace=False, selectors=(), widths=()) -> dict[str, Any]:
+                capture=False, workspace=False, selectors=(), widths=(), navigation=False) -> dict[str, Any]:
     endpoint = os.environ.get("RENDER_CHECK_URL", "").strip().rstrip("/")
     if not endpoint:
         raise HTTPException(503, "独立浏览器体检服务未配置，未放行写回或发布。")
     payload = {"files": files, "entries": entries, "candidate_sha256": _canonical_digest(files)}
     payload.update(capture=capture, workspace=workspace, selectors=selectors, widths=widths)
+    if navigation:
+        payload['navigation'] = True
     token = os.environ.get("RENDER_SERVICE_TOKEN", "")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:

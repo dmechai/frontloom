@@ -31,6 +31,7 @@ SLOTS = asyncio.Semaphore(1)
 
 
 class CheckRequest(BaseModel):
+    navigation: bool = False
     selectors: list[str] = Field(default_factory=list, max_length=16)
     widths: list[int] = Field(default_factory=list, max_length=12)
     capture: bool = False
@@ -183,15 +184,22 @@ async def _inspect_page(page, url: str, width: int, height: int, stage='') -> di
     return result
 
 
-async def _probe(page, selectors, url):
+async def _probe(page, selectors, url, navigation=False):
     # Isolated Playwright actions, never DOM.click(): disabled/covered buttons must fail.
     async def snapshot():
-        return await page.evaluate("""selectors => {
+        state = await page.evaluate("""([selectors, navigation]) => {
           const visible = el => el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
             el.getBoundingClientRect().width>0 && el.getBoundingClientRect().height>0;
+          const rail = navigation && document.querySelector(selectors[0]);
+          const root = rail && document.querySelector(selectors[0].match(/^#[\\w-]+/)[0]);
+          const toggles = root ? [...root.querySelectorAll('button[aria-expanded][aria-controls]')]
+            .filter(el => visible(el) && document.getElementById(el.getAttribute('aria-controls'))?.matches('nav,[role=navigation]')) : [];
+          if (toggles.length > 1) throw Error('ambiguous navigation controls');
           const controls = [...document.querySelectorAll('button,input,select,textarea,a[href],[role=button]')]
-            .filter(visible).map(el=>[el.tagName,el.id,el.name,el.disabled,el.tabIndex]);
-          const hits = selectors.map(s=>[...document.querySelectorAll(s)].map(el=>{
+            .filter(visible).filter(el => !(rail && rail.contains(el) && el.matches('a[href]')) && !toggles.includes(el))
+            .map(el=>[el.tagName,el.id,el.name,el.disabled,el.tabIndex,
+              ...(navigation ? [getComputedStyle(el).pointerEvents,!!el.closest('[inert],[aria-hidden=true]')] : [])]);
+          const hits = (navigation ? [] : selectors).map(s=>[...document.querySelectorAll(s)].map(el=>{
             if (!el.matches('span,small,p') || el.childElementCount || el.closest('button,a,[role],[tabindex]') ||
                 [...el.attributes].some(a=>!['class','data-en','aria-hidden'].includes(a.name)) ||
                 !['sourceStart','scratchStart'].every(id=>el.parentElement.querySelector(':scope > button#'+id)))
@@ -209,8 +217,17 @@ async def _probe(page, selectors, url):
             const r=el.getBoundingClientRect();
             return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
           });
-          return {hits,controls,alternative:!!alternative,overflow:document.documentElement.scrollWidth>innerWidth+2};
-        }""", selectors)
+          return {hits,controls,alternative:!!alternative,overflow:document.documentElement.scrollWidth>innerWidth+2,
+            ...(navigation ? {toggle: toggles[0]?.getAttribute('aria-controls') || null} : {})};
+        }""", [selectors, navigation])
+        if navigation:
+            if __package__:
+                from .navigation import _navigation
+            else:
+                from navigation import _navigation
+            selector, = selectors
+            state['navigation'] = await _navigation(page, selector, url)
+        return state
 
     states = [await snapshot()]
     if await page.locator('#sourceStart').is_visible():
@@ -350,7 +367,9 @@ async def check(payload: CheckRequest, authorization: str | None = Header(defaul
                                 result['png'] = base64.b64encode(png).decode('ascii')
                             if payload.selectors:
                                 page.set_default_timeout(1500)
-                                result['states'] = await asyncio.wait_for(_probe(page, payload.selectors, url), 8)
+                                result['states'] = await asyncio.wait_for(
+                                    _probe(page, payload.selectors, url, payload.navigation),
+                                    min(remaining, 20 if payload.navigation else 8))
                             if time.monotonic() - started > MAX_REQUEST_SECONDS:
                                 raise asyncio.TimeoutError
                             result.update(entry=entry)

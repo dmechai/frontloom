@@ -402,7 +402,8 @@ def test_shared_file_pages_draft_concurrently_and_merge_without_overwriting(tmp_
     asyncio.run(exercise())
 
 
-def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_path, monkeypatch):
+@pytest.mark.parametrize('enabled', [True, False])
+def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_path, monkeypatch, enabled):
     async def exercise():
         project_id, _, texts, _, _ = _setup_shared_plan_fixture(tmp_path, monkeypatch, page_count=2)
         calls_by_page = {'p0': 0, 'p1': 0}
@@ -438,8 +439,15 @@ def test_shared_file_overlap_conflict_triggers_ordered_rebase_and_recovers(tmp_p
             })
 
         monkeypatch.setattr(module, 'chat_with_channel', respond)
+        if not enabled:
+            with pytest.raises(module.HTTPException):
+                await module.logged_implementation_plan(
+                    project_id, ('https://relay.example', 'key', 'model', 'responses'), None, auto_repair=False)
+            assert calls_by_page == {'p0': 1, 'p1': 1}
+            return
         result = await module.logged_implementation_plan(
             project_id, ('https://relay.example', 'key', 'model', 'responses'), None)
+        assert result['render_check']['correction_requests_used'] == 1
         assert calls_by_page == {'p0': 1, 'p1': 2}
         assert [item['page_id'] for item in result['coverage']] == ['p0', 'p1']
         plan_data = json.loads(module.implementation_plan_file(project_id).read_text(encoding='utf-8'))

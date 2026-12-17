@@ -269,7 +269,12 @@ def analyze_layout_css(css: str, *, path: str, before: str = '', dom=None, pendi
                     elif set(objects)!={'container'}: risks.append((selector,'unknown','响应式网格对象无法确认'))
                     else: risks.append((selector,'narrow','主容器响应式窄轨道风险无法排除'))
             elif prop in {'display','visibility'} and (value.lower() == 'none' if prop == 'display' else value.lower() == 'hidden'):
-                if 'container' in objects: risks.append((selector,'scope','全局/通用布局容器被隐藏'))
+                boundary = (re.fullmatch(r'@media\s*\(\s*(?:min|max)-width\s*:\s*(\d{3,4})px\s*\)', conditions[0], re.I)
+                            if len(conditions) == 1 else None)
+                if (pending is not None and path.endswith('.css') and boundary and 320 < int(boundary[1]) < 1600
+                        and resolved == ['container'] and dom.navigation(selector)):
+                    pending.append(dict(file=path, selector=selector, media=list(conditions), prop=prop, kind='navigation'))
+                elif 'container' in objects: risks.append((selector,'scope','全局/通用布局容器被隐藏'))
                 elif (pending is not None and dom is not None and resolved == ['local']
                       and path.endswith('.css') and dom.explanations(target)
                       and all(re.fullmatch(r'@media\s*\(\s*(?:min|max)-width\s*:\s*\d{3,4}px\s*\)', c, re.I) for c in conditions)):

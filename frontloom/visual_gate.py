@@ -274,7 +274,59 @@ def probe_options(rules):
             if not 320 < boundary < 1600:
                 raise ValueError
             widths.update((boundary-1, boundary, boundary+1))
-    return dict(selectors=[r['selector'] for r in rules], widths=sorted(widths - {w for w, _ in render_gate.RENDERED_VIEWPORTS}))
+    options = dict(selectors=[r['selector'] for r in rules], widths=sorted(widths - {w for w, _ in render_gate.RENDERED_VIEWPORTS}))
+    if any(r.get('kind') == 'navigation' for r in rules):
+        if len(rules) != 1:
+            raise ValueError
+        options['navigation'] = True
+    return options
+
+
+def _check_navigation(rule, routes, images, before, actual, widths):
+    condition, = rule['media']
+    boundary = int(re.search(r'(\d+)px', condition, re.I)[1])
+    owners = set()
+    for entry, page_id in routes.items():
+        seen = set()
+        for width in widths:
+            old, row = before[entry, width], actual[entry, width]
+            if (old['pageErrors'] or row['pageErrors'] or len(old['states']) not in (1, 5)
+                    or len(old['states']) != len(row['states'])):
+                raise ValueError
+            active = width >= boundary if 'min' in condition.lower() else width <= boundary
+            for prior, state in zip(old['states'], row['states'], strict=True):
+                if state['overflow'] or prior['controls'] != state['controls']:
+                    raise ValueError
+                original, current = prior['navigation'], state['navigation']
+                seen.add(current is not None)
+                if original is None and current is None:
+                    continue
+                if not original or not current or page_id not in images:
+                    raise ValueError
+                if active and not state['toggle']:
+                    raise ValueError
+                if (not active or prior['toggle']) and state['toggle'] != prior['toggle']:
+                    raise ValueError
+                owners.add(entry)
+                hidden = [rule['prop'] == 'display', rule['prop'] == 'visibility'] if active else [False, False]
+                if (original['hidden'] != [False, False] or original['method'] != 'tab-click-return-v1'
+                        or not 1 <= original['count'] <= 12 or not re.fullmatch('[a-f0-9]{64}', original['targets'])
+                        or current != dict(original, hidden=hidden)):
+                    raise ValueError
+            if page_id not in images and old['png'] != row['png']:
+                raise ValueError
+        if len(seen) != 1:
+            raise ValueError
+    if len(owners) != 1:
+        raise ValueError
+    return routes[owners.pop()]
+
+
+def _visibility_seal(rules, changes, report):
+    binding = [rules, changes, report['proof']]
+    if any(r.get('kind') == 'navigation' for r in rules):
+        binding.extend(['navigation-v1', report['version']])
+    return digest(binding)
 
 
 def check_states(rules, routes, images, before, actual):
@@ -282,6 +334,8 @@ def check_states(rules, routes, images, before, actual):
     expected = {(entry, w) for entry in routes for w in widths}
     if set(actual) != expected or set(before) != expected:
         raise ValueError
+    if rules[0].get('kind') == 'navigation':
+        return _check_navigation(rules[0], routes, images, before, actual, widths)
     observed = set()
     targets = {}
     for (entry, width), row in actual.items():
@@ -324,14 +378,17 @@ def check_states(rules, routes, images, before, actual):
 def require_states(report, rules, changes):
     if (not report or report.get('status') == 'unverified' or any(
             issue['status'] == 'unverified' for page in report.get('pages', []) for issue in page['issues'])):
+        if rules and any(rule.get('kind') == 'navigation' for rule in rules):
+            raise HTTPException(422, '未能验证导航菜单操作、全部原目标及其他页面，未保存候选。')
         raise HTTPException(422, '未能验证完整候选，未保存。')
     if rules and (report.get('status') not in ('passed', 'minor') or not report.get('proof')
                   or not report.get('pages') or not report.get('version')
-                  or report.get('visibility') != digest([rules, changes, report['proof']])):
+                  or report.get('visibility') != _visibility_seal(rules, changes, report)):
         raise HTTPException(422, '无法完整验证显隐切换和受影响页面，未保存候选。')
 
 
-async def inspect_batch(pid, key, root, project, designs, images, changes, channel, progress, baseline, rules=(), checkpoint=None):
+async def inspect_batch(pid, key, root, project, designs, images, changes, channel, progress, baseline,
+                        rules=(), checkpoint=None, coverage=()):
     files, workspace = bundle(root, changes)
     binding = proof(root, files, workspace, project, designs, images)
     routes = binding['routes']
@@ -348,7 +405,10 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
         baseline.update(before)
     actual, errors = await capture(files, routes, workspace, **options)
     if rules:
-        check_states(rules, routes, images, baseline, actual)
+        owner = check_states(rules, routes, images, baseline, actual)
+        if options.get('navigation') and not any(
+                item['page_id'] == owner and rules[0]['file'] in item['file_impact'] for item in coverage):
+            raise ValueError('导航变更与目标页面不符')
     for entry, page_id in routes.items():
         if asyncio.current_task().cancelling() or progress.get('status') in ('stopping', 'cancelled'):
             raise asyncio.CancelledError
@@ -383,5 +443,5 @@ async def inspect_batch(pid, key, root, project, designs, images, changes, chann
         progress.update(pages=list(pages), completed=len(pages), version=version)
     report = dict(version=version, proof=binding, pages=pages, **outcome(pages))
     if rules:
-        report['visibility'] = digest([rules, changes, binding])
+        report['visibility'] = _visibility_seal(rules, changes, report)
     return report

@@ -8,6 +8,7 @@ import tempfile
 import shutil
 import subprocess
 import time
+from contextlib import nullcontext
 from threading import Lock
 import io
 import ipaddress
@@ -3610,7 +3611,7 @@ async def logged_implementation_plan(
     plan_started = time.monotonic()
     implementation_log("plan_started", input_bytes=sum(len(content.encode("utf-8")) for content in source.values()), page_count=len(pages), source_file_count=len(source))
 
-    async def generate_page_output(index, page, design, page_source, prior_coverage):
+    async def generate_page_output(index, page, design, page_source, prior_coverage, *, rebasing=False):
         page_started = time.monotonic()
         page_token = implementation_page_context.set(page["id"])
         attempt_token = implementation_attempt.set(1)
@@ -3649,7 +3650,7 @@ async def logged_implementation_plan(
                 "Do not introduce broad descendant selectors, :has(), display: contents, zero-width/empty grid columns, or spacer/placeholder elements to position content. Build with explicit semantic containers and real content; use responsive grid/flex rules that collapse cleanly at narrow widths. Keep every column tied to visible content and avoid fixed empty tracks. "
                 "编辑 HTML 前核对 protected_dom_anchors：保留现有功能节点及其 id、事件绑定、data-* 属性和选择器/业务依赖的原值。"
                 "尤其保留提示节点及其 data-en、data-placeholder-en 等翻译属性、非空译文和语言切换结构；不要用 SVG 或新文案替换、移动或删除这些节点。装饰插图放在翻译节点外。"
-                "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。导航、导航轨道及其标题不得因视觉修复被隐藏；若命中 setup-route-rail 或导航相关 display:none，只允许定向移除该新增隐藏或恢复原导航，并对全部阶段完整复检，不得放行或笼统重试 scope。直接从页面唯一根节点定位具体子元素。"
+                "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。导航不得无条件隐藏。仅允许在唯一页面ID下、单一明确像素屏宽条件内收起语义导航，且必须有现成可操作的菜单和完整原目标；无法确认时保留原导航。直接从页面唯一根节点定位具体子元素。"
                 "主列和副列均不要混用百分比、rem、clamp 与弹性网格轨道，尤其不要使用 minmax(0, 1fr) minmax(220px, 25%)。优先保留安全的现有分栏，需调整时用 min-width: 0、可换行 flex 或 minmax(0, 1fr) 单列，窄屏堆叠，隐藏侧栏不留占位。"
                 "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
                 "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
@@ -3698,9 +3699,13 @@ async def logged_implementation_plan(
                         async with asyncio.timeout_at(model_deadline):
                             if asyncio.get_running_loop().time() >= model_deadline:
                                 raise TimeoutError
+                            correcting = rebasing or attempt > 0
+                            if correcting and not reserve_correction():
+                                raise HTTPException(502, f"页面「{page['title']}」的自动纠正已关闭或额度已用尽，未写入任何文件。")
                             if batch:
                                 batch.mark(index, 'sending')
-                            result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
+                            with generation.correction_request() if correcting else nullcontext():
+                                result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
                             if batch:
                                 batch.mark(index, 'checking')
                     except TimeoutError as exc:
@@ -3767,8 +3772,8 @@ async def logged_implementation_plan(
                 if attempt == 1:
                     # Internal diagnostic for the generation run; the job boundary maps it to fixed advice.
                     raise HTTPException(502, f"页面「{page['title']}」经过 2 次生成和修复仍未能提供有效的页面级方案：{last_error}。未写入任何文件。")
-                if not reserve_correction():
-                    raise HTTPException(502, f"页面「{page['title']}」的纠正请求额度已用尽，未写入任何文件。")
+                if not auto_repair:
+                    raise HTTPException(502, f"页面「{page['title']}」未通过检查，自动纠正已关闭。")
                 # Keep retry context compact: never re-inject 30 KB of rejected JSON into history.
                 messages = [
                     *base_messages,
@@ -3809,7 +3814,8 @@ async def logged_implementation_plan(
                     updated_at=datetime.now(timezone.utc).isoformat(),
                 )
             try:
-                result = await generate_page_output(index, page, design, page_source, prior_coverage)
+                result = await generate_page_output(index, page, design, page_source, prior_coverage,
+                                                    rebasing=not count_generated)
                 if count_generated:
                     async with progress_lock:
                         generated_count += 1
@@ -4295,6 +4301,9 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
         raise HTTPException(409, '本批仍在检查，请等待结果。')
     plan = job_history.read(key)
     previous = plan.get('render_check') or {}
+    if (previous.get('auto_repair') is not True or generation.corrections_used(previous) >= generation.CORRECTION_LIMIT
+            or previous.get('correction_unknown')):
+        raise HTTPException(409, '本批纠正已关闭、结果未知或额度已用尽，未发送请求。')
     if (not payload.token or plan.get('token') != payload.token or payload.page_id not in (plan.get('page_ids') or [])
             or job_history.read(job_history.code_file(key)).get('status') != 'ready'
             or not any(p['page_id'] == payload.page_id and p['status'] in ('layout', 'design', 'minor')
@@ -4325,7 +4334,7 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
                                                    source_context=context, defer_visibility=True)
 
                 rules = validate(plan['files']).get('visibility', ())
-                initial_used = previous.get('correction_requests_used', 0)
+                initial_used = generation.corrections_used(previous)
                 manual_budget = {'remaining': max(0, generation.CORRECTION_LIMIT - initial_used)}
 
                 def reserve_manual_correction():

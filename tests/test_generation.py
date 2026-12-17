@@ -25,6 +25,17 @@ def test_no_transport_or_stream_replay_in_generation(monkeypatch, failure):
         generation.current.reset(token)
 
 
+@pytest.mark.parametrize('failure', [httpx.Response(404), httpx.ReadTimeout('unknown')])
+def test_correction_never_switches_protocol_or_replays_without_job(monkeypatch, failure):
+    send = AsyncMock(return_value=failure, side_effect=failure if isinstance(failure, Exception) else None)
+    monkeypatch.setattr(app, 'relay_request', send)
+    with generation.correction_request(), pytest.raises(HTTPException):
+        asyncio.run(relay.chat_with_channel([{'role': 'user', 'content': 'correct'}],
+                                            ('https://relay.invalid/v1', 'test', 'mock', 'openai')))
+    send.assert_awaited_once()
+    assert not generation.no_replay()
+
+
 def test_disconnect_after_only_heartbeat():
     token = generation.current.set(object())
     try:

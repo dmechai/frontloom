@@ -364,8 +364,7 @@ def validate_implementation(
                                                   pending=local if defer_visibility else None)
             pending.extend(local)
             if introduced_risks:
-                # A local visibility finding may enter isolated rendering only for
-                # the known setup-caption switch; hard layout/scope failures always win.
+                # Deferred probes never override a separate hard finding.
                 severity = {'scope': 0, 'narrow': 1, 'unknown': 2, 'side_track': 3, 'local_visibility': 4}
                 selector, kind, reason = min(introduced_risks, key=lambda risk: severity.get(risk[1], 0))
                 if kind in {'side_track', 'local_visibility'}:
@@ -409,6 +408,9 @@ def validate_implementation(
             skipped.append(name)
             continue
         checked.append(name)
+    if any(r.get('kind') == 'navigation' for r in pending):
+        if len(pending) != 1 or any(not name.endswith('.css') for name in files):
+            raise UnsafePresentation(422, '仅能独立验证单一页面、单一屏宽条件下的纯样式导航收起。')
     return {"checked": checked, "skipped": skipped, **({'visibility': pending} if pending else {})}
 
 

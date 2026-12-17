@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from frontloom import app, job_history, render_gate, visual_gate as gate, visual_repair as repair, write_recovery
+from frontloom import app, generation, job_history, render_gate, visual_gate as gate, visual_repair as repair, write_recovery
 
 
 def image(color='blue'):
@@ -160,9 +160,59 @@ def test_shared_regression_rejects_improved_target():
     assert not repair.improved(report([gate.issue('swapped')], []), report([], [gate.issue('narrow_primary')]), {'home'})
 
 
+@pytest.mark.parametrize('enabled,used', [(False, 0), (True, 2), (True, None)])
+def test_page_retry_cannot_bypass_batch_switch_or_limit(site, monkeypatch, enabled, used):
+    chat = AsyncMock(return_value=response('swapped'))
+    monkeypatch.setattr(app, 'chat_with_channel', chat)
+    files, report = asyncio.run(repair.check(*site, auto=False))
+    proposal(site, files, dict(report, auto_repair=enabled, correction_requests_used=used))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(app.repair_page('demo', None, app.PageRepairInput(token='token', page_id='home')))
+    assert exc.value.status_code == 409 and chat.await_count == 1
+
+
+def test_resumed_page_and_visual_corrections_share_two_requests(site, monkeypatch):
+    path = site[1].parent / 'batch.json'
+    pages = [dict(id='other', title='其他页面'), dict(id='home', title='首页')]
+    first = generation.Batch(path, site[1], app.ImplementationPlanInput())
+    first.begin(pages, 'same-basis')
+    assert first.reserve_correction()
+    first.lock.close()
+    resumed = generation.Batch(path, site[1], app.ImplementationPlanInput(previous_batch=first.id))
+    token = generation.current.set(resumed)
+    try:
+        resumed.begin(pages, 'same-basis')
+        calls = []
+
+        async def chat(*args, **kw):
+            calls.append(generation.correcting.get())
+            if calls[-1]:
+                assert resumed.data['pages'][1]['state'] == 'sending'
+                return RULE
+            return response('swapped', 'structure') if len(calls) == 1 else response('structure')
+
+        monkeypatch.setattr(app, 'chat_with_channel', chat)
+        _, report = asyncio.run(repair.check(*site, reserve_correction=resumed.reserve_correction))
+        assert calls == [False, True, False]
+        assert report['rounds'] == 1 and report['status'] == 'design'
+        assert generation.status(path, site[1])['correction_requests_remaining'] == 0
+        assert not resumed.reserve_correction()
+    finally:
+        generation.current.reset(token)
+        resumed.lock.close()
+
+
+def test_unknown_visual_correction_stops(site, monkeypatch):
+    chat = AsyncMock(side_effect=[response('swapped'), TimeoutError()])
+    monkeypatch.setattr(app, 'chat_with_channel', chat)
+    _, report = asyncio.run(repair.check(*site))
+    assert report['correction_unknown'] and report['status'] == 'unverified'
+    assert chat.await_count == 2
+
+
 def test_retry_progress_images_and_stop(site, monkeypatch):
     monkeypatch.setattr(app, 'chat_with_channel', AsyncMock(side_effect=[response('swapped'), RULE, response()]))
-    files, report = asyncio.run(repair.check(*site, auto=False))
+    files, report = asyncio.run(repair.check(*site, reserve_correction=lambda: False))
     report['rounds'] = 2
     proposal(site, files, report)
     key = site[1]
@@ -227,7 +277,7 @@ def test_large_repair_relay_and_lossless_write(site, monkeypatch, manual, count)
     monkeypatch.setattr(app, 'channel', lambda *a: channel)
     monkeypatch.setattr(app, 'relay_chat_with_retries', relay)
     monkeypatch.setattr(render_gate, 'check_files', inspect)
-    files, report = asyncio.run(repair.check(*site[:8], channel, *site[9:], auto=not manual))
+    files, report = asyncio.run(repair.check(*site[:8], channel, *site[9:], reserve_correction=lambda: not manual))
     proposal(site, files, report)
     if manual:
         assert not requests and report['status'] == 'layout'
@@ -297,7 +347,7 @@ def test_unrelated_large_file_never_falls_back_to_full_source(site, monkeypatch)
 
 def test_running_stop_ignores_late_result(site, monkeypatch):
     monkeypatch.setattr(app, 'chat_with_channel', AsyncMock(return_value=response('swapped')))
-    files, report = asyncio.run(repair.check(*site, auto=False))
+    files, report = asyncio.run(repair.check(*site, reserve_correction=lambda: False))
     proposal(site, files, report)
     started = asyncio.Event()
 

@@ -1,6 +1,7 @@
 """写码批次：单工作区项目独占，按实际提交顺序保存已校验编辑。"""
 import fcntl
 import json
+from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from time import time
@@ -13,6 +14,25 @@ from . import job_history, project_storage
 current = ContextVar('generation', default=None)
 UNKNOWN = '响应超时或连接中断，未收到完整结果。上游结果未知，未自动重发。'
 CORRECTION_LIMIT = 2
+correcting = ContextVar('correcting', default=False)
+
+
+@contextmanager
+def correction_request():
+    token = correcting.set(True)
+    try:
+        yield
+    finally:
+        correcting.reset(token)
+
+
+def no_replay():
+    return correcting.get() or current.get() is not None
+
+
+def corrections_used(record):
+    used = record.get('correction_requests_used', 0)
+    return used if type(used) is int and 0 <= used <= CORRECTION_LIMIT else CORRECTION_LIMIT
 
 
 def digest(value):
@@ -57,8 +77,8 @@ def public(data, active=False):
     unknown = any(p['state'] == 'unknown' for p in pages)
     return dict(batch_id=data['id'], pages=pages, completed=len(verified), total=len(pages),
                 shared_file_policy=data['policy'], auto_repair=data['auto'], uncertain=unknown,
-                correction_requests_used=data.get('correction_requests_used', 0),
-                correction_requests_remaining=max(0, CORRECTION_LIMIT - data.get('correction_requests_used', 0)),
+                correction_requests_used=corrections_used(data),
+                correction_requests_remaining=CORRECTION_LIMIT - corrections_used(data),
                 **({'reason': 'result_unknown', 'detail': UNKNOWN} if unknown else {}))
 
 
@@ -137,7 +157,7 @@ class Batch:
         if self.previous:
             data['pages'] = public(self.previous)['pages']
             data['entries'] = list(verified_entries(self.previous))
-            data['correction_requests_used'] = self.previous.get('correction_requests_used', 0)
+            data['correction_requests_used'] = corrections_used(self.previous)
         self.save(data)
         job_history.save(job_history.code_file(self.plan), self.id, 'running')
 
@@ -148,7 +168,7 @@ class Batch:
         self.data = data
 
     def reserve_correction(self):
-        used = self.data.get('correction_requests_used', 0)
+        used = corrections_used(self.data)
         if not self.options.auto_repair or used >= CORRECTION_LIMIT:
             return False
         self.save(dict(self.data, correction_requests_used=used + 1))
