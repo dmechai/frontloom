@@ -112,7 +112,7 @@ def improved(previous, candidate, targets):
             return False
         if after - before and not (pid in targets and page['status'] == 'minor' and prior['status'] in ('layout', 'design')):
             return False
-        if pid in targets and (after < before or (page['status'] == 'minor' and prior['status'] != 'minor')):
+        if pid in targets and (after < before or (page['status'] in ('minor', 'review') and prior['status'] not in ('minor', 'review'))):
             better = True
     return better
 
@@ -141,7 +141,7 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
             if any(i['status'] == 'unverified' for p in report['pages'] for i in p['issues']):
                 break
             targets = {p['page_id']: p for p in report['pages'] if p['page_id'] in images and
-                       (p['page_id'] == page_id if page_id else p['status'] in ('layout', 'design'))}
+                       (p['page_id'] == page_id if page_id else p['status'] in ('layout', 'design', 'review'))}
             if not targets or len(targets) > 8:
                 break
             if not all(eligible(coverage, files, targets).get(i) for i in targets):

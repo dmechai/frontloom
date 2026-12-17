@@ -17,15 +17,15 @@ from PIL import Image, ImageDraw
 from . import preview_deployment as preview, render_gate
 
 STAGES = ('setup', 'inventory', 'spec', 'design', 'design-review', 'implementation')
-LABELS = {'passed': '通过', 'minor': '轻微视觉差异', 'unverified': '未验证',
+LABELS = {'passed': '通过', 'minor': '轻微视觉差异', 'review': '明显纯视觉差异待确认', 'unverified': '未验证',
           'design': '设计硬拦', 'layout': '布局硬拦'}
 PROBLEMS = {
     'layout': {'empty_page': '页面为空', 'narrow_primary': '正文挤在左侧，右侧大面积空白',
                'horizontal_overflow': '页面出现横向滚动', 'single_character_column': '正文挤成单字列',
                'collapsed_content': '内容区塌陷', 'blocked_controls': '操作控件被遮挡',
                'overlap': '文字或控件重叠，无法正常使用'},
-    'design': {'missing_core': '缺少核心区域', 'swapped': '主次栏目位置互换', 'distorted': '主图明显变形',
-               'hierarchy': '核心信息层级颠倒', 'structure': '页面结构明显走样'},
+    'design': {'missing_core': '缺少核心区域', 'distorted': '主图明显变形'},
+    'review': {'swapped': '主次栏目位置互换', 'hierarchy': '核心信息层级颠倒', 'structure': '页面结构明显走样'},
     'minor': {'weight': '字重略有不同', 'spacing': '局部间距略有不同', 'color': '局部颜色略有不同',
               'crop': '非关键图片裁切略有不同'},
     'unverified': {'page_error': '页面脚本或资源加载失败，请检查页面后重试',
@@ -37,6 +37,7 @@ PROBLEMS = {
                    'render': '无法完成全部页面渲染，请检查入口、静态资源和体检服务',
                    'upload': '上传内容只做静态检查，请在受控环境完成真实渲染验证'}}
 ACTIONS = {'layout': '修复排版后重新检查', 'design': '按批准图修复后重新检查',
+           'review': '查看差异并明确接受本版，或定向重修',
            'minor': '查看差异并明确接受本版，或定向重修', 'unverified': '补齐验证条件后重试', 'passed': '可继续'}
 
 
@@ -182,17 +183,17 @@ def require(report, root, project, designs, pid, changes, accepted=None):
         files, workspace = bundle(root, changes)
         expected = proof(root, files, workspace, project, designs, design_images(pid, designs))
         if (not report or report.get('proof') != expected or not report.get('version')
-                or report['status'] not in ('passed', 'minor') or not report['pages']
+                or report['status'] not in ('passed', 'minor', 'review') or not report['pages']
                 or len(report['pages']) != len(expected['routes'])
                 or {p['entry']: p['page_id'] for p in report['pages']} != expected['routes']
-                or any(p['status'] not in ('passed', 'minor') or outcome(p['issues'])['status'] != p['status']
+                or any(p['status'] not in ('passed', 'minor', 'review') or outcome(p['issues'])['status'] != p['status']
                        or any(issue(i['code'])['status'] != i['status'] for i in p['issues']) for p in report['pages'])
                 or outcome(report['pages'])['status'] != report['status']):
             raise ValueError
     except (ValueError, OSError, KeyError, TypeError, AttributeError, HTTPException) as exc:
         raise HTTPException(409, '本版未通过完整体检或依据已变化，请重新生成并检查。') from exc
-    if report['status'] == 'minor' and accepted != report['version']:
-        raise HTTPException(409, '请先查看本版轻微差异并明确接受，或重新修复。')
+    if report['status'] in ('minor', 'review') and accepted != report['version']:
+        raise HTTPException(409, '请先查看本版差异并明确接受，或重新修复。')
 
 
 def authorize_release(pid, project, root):
@@ -381,7 +382,7 @@ def require_states(report, rules, changes):
         if rules and any(rule.get('kind') == 'navigation' for rule in rules):
             raise HTTPException(422, '未能验证导航菜单操作、全部原目标及其他页面，未保存候选。')
         raise HTTPException(422, '未能验证完整候选，未保存。')
-    if rules and (report.get('status') not in ('passed', 'minor') or not report.get('proof')
+    if rules and (report.get('status') not in ('passed', 'minor', 'review') or not report.get('proof')
                   or not report.get('pages') or not report.get('version')
                   or report.get('visibility') != _visibility_seal(rules, changes, report)):
         raise HTTPException(422, '无法完整验证显隐切换和受影响页面，未保存候选。')

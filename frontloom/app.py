@@ -129,6 +129,8 @@ Shared visual contract (source of truth for every page):
 - Add a standalone component specification section with evidence-based concrete values for navigation height/background/type/active state, primary and secondary button color/size/radius, card background/border/padding/radius, and field height/border/placeholder. Mark unavailable values as proposals. Specify component contracts for navigation, buttons (variants, sizing, wrapping, disabled/loading/focus), fields, cards, badges and disclosure/accordion controls (marker/icon, open/closed state, keyboard behavior).
 - State responsive and accessibility rules, including focus visibility, contrast, semantic controls and reduced-motion expectations.
 - For each representative page, describe only its distinct information hierarchy and functional layout. Do not duplicate or override shared tokens.
+- Acceptance is functional and structural, not pixel-identical: keep the page complete, avoid large block displacement, preserve the primary task and cross-page behavior, and call out obvious pure-visual differences for user review rather than silently forcing pixel matching.
+- Before implementation, self-check desktop and narrow-screen composition, content density, wrapping, focus/interaction states, and whether every major region has real content; after implementation, compare both widths and report residual visual differences with evidence.
 - End with a short consistency checklist and anti-patterns: no one-off global overrides, browser-default triangles where the contract says otherwise, arbitrary per-page button sizing, duplicated component styles, or runtime-injected global CSS.
 """.strip()
 
@@ -4306,7 +4308,7 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
         raise HTTPException(409, '本批纠正已关闭、结果未知或额度已用尽，未发送请求。')
     if (not payload.token or plan.get('token') != payload.token or payload.page_id not in (plan.get('page_ids') or [])
             or job_history.read(job_history.code_file(key)).get('status') != 'ready'
-            or not any(p['page_id'] == payload.page_id and p['status'] in ('layout', 'design', 'minor')
+            or not any(p['page_id'] == payload.page_id and p['status'] in ('layout', 'design', 'minor', 'review')
                        for p in previous.get('pages', [])) or not verify_proposal_status(project_id, plan)[0]['valid']):
         raise HTTPException(409, '该页面没有可定向修复的当前方案，请重新检查。')
     text_channel = channel(request, 'text')
@@ -4602,7 +4604,7 @@ def logged_apply(project_id, payload, row):
                                at=datetime.now(timezone.utc).isoformat(), task_id=task_id,
                                source_state='written', preview_state='unchanged',
                                render_check=dict(report, source_state='written', accepted_version=(
-                                   payload.accept_minor_version if report['status'] == 'minor' else None)))
+                                   payload.accept_minor_version if report['status'] in ('minor', 'review') else None)))
                 deployment.issue_token(root, receipt, project_id, project, plan['files'])
                 plan_path.unlink()
                 job_history.save(job_history.code_file(plan_path), task_id, 'complete')

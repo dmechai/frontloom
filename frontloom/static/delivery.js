@@ -431,7 +431,7 @@ function showWorkStage(proposal, facts, writeIssue) {
     implementationText('implementationFeedback', '');
     implementationText('planContext', `${ws.project?.name || ''} · ${implementationStageLabel()}`);
   }
-  const current = written ? 4 : proposal && ['minor','passed'].includes(verdict(proposal.render_check)) && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
+  const current = written ? 4 : proposal && ['review','minor','passed'].includes(verdict(proposal.render_check)) && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
   $('implementationFlow').querySelectorAll('li').forEach((item, i) => {
     item.dataset.step = `${i + 1}/5`;
     item.setAttribute('aria-current', i === current ? 'step' : 'false');
@@ -456,7 +456,7 @@ function updateImplementationControls() {
   implementationText('targetMismatch', changedTargets ? tr('选择或共享策略已变更，请重新生成后再写回。', 'Targets or sharing policy changed. Regenerate before writing.') : '');
   const ready = Boolean(proposal && !stale && !blocked && !changedTargets);
   const gate = verdict(proposal?.render_check);
-  const permitted = ['passed','minor'].includes(gate) && !planFacts.issue && (!ws.project?.source_mode || ws.project.source_mode === 'server');
+  const permitted = ['passed','minor','review'].includes(gate) && !planFacts.issue && (!ws.project?.source_mode || ws.project.source_mode === 'server');
   $('exportDiff').hidden = writable || !proposal?.diff || !permitted;
   $('applyImplementation').hidden = !writable || !permitted;
   const writePaths = implementationWritePaths(proposal);
@@ -502,11 +502,11 @@ function updateImplementationControls() {
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', stale ? fresh : '');
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成未完成；仍显示之前的方案，并非本次生成结果。', 'Generation did not complete. The previous proposal is still shown; it is not a new result.') : '');
   $('applyImplementation').disabled = !permitted || planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
-  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'minor' ? tr('接受差异并继续','Accept differences and continue') : tr('写入项目源码…', 'Write to project source…'));
+  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'minor' || gate === 'review' ? tr('接受差异并继续','Accept differences and continue') : tr('写入项目源码…', 'Write to project source…'));
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
   implementationText('implementationWriteError', writeIssue ? tr(`未能确认本次写回结果：${writeIssue.message}。若部分文件已写入，请先核对目标源码和服务器记录，再决定是否重新生成。`, `Could not confirm this write: ${writeIssue.message}. Some files may have been written. Check the target source and server records before generating again.`) : '');
   const writeHelp = proposal && !permitted ? tr('本批暂不能写回，请先处理检查结果。','Resolve the check results before writing.')
-    : gate === 'minor' && writable && ready ? tr('接受本版差异后，仍需确认写回文件。','Accept this version, then confirm the files to write.')
+    : (gate === 'minor' || gate === 'review') && writable && ready ? tr('接受本版差异后，仍需确认写回文件。','Accept this version’s differences, then confirm the files to write.')
     : !ws.project ? tr('请先连接项目。', 'Connect a project first.')
     : typeof ws.project.writable !== 'boolean' ? tr('尚未确认写权限。可继续查看已有差异。', 'Write permission is unverified. Existing diffs remain available.')
       : !writable ? tr('项目为只读，可继续审阅，但不能写入。', 'This project is read-only. Review is available; writing is disabled.')
@@ -962,7 +962,7 @@ function renderHandoff() {
   renderDelivery(proposal, receipt, local);
   const state = currentDelivery();
   const check = receipt?.render_check;
-  const verified = verdict(check) === 'passed' || (verdict(check) === 'minor' && check.accepted_version === check.version);
+  const verified = verdict(check) === 'passed' || (['minor','review'].includes(verdict(check)) && check.accepted_version === check.version);
   const ready = !local && !proposal && ws.implementationGenerationIssue?.id !== ws.project?.id && !ws.implementationBusy && !ws.implementationRecoveryEnabled && !ws.deliveryOperation &&
     verified && receipt.source_state === 'written' && !receipt.preview_review && !info.review &&
     (!state || (state.task_id === receipt.task_id && state.source_state === 'written')) && receipt.deployment_token &&
@@ -1491,7 +1491,7 @@ $('applyImplementation').onclick = () => {
   if ($('applyImplementation').disabled || !proposal || dialog.open) return;
   ws.implementationConfirmation = proposal;
   const gate = verdict(proposal.render_check);
-  ws.acceptMinorVersion = gate === 'minor' ? proposal.render_check.version : undefined;
+  ws.acceptMinorVersion = ['minor','review'].includes(gate) ? proposal.render_check.version : undefined;
   const paths = implementationWritePaths(proposal);
   const names = (proposal.inputs?.pages || proposalPages(proposal)).map(p => p.title || p.path);
   const impact = coverageImpact(proposal.coverage, proposal.validation?.skipped);

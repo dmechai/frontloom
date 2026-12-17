@@ -1,7 +1,8 @@
 import {$, ws, tr, node, button, enc} from './core.js?v=132';
 
-const severity = ['layout', 'design', 'unverified', 'minor', 'passed'];
+const severity = ['layout', 'design', 'unverified', 'review', 'minor', 'passed'];
 const labels = () => ({layout: tr('布局硬拦','Layout blocked'), design: tr('设计硬拦','Design blocked'),
+  review: tr('明显纯视觉差异待确认','Obvious visual differences · review'),
   minor: tr('轻微视觉差异','Minor visual differences'), passed: tr('通过','Passed'), unverified: tr('未验证','Unverified')});
 const messages = {
   empty_page:'页面为空', narrow_primary:'正文挤在左侧，右侧大面积空白', horizontal_overflow:'页面出现横向滚动',
@@ -24,8 +25,10 @@ function verdict(report) {
   if (!pages.length || pages.length !== report.pages.length || pages.some(p => rank(p) < 0)) return 'unverified';
   const worst = ordered(pages)[0].status;
   if (['layout','design'].includes(worst)) return worst;
-  if (typeof report.version !== 'string' || !report.version || report.status !== worst || pages.some(p => !p.page_id || !Array.isArray(p.issues) ||
-      (p.status === 'passed' ? p.issues.length : !p.issues.length || p.issues.some(i => i?.status !== 'minor' || !['weight','spacing','color','crop'].includes(i.code))))) return 'unverified';
+  const validIssues = page => page.status === 'passed' ? !page.issues.length : page.issues.length && page.issues.every(i =>
+    i?.status === page.status && (page.status !== 'minor' || ['weight','spacing','color','crop'].includes(i.code)) &&
+    (page.status !== 'review' || ['swapped','hierarchy','structure'].includes(i.code)));
+  if (typeof report.version !== 'string' || !report.version || report.status !== worst || pages.some(p => !p.page_id || !Array.isArray(p.issues) || !validIssues(p))) return 'unverified';
   return worst;
 }
 
@@ -129,6 +132,7 @@ function renderCheck(proposal, busy, repair, discard) {
   if (report.stop_reason && /^(缺少允许调整的样式文件，请在原方案中调整范围。|无法在允许的展示范围和预算内修复，请检查模型或调整方案。|本轮无法完整验证，已丢弃修改，请重新检查。|问题重复或其他页面变差，已丢弃本轮修改。)$/.test(report.stop_reason)) area.append(node('p',report.stop_reason));
   if (status === 'unverified') area.append(node('p',tr('检查条件不完整，不能写回或部署。请核对预览服务，切换支持看图的文本模型后重新生成。','Verification incomplete. Check preview service and use a vision-capable model before regenerating.')));
   if (['layout','design'].includes(status)) area.append(node('p',tr('本批未写回，预览未切换。请先修复阻断问题。','Not written or deployed. Resolve blocking issues first.')));
+  if (status === 'review') area.append(node('p',tr('请查看批准稿与本次结果的电脑、手机对照；确认后才可写回。','Review the desktop and mobile comparison with the approved design. Writing requires your confirmation.')));
   if (status === 'minor') area.append(node('p',tr('请核对以下全部轻微差异。接受仅对本版有效。','Review all differences. Acceptance applies only to this version.')));
   const canRepair = status !== 'unverified' && !proposal.invalid && proposal.token && !pages.some(p => p.status === 'unverified' || list(p.issues).some(i => i.status === 'unverified'));
   for (const page of pages) {
@@ -149,15 +153,15 @@ function renderCheck(proposal, busy, repair, discard) {
       const holder = node('div','');
       function show(width) {
         const box = comparison(proposal.projectId,report.version,page,width);
-        box.open = page.status === 'minor' || Boolean(holder.firstChild);
+        box.open = page.status === 'minor' || page.status === 'review' || Boolean(holder.firstChild);
         holder.replaceChildren(box);
       }
       viewport.onchange = () => show(viewport.value);
       show(widths[0]);
       detail.append(viewport,holder);
     }
-    if (canRepair && ['layout','design','minor'].includes(page.status)) {
-      if (!page.regression) detail.append(button(page.status === 'minor' ? tr('重新修复','Repair again') : tr('只修这一页','Repair only this page'), () => repair(proposal,page)));
+    if (canRepair && ['layout','design','minor','review'].includes(page.status)) {
+      if (!page.regression) detail.append(button(page.status === 'minor' || page.status === 'review' ? tr('重新修复','Repair again') : tr('只修这一页','Repair only this page'), () => repair(proposal,page)));
       else detail.append(node('p',tr('共用回归页不在改动范围，请调整目标或共享样式后重新生成。','Adjust the target or shared styles and regenerate.')));
     }
     group.append(detail);

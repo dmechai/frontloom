@@ -70,8 +70,8 @@ def proposal(site, files, report):
     job_history.save(job_history.code_file(key), 'batch', 'ready')
 
 
-@pytest.mark.parametrize('code,status', [(None, 'passed'), ('swapped', 'design'), ('missing_core', 'design'),
-    ('distorted', 'design'), ('structure', 'design'), ('hierarchy', 'design'), ('overlap', 'layout'),
+@pytest.mark.parametrize('code,status', [(None, 'passed'), ('swapped', 'review'), ('missing_core', 'design'),
+    ('distorted', 'design'), ('structure', 'review'), ('hierarchy', 'review'), ('overlap', 'layout'),
     ('weight', 'minor'), ('state', 'unverified'), ('bad_code', 'unverified')])
 def test_five_outcomes_and_enforcement(site, monkeypatch, code, status):
     chat = AsyncMock(return_value=response(code) if code else response())
@@ -81,14 +81,14 @@ def test_five_outcomes_and_enforcement(site, monkeypatch, code, status):
     assert chat.await_count == 1 and len(chat.await_args.kwargs['images']) == 4
     proposal(site, files, report)
     css = site[2] / 'style.css'
-    if status != 'passed':
-        for version in [None, 'old', *([report['version']] if status != 'minor' else [])]:
+    if status not in ('minor', 'review', 'passed'):
+        for version in [None, 'old']:
             with pytest.raises(HTTPException) as err:
                 app.logged_apply('demo', app.ApplyImplementationInput(token='token', accept_minor_version=version), None)
             assert err.value.status_code == 409 and css.read_text() == '.home-card { width: auto; }'
-    if status in ('minor', 'passed'):
+    if status in ('minor', 'review', 'passed'):
         receipt = app.logged_apply('demo', app.ApplyImplementationInput(token='token',
-            accept_minor_version=report['version'] if status == 'minor' else None), None)
+            accept_minor_version=report['version'] if status in ('minor', 'review') else None), None)
         assert receipt['source_state'] == 'written' and css.read_text() == files['style.css']['after']
         gate.authorize_release('demo', site[3], site[2])
         css.write_text('external')
@@ -116,13 +116,13 @@ RULE = json.dumps([dict(page_id='home', file='style.css', selector='.home-card',
 
 @pytest.mark.parametrize('answers,rounds,accepted,status', [
     ([response('weight')], 0, 0, 'minor'),
-    ([response('swapped'), RULE, response('swapped')], 1, 0, 'design'),
-    ([response('swapped'), RULE, response('overlap')], 1, 0, 'design'),
-    ([response('swapped'), RULE.replace('style.css', 'app.js')], 1, 0, 'design'),
-    ([response('swapped'), RULE.replace('100%', '0')], 1, 0, 'design'),
+    ([response('swapped'), RULE, response('swapped')], 1, 0, 'review'),
+    ([response('swapped'), RULE, response('overlap')], 1, 0, 'review'),
+    ([response('swapped'), RULE.replace('style.css', 'app.js')], 1, 0, 'review'),
+    ([response('swapped'), RULE.replace('100%', '0')], 1, 0, 'review'),
     ([response('swapped', 'structure'), RULE, response('structure'), RULE, response()], 2, 2, 'passed'),
     ([response('swapped', 'structure', 'hierarchy'), RULE, response('structure', 'hierarchy'), RULE,
-      response('hierarchy')], 2, 2, 'design')])
+      response('hierarchy')], 2, 2, 'review')])
 def test_batch_budget(site, monkeypatch, answers, rounds, accepted, status):
     chat = AsyncMock(side_effect=answers)
     monkeypatch.setattr(app, 'chat_with_channel', chat)
@@ -148,7 +148,7 @@ def test_jobs_reports_drive_writeback_ui(site, monkeypatch, tmp_path):
         job = asyncio.run(app.implementation_job_status('demo'))
         assert snapshot == (path.stat().st_mtime_ns, path.read_bytes())
         reports[report['status']] = job['proposal']['render_check']
-    assert set(reports) == {'passed', 'layout', 'design', 'minor', 'unverified'}
+    assert set(reports) == {'passed', 'layout', 'review', 'minor', 'unverified'}
     fixture = tmp_path / 'reports.json'
     fixture.write_text(json.dumps(reports))
     subprocess.run(['node', str(Path(__file__).with_name('implementation-polling.cjs')), str(fixture)], check=True, timeout=15)
@@ -194,7 +194,7 @@ def test_resumed_page_and_visual_corrections_share_two_requests(site, monkeypatc
         monkeypatch.setattr(app, 'chat_with_channel', chat)
         _, report = asyncio.run(repair.check(*site, reserve_correction=resumed.reserve_correction))
         assert calls == [False, True, False]
-        assert report['rounds'] == 1 and report['status'] == 'design'
+        assert report['rounds'] == 1 and report['status'] == 'review'
         assert generation.status(path, site[1])['correction_requests_remaining'] == 0
         assert not resumed.reserve_correction()
     finally:
@@ -342,7 +342,7 @@ def test_unrelated_large_file_never_falls_back_to_full_source(site, monkeypatch)
     monkeypatch.setattr(app, 'chat_with_channel', chat)
     files, report = asyncio.run(repair.check(*site))
     assert chat.await_count == 1 and files == site[6]
-    assert report['status'] == 'design' and 'irrelevant' not in report['stop_reason']
+    assert report['status'] == 'review' and 'irrelevant' not in report['stop_reason']
 
 
 def test_running_stop_ignores_late_result(site, monkeypatch):
@@ -450,7 +450,7 @@ def test_static_failure_does_not_spend_a_second_round(site, monkeypatch):
         raise HTTPException(422, '安全禁项')
     files, report = asyncio.run(repair.check(*site[:-1], reject))
     assert files == site[6] and report['rounds'] == 1 and chat.await_count == 2
-    assert report['status'] == 'design'
+    assert report['status'] == 'review'
 
 
 @pytest.mark.parametrize('fault', [None, 'missing', 'wrong_size'])

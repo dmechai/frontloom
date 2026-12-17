@@ -118,6 +118,17 @@ def test_append_chunks_merge_by_page_order_not_completion_order(tmp_path):
     assert staged[name] == final
 
 
+def test_uncertain_layout_is_deferred_to_browser_gate_but_not_static_mode(monkeypatch):
+    monkeypatch.setattr(sources, '_layout_risk_rules', lambda *args, **kwargs: [
+        ('#project:is([data-stage="setup"] #workspace)', 'unknown', '选择器作用对象无法确认')
+    ])
+    files = {'style.css': {'before': '', 'after': '.page { display: grid; }'}}
+    result = sources.validate_implementation(files, defer_visibility=True)
+    assert result['pending_render'][0]['kind'] == 'layout'
+    with pytest.raises(sources.UnsafePresentation, match='作用对象无法确认'):
+        sources.validate_implementation(files, defer_visibility=False)
+
+
 def test_layout_validator_rejects_new_fragile_selectors_and_empty_columns():
     cases = [
         (".panel { color: red; }", ".panel:has(.child) { color: red; }"),

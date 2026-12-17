@@ -282,6 +282,7 @@ def validate_implementation(
     source_context: dict[str, str] | None = None,
 ) -> dict[str, list]:
     pending = []
+    pending_layout = []
     checked = []
     skipped = []
     node = shutil.which("node")
@@ -373,7 +374,13 @@ def validate_implementation(
                     error.reason = kind
                     raise error
                 elif kind == 'unknown':
-                    raise UnsafePresentation(422, f'{name}: 作用对象无法确认（选择器 {selector}）；作用范围无法确认，保持安全拦截。')
+                    if defer_visibility:
+                        pending_layout.append({
+                            'file': name, 'selector': selector, 'prop': 'layout', 'kind': 'layout',
+                            'reason': reason,
+                        })
+                    else:
+                        raise UnsafePresentation(422, f'{name}: 作用对象无法确认（选择器 {selector}）；作用范围无法确认，保持安全拦截。')
                 elif kind == 'scope':
                     error = UnsafePresentation(422, f'{name}: 全局/通用容器布局或显隐范围无法确认（选择器 {selector}）；保持安全拦截。')
                     error.reason = kind
@@ -411,7 +418,12 @@ def validate_implementation(
     if any(r.get('kind') == 'navigation' for r in pending):
         if len(pending) != 1 or any(not name.endswith('.css') for name in files):
             raise UnsafePresentation(422, '仅能独立验证单一页面、单一屏宽条件下的纯样式导航收起。')
-    return {"checked": checked, "skipped": skipped, **({'visibility': pending} if pending else {})}
+    result = {"checked": checked, "skipped": skipped}
+    if pending:
+        result['visibility'] = pending
+    if pending_layout:
+        result['pending_render'] = pending_layout
+    return result
 
 
 def _find_all_occurrences(text: str, needle: str) -> list[int]:
