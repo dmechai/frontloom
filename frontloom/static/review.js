@@ -1,8 +1,8 @@
-import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=129';
-import {briefKey, planActive} from './inventory.js?v=129';
+import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=130';
+import {briefKey, planActive} from './inventory.js?v=130';
 import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
-  generateDesign} from './design.js?v=129';
+  generateDesign} from './design.js?v=130';
 
 let reviewZoom = 1;
 const reviewDecisions = new Map();

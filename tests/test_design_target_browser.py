@@ -369,8 +369,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     ], artifacts: [], analysis: {}};
     renderPages();
     if (!$('specBatchActions').hidden) throw new Error('The batch area must be hidden for one selected page.');
-    if ($('draftSharedDesignBrief').closest('details') || !$('briefsEditMode')) {
-      throw new Error('The single-page shared-direction entry is missing.');
+    if ($('specFixDirection') || $('draftSharedDesignBrief').closest('details') || !$('briefsEditMode')) {
+      throw new Error('The duplicate direction entry must be absent while the shared editor remains available.');
     }
     project.pages.push({id: 'two', title: '第二页', selected: true, document: ''});
     renderPages();

@@ -1,2 +1,2 @@
 // Single browser entry point. ES module caching guarantees one workspace initialization.
-import './workspace.js?v=129';
+import './workspace.js?v=130';

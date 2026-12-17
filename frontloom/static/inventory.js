@@ -1,4 +1,4 @@
-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=129';
+import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=130';
 
 const briefDrafts = new Map();
 const briefFocus = new Map();
@@ -794,8 +794,6 @@ function renderBriefsNext() {
   views.delivery.implementationText('briefsNextHelp', handoffHelp);
   $('specFixBrief').hidden = Boolean(busy || !sharedSaved || !current || pageSaved);
   $('specFixBrief').onclick = () => $('briefsMarkdown')?.focus();
-  $('specFixDirection').hidden = Boolean(busy || !current || sharedSaved);
-  $('specFixDirection').onclick = () => $('briefsEditMode').click();
   $('briefsContinue').disabled = Boolean(busy || !current || !pageSaved || !sharedSaved || pageDirty || sharedDirty);
   views.delivery.implementationText('specAddHelp', !ws.project ? tr('接入项目后可补充内容单元。', 'Connect a project before adding a content unit.') : $('addPageBtn').disabled ? tr('请等待当前操作完成。', 'Wait for the current operation to finish.') : '');
 }
