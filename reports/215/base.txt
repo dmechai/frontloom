@@ -1,0 +1,24 @@
+Render a production-quality frontend UI screenshot for '工作台首页' at desktop resolution (1536×1024 px). Use realistic representative content, not lorem ipsum or placeholders.
+
+SOURCE-BACKED REDESIGN (hard constraint): this is an upgrade of the existing product, not a new product concept. Use supplied source evidence, real page paths, current functional brief, and actual controls/states as the source of truth. Preserve the real navigation hierarchy and only show controls, fields, actions, statuses, and content that exist in the supplied product context. Do not invent a sidebar, avatar/notification controls, step wizard, upload cards, share/version bar, or success/empty state unless evidenced by the real source or brief. Redesign the actual page composition and visual hierarchy; keep real content and state, and make the result visually specific rather than a generic dashboard.
+
+Shared visual contract (source of truth for all shared controls and tokens):
+
+
+Follow the shared visual contract exactly for all shared elements.
+
+Functional brief:
+工作台首页
+工作台首页 /。前端设计工作台，项目接入。选择源码目录，或从零设计。提供连接服务器项目的服务器目录输入框、选择目录和接入操作，以及从零设计入口。最近项目区可查看已保存项目。界面使用简体中文，浅色背景、白色面板和蓝色主按钮。
+
+Preservation rules (hard requirements for this page):
+[]
+
+Approved page-specific exceptions to the shared contract: []
+
+Creative freedom (areas open to redesign):
+
+
+HARD CONSTRAINT: the shared contract governs all cross-page shared navigation, button, color-token and typography systems. SOFT CONSTRAINT: page-specific composition follows the page brief. Detect and report any contradiction; never silently override either source. Strictness adjusts reporting only, not the shared-contract precedence.
+
+Draw one real page: 工作台首页. Integrate these modules in one coherent layout.

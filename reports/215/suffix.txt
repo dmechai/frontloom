@@ -1,0 +1,3 @@
+
+
+Use the supplied image strictly as a shared component style reference. Keep navigation, buttons, cards, and form controls consistent in visual style and specific shape; do not copy its page-specific content or layout.
