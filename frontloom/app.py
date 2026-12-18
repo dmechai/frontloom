@@ -156,6 +156,29 @@ def implementation_log(event_stage: str, **fields: Any) -> None:
     }, ensure_ascii=False, sort_keys=True))
 
 
+def validate_with_diagnostic(stage: str, validator, *args, **kwargs):
+    """Run a validator and record only a bounded stage/category pair on failure."""
+    try:
+        return validator(*args, **kwargs)
+    except Exception as exc:
+        stage = stage if stage in {"page_candidate_validation", "merged_batch_validation"} else "unknown_validation_stage"
+        if isinstance(exc, UnsafePresentation):
+            category = "unsafe_presentation"
+        elif isinstance(exc, HTTPException):
+            category = {409: "version_conflict", 422: "candidate_rejected", 502: "validation_dependency",
+                        503: "validation_dependency"}.get(exc.status_code, "http_validation_error")
+        elif isinstance(exc, EditMatchError):
+            category = "edit_match"
+        elif isinstance(exc, json.JSONDecodeError):
+            category = "invalid_json"
+        elif isinstance(exc, (ValueError, KeyError, TypeError)):
+            category = "invalid_candidate"
+        else:
+            category = "unexpected_validation_error"
+        implementation_log("validation_rejected", failure_stage=stage, failure_category=category)
+        raise
+
+
 @app.middleware("http")
 async def scope_browser_workspace(request: Request, call_next):
     session_cookie = request.cookies.get("frontloom_session", "")
@@ -3829,10 +3852,10 @@ async def logged_implementation_plan(
                         check_passed = len(check_states) == 4 and all(state == "passed" for state in check_states)
                         page_coverage["self_check_status"] = "passed" if check_passed else "needs_review"
                         implementation_log("page_self_check", result=page_coverage["self_check_status"], conflict_count=len(page_coverage.get("conflicts", [])), checks={k: self_check.get(k, {}).get("status", "missing") for k in ("shared_contract", "page_layout", "file_scope", "component_reuse")})
-                        validate_implementation(
+                        validate_with_diagnostic(
+                            "page_candidate_validation", validate_implementation,
                             {name: {"before": page_source[name], "after": text} for name, text in page_changes.items() if name not in reduced_paths},
-                            parse_cache=parse_cache,
-                            source_context=page_source, defer_visibility=True,
+                            parse_cache=parse_cache, source_context=page_source, defer_visibility=True,
                         )
                         if unit is not None:
                             unit['proposed_paths'] = list(page_changes)
@@ -4207,10 +4230,10 @@ async def logged_implementation_plan(
     )
     # 合并后仍要看未修改文件中的选择器和脚本引用，不能只看发生编辑的文件。
     anchor_context = {**source, **full_originals}
-    validation = validate_implementation(
+    validation = validate_with_diagnostic(
+        "merged_batch_validation", validate_implementation,
         {name: {"before": full_originals[name], "after": full_sources[name]} for name in ordered_changed_names},
-        parse_cache=parse_cache,
-        source_context=anchor_context, defer_visibility=True,
+        parse_cache=parse_cache, source_context=anchor_context, defer_visibility=True,
     )
     files = {name: {"before": source_hashes[name], "after": full_sources[name]} for name in ordered_changed_names}
     def validate_candidate(candidate):

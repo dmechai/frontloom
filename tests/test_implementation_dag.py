@@ -5,10 +5,31 @@ from pathlib import Path
 
 import pytest
 
+from frontloom import app
 from frontloom import run_logs
 from frontloom import implementation_excerpt as excerpt
 from frontloom import implementation_html as html
 from frontloom import implementation_sources as sources
+
+
+def test_validation_failure_log_contains_only_sanitized_stage_and_category(monkeypatch):
+    events = []
+    monkeypatch.setattr(app, "implementation_log", lambda event, **fields: events.append((event, fields)))
+
+    def reject(*args, **kwargs):
+        raise sources.UnsafePresentation(422, "private source and model text")
+
+    with pytest.raises(sources.UnsafePresentation):
+        app.validate_with_diagnostic("merged_batch_validation", reject)
+    with pytest.raises(app.HTTPException):
+        app.validate_with_diagnostic("untrusted-stage", lambda: (_ for _ in ()).throw(
+            app.HTTPException(409, "credential-bearing detail")))
+
+    assert events == [
+        ("validation_rejected", {"failure_stage": "merged_batch_validation", "failure_category": "unsafe_presentation"}),
+        ("validation_rejected", {"failure_stage": "unknown_validation_stage", "failure_category": "version_conflict"}),
+    ]
+    assert "private source" not in repr(events) and "credential-bearing" not in repr(events)
 
 
 def test_excerpt_locations_preserve_source_and_disambiguate_repeated_text():
