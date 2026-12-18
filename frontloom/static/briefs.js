@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=133';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=134';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=133';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=134';
 
 const inventoryBriefNotices = new Map();
 
@@ -1239,6 +1239,62 @@ for (const id of ['specPageToolsToggle','briefsEditMode','briefsPreviewMode']) $
 const pendingChecks = new Map();
 const checkRunning = new Set();
 const sharedRevision = analysis => analysis?.shared_revision || analysis?.design_brief || '';
+function renderSharedBriefRecovery() {
+  const recovery = ws.project?.analysis?.shared_brief_recovery;
+  const panel = $('sharedBriefRecovery');
+  panel.hidden = !recovery;
+  if (!recovery) {
+    $('sharedBriefRecoveryConfirmed').checked = false;
+    $('sharedBriefRecoveryConfirmed').dataset.recoveryId = '';
+    $('sharedBriefRecoveryDetails').hidden = false;
+    $('sharedBriefRecoverySources').hidden = true;
+    $('sharedBriefRecoverySources').textContent = '';
+    return;
+  }
+  const check = $('sharedBriefRecoveryConfirmed');
+  if (check.dataset.recoveryId !== recovery.id) {
+    check.dataset.recoveryId = recovery.id;
+    check.checked = false;
+  }
+  const count = recovery.fragments?.length || 0;
+  const contentAvailable = recovery.content_available !== false;
+  const stale = Boolean(ws.project.analysis.shared_brief_recovery_stale);
+  const statusParts = [];
+  if (!contentAvailable) statusParts.push(tr('分片正文超过安全保留上限，系统没有截断或保存正文；只保存了防止误重发的恢复标记。请依据当前页面资料手动核对，不要重新请求模型。', 'The fragments exceeded the safe storage limit, so their text was not saved or truncated. A recovery marker prevents accidental resubmission. Review the current page evidence manually; do not resend the model request.'));
+  if (stale) statusParts.push(tr('对应的项目范围或源码已变化，请先核对当前版本；源码变化时保存需明确刷新依据。', 'The project scope or source has changed. Check the current version; saving after source changes requires an explicit source refresh.'));
+  else if (contentAvailable) statusParts.push(tr(`已保留 ${count} 份分片结果，生成已停止；继续核对不会请求模型。`, `${count} fragments are saved. Generation has stopped; reviewing them will not call a model.`));
+  $('sharedBriefRecoveryStatus').textContent = statusParts.join(' ');
+  $('sharedBriefRecoveryDetails').hidden = !contentAvailable;
+  $('sharedBriefRecoverySources').hidden = contentAvailable;
+  $('sharedBriefRecoverySources').textContent = (recovery.source_fields || []).length
+    ? tr(`涉及的输入字段：${recovery.source_fields.join(' · ')}${recovery.source_fields_truncated ? ' · …' : ''}`, `Input fields involved: ${recovery.source_fields.join(' · ')}${recovery.source_fields_truncated ? ' · …' : ''}`)
+    : '';
+  $('sharedBriefRecoverySummary').textContent = tr(`查看 ${count} 份已保留的分片材料（不代表已核实共识）`, `Review ${count} saved fragments (not yet verified consensus)`);
+  $('sharedBriefRecoveryConfirmationText').textContent = contentAvailable
+    ? tr('我已逐项核对材料，只保存有证据支持的共同规则；未知项和必需冲突保持未决。', 'I reviewed each fragment and will save only evidence-backed common rules; unknowns and required conflicts remain unresolved.')
+    : tr('我已依据当前页面资料重新核对，只保存有证据支持的共同规则；未知项和必需冲突保持未决。', 'I reviewed the current page evidence and will save only evidence-backed common rules; unknowns and required conflicts remain unresolved.');
+  const list = $('sharedBriefRecoveryItems');
+  const signature = JSON.stringify([recovery.id, ws.language]);
+  if (list.dataset.recoverySignature !== signature) {
+    list.dataset.recoverySignature = signature;
+    list.replaceChildren(...(recovery.fragments || []).map((fragment, index) => {
+      const item = node('li', '');
+      const details = node('details', '');
+      const source = (fragment.source_fields || []).join(' · ');
+      details.append(node('summary', tr(`材料 ${index + 1}${source ? ` · 输入来源：${source}` : ''}`, `Fragment ${index + 1}${source ? ` · input fields: ${source}` : ''}`)));
+      const content = node('pre', fragment.content || '');
+      content.className = 'shared-brief-recovery-content';
+      details.append(content);
+      item.append(details);
+      return item;
+    }));
+  }
+  $('resumeSharedBriefRecovery').onclick = () => {
+    updateBriefsDocumentView('shared', true);
+    $('sharedDesignBrief').focus();
+  };
+  check.onchange = () => views.workspace.renderAvailability();
+}
 function renderSharedDesignBrief() {
   const textarea = $('sharedDesignBrief');
   if (!textarea) return;
@@ -1253,6 +1309,7 @@ function renderSharedDesignBrief() {
     || ws.briefWrite || ws.analysisAdding || ws.project?.analysis?.inventory_confirmed === false
     || planActive(ws.project?.plan_run) || ws.submittingPlan || ws.watchingPlan?.unknown || ws.implementationBusy || ws.generating);
   const failed = Boolean($('sharedDesignBriefError').textContent && !$('sharedDesignBriefError').classList.contains('hidden'));
+  renderSharedBriefRecovery();
   textarea.readOnly = Boolean(!ws.project || ws.projectConnecting || inventoryBusy() || ws.sharedBriefBusy === 'draft');
   $('briefsEditMode').disabled = !ws.project || ws.projectConnecting;
   $('sharedDesignBriefStatus').dataset.state = ws.sharedBriefBusy ? 'busy' : failed ? 'error' : dirty ? 'dirty' : saved.trim() ? 'saved' : 'empty';
@@ -1261,7 +1318,7 @@ function renderSharedDesignBrief() {
   $('checkSharedResult').disabled = Boolean(ws.sharedBriefBusy || checkRunning.has(id));
   $('briefsEditMode').textContent = saved.trim() ? tr('编辑', 'Edit') : tr('手动填写', 'Write manually');
   $('briefsPreviewMode').hidden = !ws.briefsSharedEditing;
-  const stale = Boolean(ws.project?.analysis?.design_brief_stale);
+  const stale = Boolean(ws.project?.analysis?.design_brief_stale || ws.project?.analysis?.shared_brief_recovery_stale);
   $('saveSharedDesignBrief').hidden = !ws.briefsSharedEditing && !dirty && !stale;
   $('briefsSharedPreview').hidden = !value.trim();
   if (!ws.briefsSharedEditing) renderBriefsPreview(value);
@@ -1288,7 +1345,8 @@ function renderSharedDesignBrief() {
       return item;
     }));
   }
-  $('draftSharedDesignBrief').disabled = checking || dirty || sourcePending() || !id || !ws.project.analysis || !ws.project.pages.length || locked || ws.sharedBriefBusy || !(ws.config?.ai_configured || relayReady('text'));
+  const hasRecovery = Boolean(ws.project?.analysis?.shared_brief_recovery);
+  $('draftSharedDesignBrief').disabled = checking || dirty || hasRecovery || sourcePending() || !id || !ws.project.analysis || !ws.project.pages.length || locked || ws.sharedBriefBusy || !(ws.config?.ai_configured || relayReady('text'));
   const briefAutoFailed = ws.project?.analysis?.design_brief_status === 'failed';
   const failureNotice = $('sharedBriefAutoFailure');
   failureNotice.hidden = !briefAutoFailed;
@@ -1299,7 +1357,7 @@ function renderSharedDesignBrief() {
   }
   $('draftSharedDesignBrief').textContent = ws.sharedBriefBusy === 'draft' ? tr('正在生成…', 'Generating…')
     : saved.trim() ? tr('AI 精修共享方向', 'Refine shared direction') : tr('AI 生成共享方向并保存', 'Generate and save with AI');
-  $('saveSharedDesignBrief').disabled = Boolean(!id || (!dirty && !stale) || !value.trim() || sourcePending() || locked || ws.sharedBriefBusy);
+  $('saveSharedDesignBrief').disabled = Boolean(!id || (!dirty && !stale) || !value.trim() || sourcePending() || locked || ws.sharedBriefBusy || (hasRecovery && !$('sharedBriefRecoveryConfirmed').checked));
   $('saveSharedDesignBrief').textContent = ws.sharedBriefBusy === 'save' ? tr('核查依据并保存中…', 'Verifying inputs and saving…') : stale ? tr('刷新源码依据并保存','Refresh source and save') : failed ? tr('重试保存共享方向', 'Retry saving shared direction') : tr('保存共享方向', 'Save shared direction');
   $('saveSharedDesignBrief').setAttribute('aria-busy', String(ws.sharedBriefBusy === 'save'));
   views.delivery.implementationText('sharedDesignBriefStatus', !ws.project ? tr('○ 连接项目后可编辑共享方向。', '○ Connect a project to edit the shared direction.')
@@ -1318,6 +1376,7 @@ function renderSharedDesignBrief() {
 }
 $('sharedDesignBrief').oninput = () => {
   if (!ws.project) return;
+  if (ws.project.analysis?.shared_brief_recovery) $('sharedBriefRecoveryConfirmed').checked = false;
   if (ws.sharedBriefBusy !== 'save' && $('sharedDesignBrief').value === (ws.project.analysis?.design_brief || '')) ws.sharedBriefDrafts.delete(ws.project.id);
   else ws.sharedBriefDrafts.set(ws.project.id, $('sharedDesignBrief').value);
   if (ws.sharedBriefDrafts.has(ws.project.id)) {
@@ -1331,7 +1390,7 @@ $('sharedDesignBrief').oninput = () => {
 async function saveSharedDesignBrief(value, refresh = false) {
   const id = ws.project?.id;
   if (!id) return;
-  await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: value, ...(refresh ? {refresh_source:true} : {}), expected_revision: draftBases.get(id) ?? sharedRevision(ws.project.analysis)}));
+  await api(`/projects/${enc(id)}/design-brief`, json('PATCH', {design_brief: value, recovery_confirmed: Boolean($('sharedBriefRecoveryConfirmed').checked), ...(refresh ? {refresh_source:true} : {}), expected_revision: draftBases.get(id) ?? sharedRevision(ws.project.analysis)}));
   if (ws.project?.id !== id) return;
   const data = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
   if (ws.project?.id !== id) return;
@@ -1354,7 +1413,7 @@ $('saveSharedDesignBrief').onclick = async () => {
   const errorArea = $('sharedDesignBriefError');
   errorArea.textContent = '';
   errorArea.classList.add('hidden');
-  const refresh = Boolean(ws.project.analysis?.design_brief_stale);
+  const refresh = Boolean(ws.project.analysis?.design_brief_stale || ws.project.analysis?.shared_brief_recovery_stale);
   if (refresh && (!await frontloomConfirm(tr('将按当前源码重新核查并保存共享方向。请确认已核对变化，已有简报和设计稿会保留。','Verify current source and save the shared direction? Existing briefs and designs are kept.')) || ws.project?.id !== id)) return;
   ws.sharedBriefBusy = 'save';
   views.workspace.renderAvailability();
@@ -1362,6 +1421,12 @@ $('saveSharedDesignBrief').onclick = async () => {
     await saveSharedDesignBrief($('sharedDesignBrief').value, refresh);
   } catch (error) {
     if (ws.project?.id !== id) return;
+    if (error.status === 409 && /恢复材料对应的源码已变化|恢复材料已变化|项目或页面范围已变化|核查期间项目已变化|源码已变化/.test(error.detail || '')) {
+      const latest = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)}).catch(() => null);
+      if (latest?.id === id && ws.project?.id === id) views.workspace.openProject(latest);
+      notice(errorArea, userError(error));
+      return;
+    }
     if (error.status === 409) {
       const latest = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)}).catch(() => null);
       if (latest?.id === id && ws.project?.id === id) {
@@ -1466,6 +1531,10 @@ $('draftSharedDesignBrief').onclick = async () => {
     pendingChecks.set(id, requestId);
     await verifyShared(id, requestId);
   } catch (error) {
+    if (ws.project?.id === id && /共享方向未能安全合并|已保存防止误重发的恢复标记/.test(error.detail || '')) {
+      const latest = await api(`/projects/${enc(id)}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)}).catch(() => null);
+      if (latest?.id === id && ws.project?.id === id) views.workspace.openProject(latest);
+    }
     if (ws.project?.id === id) notice($('sharedDesignBriefError'), error instanceof UserError ? userError(error)
       : pendingChecks.has(id) ? tr('生成结果待核对，请检查连接后点击「核对保存结果」。', 'Reconnect and check the saved version.') : userError(error));
   } finally {

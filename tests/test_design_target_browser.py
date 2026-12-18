@@ -279,7 +279,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     analysisOutcome = undefined;
     openProject({...saved, inventory_job: {status: 'failed', detail: '候选识别失败。'}});
     checkRows();
-    if (!$('briefsAnalysisError').textContent.includes('候选识别失败。')) {
+    if (!$('briefsAnalysisError').textContent.includes('候选识别未完成')) {
       throw new Error('The retry error was not shown alongside the saved gaps.');
     }
     result.textContent = 'PASS';
@@ -387,7 +387,97 @@ document.addEventListener('DOMContentLoaded', async () => {
 """
         self.run_browser_check(bootstrap, browser_check)
 
-    def run_browser_check(self, bootstrap, browser_check):
+    def test_shared_recovery_is_recoverable_and_safe_on_desktop_and_mobile(self):
+        bootstrap = """
+<script>
+const mutationRequests = [];
+const failedResponses = [];
+const browserErrors = [];
+const consoleErrors = [];
+window.addEventListener('error', event => browserErrors.push(String(event.message || event.error || 'script error')));
+window.addEventListener('unhandledrejection', event => browserErrors.push(String(event.reason || 'unhandled rejection')));
+const originalConsoleError = console.error.bind(console);
+console.error = (...args) => { consoleErrors.push(args.map(String).join(' ')); originalConsoleError(...args); };
+window.fetch = async (input, options = {}) => {
+  const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+  const method = options.method || 'GET';
+  if (method !== 'GET') mutationRequests.push({path, method});
+  const body = path === '/api/projects' ? [] : path === '/api/config' ? {ai_configured: true} : {};
+  const response = new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});
+  if (!response.ok) failedResponses.push(`${method} ${path}: ${response.status}`);
+  return response;
+};
+</script>
+"""
+        browser_check = r"""
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+  const result = document.createElement('pre');
+  result.id = 'frontloom-browser-result';
+  document.body.append(result);
+  const waitFor = async test => {
+    for (let attempt = 0; attempt < 150; attempt++) {
+      if (test()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('Workspace did not initialize.');
+  };
+  try {
+    await waitFor(() => projectListState === 'ready' && config);
+    const pages = Array.from({length: 7}, (_, index) => ({
+      id: `page-${index + 1}`, title: `合成页面${index + 1}`, selected: true,
+      document: `# 页面${index + 1} 原简报`,
+    }));
+    const untrusted = '<img src=x onerror="window.injected=true"> 保留材料';
+    project = {
+      id: 'shared-recovery-browser', name: '共享方向恢复', source_mode: 'scratch', path: '',
+      pages, artifacts: [], analysis: {
+        scope_version: 'scope-1', design_brief: '',
+        shared_brief_recovery: {id: 'checkpoint-1', scope_version: 'scope-1', fragments: [
+          {source_fields: ['summary.0', 'pages.0.document'], content: untrusted},
+        ]},
+      },
+    };
+    config = {ai_configured: true, image_configured: false};
+    history.replaceState(null, '', '#briefsSharedPanel');
+    updateBriefsNavigation();
+    renderWorkspace();
+    const panel = $('sharedBriefRecovery');
+    if (panel.hidden || !panel.textContent.includes('summary.0')) throw new Error('Saved source references are not visible.');
+    const pre = panel.querySelector('.shared-brief-recovery-content');
+    if (!pre || pre.textContent !== untrusted || panel.querySelector('img') || window.injected) {
+      throw new Error('Saved model text was interpreted as markup instead of inert text.');
+    }
+    if (!$('draftSharedDesignBrief').disabled || !$('saveSharedDesignBrief').disabled) {
+      throw new Error('Recovery must block new model requests and unconfirmed saves.');
+    }
+    $('resumeSharedBriefRecovery').click();
+    const editor = $('sharedDesignBrief');
+    if (editor.closest('[hidden]')) throw new Error('The existing shared direction editor did not open.');
+    editor.value = '只写经过证据核实的共同规则';
+    editor.dispatchEvent(new Event('input', {bubbles: true}));
+    if ($('sharedBriefRecoveryConfirmed').checked || !$('saveSharedDesignBrief').disabled) {
+      throw new Error('Editing must require a fresh review confirmation.');
+    }
+    $('sharedBriefRecoveryConfirmed').click();
+    if ($('saveSharedDesignBrief').disabled) throw new Error('Explicit review confirmation did not enable manual save.');
+    if (panel.scrollWidth > panel.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1) {
+      throw new Error(`Horizontal overflow at ${window.innerWidth}px: panel ${panel.scrollWidth}/${panel.clientWidth}, document ${document.documentElement.scrollWidth}`);
+    }
+    if (mutationRequests.length || failedResponses.length) throw new Error(`Review sent a mutation or failed request: ${JSON.stringify({mutationRequests, failedResponses})}`);
+    if (browserErrors.length || consoleErrors.length) throw new Error(`Browser errors: ${JSON.stringify({browserErrors, consoleErrors})}`);
+    result.textContent = 'PASS';
+  } catch (error) {
+    result.textContent = `FAIL: ${error.stack || error}`;
+  }
+});
+</script>
+"""
+        for size in ('1440,900', '375,812'):
+            with self.subTest(viewport=size):
+                self.run_browser_check(bootstrap, browser_check, window_size=size)
+
+    def run_browser_check(self, bootstrap, browser_check, *, window_size='1440,900'):
         with tempfile.TemporaryDirectory(prefix="frontloom-browser-") as temp:
             web_root = Path(temp)
             (web_root / "static").symlink_to(STATIC, target_is_directory=True)
@@ -404,6 +494,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 profile = web_root / "chrome-profile"
                 completed = subprocess.run([
                     CHROME, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                    f"--window-size={window_size}",
                     "--disable-background-networking", "--no-first-run", "--no-default-browser-check",
                     f"--user-data-dir={profile}", "--virtual-time-budget=10000", "--dump-dom",
                     f"http://127.0.0.1:{server.server_port}/",

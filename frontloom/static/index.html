@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=133">
-<link rel="stylesheet" href="/static/workspace-layout.css?v=133">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=134">
+<link rel="stylesheet" href="/static/workspace-layout.css?v=134">
 </head>
 <body data-inventory-home="工作台首页" data-inventory-home-region="#setup" data-workspace-stage="setup" data-project-connected="false">
 <header class="workspace-header">
@@ -352,6 +352,18 @@
         <div id="sharedBriefAutoFailure" aria-label="共享方向生成失败" data-inventory-parent="#spec" class="shared-brief-auto-failure" role="alert" hidden>
           <p id="sharedBriefAutoFailureText"></p>
           <button id="retrySharedBriefAutoFailure" class="quiet workspace-control" type="button">重试生成设计总纲</button>
+        </div>
+        <div id="sharedBriefRecovery" class="shared-brief-recovery" role="region" aria-labelledby="sharedBriefRecoveryTitle" hidden>
+          <h3 id="sharedBriefRecoveryTitle" data-en="Shared direction merge did not finish">共享方向合并未完成</h3>
+          <p id="sharedBriefRecoveryStatus"></p>
+          <p id="sharedBriefRecoverySources"></p>
+          <p data-en="These fragments are for review only, not confirmed shared direction, and will not be merged or saved automatically. Put only evidence-backed cross-page rules in the existing editor; keep page differences in their briefs. Do not decide unknowns or required conflicts yourself.">下方材料只供核对，不是已确认的共享方向，也不会自动合并或保存。请只把有证据支持的跨页共同规则写入现有编辑框；各页差异留在对应简报，无法确认或必需冲突不要自行裁决。</p>
+          <details id="sharedBriefRecoveryDetails">
+            <summary id="sharedBriefRecoverySummary" data-en="Review saved fragments">查看已保留的分片材料</summary>
+            <ol id="sharedBriefRecoveryItems"></ol>
+          </details>
+          <button id="resumeSharedBriefRecovery" class="quiet workspace-control" type="button" data-en="Continue in the existing editor">在现有编辑框继续核对</button>
+          <label><input id="sharedBriefRecoveryConfirmed" type="checkbox"> <span id="sharedBriefRecoveryConfirmationText" data-en="I reviewed each fragment and will save only confirmed common rules; unknowns and required conflicts remain unresolved.">我已逐项核对材料，只保存已确认的共同规则；未知项和必需冲突保持未决。</span></label>
         </div>
         <p id="sharedDesignBriefError" aria-label="共享方向保存失败" data-inventory-parent="#spec" class="briefs-error hidden" role="alert"></p>
         <div id="briefsSharedPreview" class="briefs-preview" role="region" aria-labelledby="sharedDesignBriefTitle" tabindex="0"></div>
@@ -970,6 +982,6 @@
   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
 </dialog>
 <dialog id="interactionDialog" aria-label="操作确认" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
-<script type="module" src="/static/app.js?v=133"></script>
+<script type="module" src="/static/app.js?v=134"></script>
 <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
 </body></html>

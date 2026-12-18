@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from frontloom import page_analysis as analysis, run_logs
 from frontloom.source_index import Index, source_paths
-from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, markdown, size
+from frontloom.source_requests import BODY_LIMIT, DOCUMENT_LIMIT, ModelRun, SOURCE_LIMIT, STRUCTURE_LIMIT, SharedBriefMergeBlocked, markdown, size
 
 
 def test_focused_single_target_without_match_does_not_fall_back_to_all_candidates():
@@ -1404,8 +1404,10 @@ def test_shared_reduction_rounds_and_page_fallback(mode):
     run = ModelRun('p', 'doc', send)
     result = markdown(run, 'doc', 'write', ['x' * 16000] * 2, require_merge=mode != 'page')
     if mode == 'limit':
-        with pytest.raises(HTTPException, match='轮数上限'):
+        with pytest.raises(SharedBriefMergeBlocked, match='已保留分片材料') as blocked:
             asyncio.run(result)
+        assert len(blocked.value.fragments) == 2
+        assert all(fragment['content'] == draft for fragment in blocked.value.fragments)
         assert run.count == 2 + 3 * 2
     elif mode == 'page':
         assert asyncio.run(result) == draft + '\n\n' + draft
@@ -1421,9 +1423,10 @@ def test_shared_markdown_refuses_oversized_merge_instead_of_concatenating():
         return "候选章节\\n" * 8000
 
     run = ModelRun('p', 'shared', send)
-    with pytest.raises(HTTPException, match='无法在预算内安全合并') as exc:
+    with pytest.raises(SharedBriefMergeBlocked, match='已保留分片材料') as exc:
         asyncio.run(markdown(run, 'shared_brief', 'write', {'existing': '来源章节\\n' * 12000}, require_merge=True))
     assert exc.value.status_code == 422
+    assert exc.value.fragments and all(fragment['content'] for fragment in exc.value.fragments)
     assert run.count > 1
 
 

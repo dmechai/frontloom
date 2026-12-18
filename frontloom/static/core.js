@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=133';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=133';
-import {installInteractionDialog} from './interaction-dialog.js?v=133';
+import {$} from './dom.js?v=134';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=134';
+import {installInteractionDialog} from './interaction-dialog.js?v=134';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {
@@ -216,6 +216,11 @@ class UserError extends Error {}
 function userError(error, fallback) {
   if (error instanceof UserError) return error.message;
   const detail = String(error?.detail || error?.message || error || '');
+  if (/分片正文超过安全保留上限/.test(detail)) return tr('分片正文未被截断或保存；已保留防止误重发的标记。请依据当前页面资料手动核对，不要再次请求模型。', 'Fragments were not truncated or saved; a marker prevents accidental resubmission. Review the current page evidence manually and do not resend the model request.');
+  if (/共享方向未能安全合并/.test(detail)) return tr('共享方向未能安全合并，分片材料已保留。请在现有编辑区核对后手动保存；不会重发模型请求。', 'The shared direction could not be safely merged. Fragments are saved for review in the existing editor; no model request will be resent.');
+  if (/恢复材料对应的源码已变化/.test(detail)) return tr('恢复材料对应的源码已变化。请核对最新源码后，选择刷新依据并保存。', 'The recovery material is based on changed source. Review the latest source, then refresh the basis before saving.');
+  if (/逐项核对已保存的分片材料/.test(detail)) return tr('请先逐项核对已保存材料；未知项和必需冲突不会自动裁决。', 'Review each saved fragment first. Unknowns and required conflicts will not be decided automatically.');
+  if (/共享方向恢复材料已变化/.test(detail)) return tr('恢复材料已变化，请刷新页面并重新核对后再保存。', 'Recovery material changed. Refresh and review it before saving.');
   if (/候选识别失败/.test(detail)) return tr('候选识别未完成，请查看任务状态和项目接入信息后重试。', 'Page discovery did not finish. Check task status and project connection before retrying.');
   if (/待复核/.test(detail)) return tr('源码已更新，原简报待复核。请重新生成本页简报。', 'Source updated. Review or regenerate the brief.');
   if (/任务中断/.test(detail)) return tr('任务中断，请核对已保存内容后重试。', 'Task interrupted. Check saved work and retry.');
@@ -239,10 +244,20 @@ async function api(path, options = {}, relayKind) {
       413: path === '/projects/inspect-upload'
         ? tr('脚本文件为空或超过 2 MB，请选择有效文件。', 'The script is empty or exceeds 2 MB. Choose a valid file.')
         : tr('请选择不超过 10 MiB、2000 万像素的图片。', 'Choose an image up to 10 MiB and 20 megapixels.'),
-      409: detail.includes('源码证据版本不一致') || detail.includes('源码版本不一致')
+          409: /恢复材料对应的源码已变化/.test(detail)
+            ? tr('恢复材料对应的源码已变化。请核对最新源码后，选择刷新依据并保存。', 'The recovery material is based on changed source. Review the latest source, then refresh the basis before saving.')
+            : /逐项核对已保存的分片材料/.test(detail)
+              ? tr('请先逐项核对已保存材料；未知项和必需冲突不会自动裁决。', 'Review each saved fragment first. Unknowns and required conflicts will not be decided automatically.')
+              : /共享方向恢复材料已变化/.test(detail)
+                ? tr('恢复材料已变化，请刷新页面并重新核对后再保存。', 'Recovery material changed. Refresh and review it before saving.')
+                : detail.includes('源码证据版本不一致') || detail.includes('源码版本不一致')
         ? tr('源码已更新，建议重新盘点后再生成设计文档。', 'Source files changed. Run inventory again before generating the design brief.')
         : userError(detail, tr('当前状态已变化，请刷新核对后重试。', 'Refresh and check the latest state before retrying.')),
-      422: tr('无法完成操作，请检查当前项目和输入后重试。', 'The operation could not be completed. Check the project and inputs, then retry.'),
+      422: /分片正文超过安全保留上限/.test(detail)
+        ? tr('分片正文未被截断或保存；已保留防止误重发的标记。请依据当前页面资料手动核对，不要再次请求模型。', 'Fragments were not truncated or saved; a marker prevents accidental resubmission. Review the current page evidence manually and do not resend the model request.')
+        : detail.includes('共享方向未能安全合并')
+          ? tr('共享方向未能安全合并，分片材料已保留。请在现有编辑区核对后手动保存；不会重发模型请求。', 'The shared direction could not be safely merged. Fragments are saved for review in the existing editor; no model request will be resent.')
+          : tr('无法完成操作，请检查当前项目和输入后重试。', 'The operation could not be completed. Check the project and inputs, then retry.'),
       503: tr('服务暂时不可用，请稍后重试或检查模型设置。', 'The service is temporarily unavailable. Try again later or check Model settings.'),
     };
     const error = new UserError(errors[response.status] || userError(detail));

@@ -176,9 +176,15 @@ def test_long_clean_shared_direction(scratch, monkeypatch, outcome):
         with pytest.raises(asyncio.CancelledError if outcome == 'cancel' else app.HTTPException) as error:
             submit()
         if outcome != 'cancel':
-            assert error.value.status_code == {'concurrent': 409, 'empty': 502}.get(outcome, 422)
+            assert error.value.status_code == {'concurrent': 409}.get(outcome, 422)
         if outcome == 'concurrent':
             assert app.project_record(scratch)['analysis']['design_brief'] == '人工更新'
+        elif outcome in ('stalled', 'conflict', 'duplicate', 'empty', 'oversized'):
+            recovered = app.project_record(scratch)
+            assert recovered['analysis']['design_brief'] == old
+            assert recovered['analysis']['shared_brief_recovery']['fragments']
+            assert recovered['pages'] == pages
+            assert projects_file().read_bytes() != before
         else:
             assert projects_file().read_bytes() == before
         assert calls.count('merge') == int(outcome in ('duplicate', 'concurrent'))
@@ -256,7 +262,7 @@ def test_docs_controls_and_versions():
     versions = set()
     for file in resources:
         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
-    assert versions == {'132'}
+    assert versions == {'134'}
     assert html.count('id="openDeployment"') == 1
     assert html.count('>部署并刷新</button>') == 1
     assert 'deploymentDiagnostics' not in html

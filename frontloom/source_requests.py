@@ -209,6 +209,21 @@ def check_shared_draft(text, *, final=False):
     return text
 
 
+class SharedBriefMergeBlocked(HTTPException):
+    """已完成的共享方向分片可供人工核对；不把失败并合结果伪装成成稿。"""
+    def __init__(self, fragments):
+        self.fragments = fragments
+        super().__init__(422, '共享方向未能安全合并；已保留分片材料，请在现有编辑区逐项核对后手动保存。')
+
+
+def _shared_fragments(parts, drafts):
+    fragments = []
+    for batch, content in zip(parts, drafts):
+        refs = sorted({'.'.join(map(str, row.get('field', ()))) for row in batch if row.get('field')})
+        fragments.append({'source_fields': refs, 'content': content})
+    return fragments
+
+
 async def reduce_shared(run, stage, system, drafts, page):
     """只整理模型章节，原文不截断。整轮严格缩小且轮数有界，最后仍须统一行文。"""
     compact = ("按原语言精简本组共享方向章节，合并完全重复项，去掉套话，不写引言或整份规范。"
@@ -252,7 +267,13 @@ async def markdown(run, stage, system, context, page="", *, require_merge=False)
     if size(nominal) <= DOCUMENT_LIMIT:
         run.log(stage=stage, page=page, batches=1, compressed_bytes=size(nominal))
         text = await run.call(stage, DOCUMENT_LIMIT, nominal, page)
-        return check_shared_draft(text, final=True) if require_merge else text
+        if require_merge:
+            try:
+                return check_shared_draft(text, final=True)
+            except HTTPException as exc:
+                rows = [{'field': key, 'value': value} for key, value in fields(context)]
+                raise SharedBriefMergeBlocked(_shared_fragments([rows], [text])) from exc
+        return text
     # 长原文按有来源的章节拆开；每项要求恰好进入一个批次，不递归压缩用户原文。
     original_system = system
     system += (" 本次只写所给章节涉及的内容，不补写其他章节。field 和 range 标明在原文中的位置。"
@@ -262,12 +283,25 @@ async def markdown(run, stage, system, context, page="", *, require_merge=False)
     parts = list(batches(context_parts(context, fits), fits))
     run.log(stage=stage, page=page, batches=len(parts), compressed_bytes=size(nominal))
     drafts = []
+    draft_batches = []
     for i in range(0, len(parts), 2):
+        batch_group = parts[i:i+2]
         tasks = [asyncio.create_task(run.call(stage, DOCUMENT_LIMIT, render(batch), page))
-                 for batch in parts[i:i+2]]
+                 for batch in batch_group]
         try:
             results = await asyncio.gather(*tasks)
-            drafts.extend(check_shared_draft(text) if require_merge else text for text in results)
+            for batch, text in zip(batch_group, results):
+                if require_merge:
+                    try:
+                        draft = check_shared_draft(text)
+                    except HTTPException as exc:
+                        drafts.append(text)
+                        draft_batches.append(batch)
+                        raise SharedBriefMergeBlocked(_shared_fragments(draft_batches, drafts)) from exc
+                else:
+                    draft = text
+                drafts.append(draft)
+                draft_batches.append(batch)
         finally:
             for task in tasks:
                 task.cancel()
@@ -276,8 +310,16 @@ async def markdown(run, stage, system, context, page="", *, require_merge=False)
     merge = messages(original_system + " 合并以下全部章节，保留每条用户约束及证据，不新增要求。",
                      {"chapters": drafts})
     if len(drafts) > 1 and size(merge) <= DOCUMENT_LIMIT:
-        text = await run.call(stage + "_merge", DOCUMENT_LIMIT, merge, page)
-        return check_shared_draft(text, final=True) if require_merge else text
+        try:
+            text = await run.call(stage + "_merge", DOCUMENT_LIMIT, merge, page)
+            return check_shared_draft(text, final=True) if require_merge else text
+        except HTTPException as exc:
+            if require_merge:
+                raise SharedBriefMergeBlocked(_shared_fragments(draft_batches, drafts)) from exc
+            raise
     if require_merge:
-        return await reduce_shared(run, stage, original_system, drafts, page)
+        try:
+            return await reduce_shared(run, stage, original_system, drafts, page)
+        except HTTPException as exc:
+            raise SharedBriefMergeBlocked(_shared_fragments(draft_batches, drafts)) from exc
     return "\n\n".join(drafts)

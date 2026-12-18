@@ -1,4 +1,4 @@
-import {$, ws, tr, node, button, enc} from './core.js?v=133';
+import {$, ws, tr, node, button, enc} from './core.js?v=134';
 
 const severity = ['layout', 'design', 'unverified', 'review', 'minor', 'passed'];
 const labels = () => ({layout: tr('布局硬拦','Layout blocked'), design: tr('设计硬拦','Design blocked'),
