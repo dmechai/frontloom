@@ -482,22 +482,39 @@ def test_nested_static_dependency_and_saved_evidence(tmp_path):
     ({'route': '/', 'title': '私密样例', 'panelId': None}, 'panelId', '类型不对'),
     ('私密样例', '条目', '类型不对'),
 ])
-@pytest.mark.parametrize('source', ['模型汇总', '本地'])
-def test_candidate_location(tmp_path, caplog, row, field, reason, source):
+def test_local_candidate_location_still_rejects_the_batch(tmp_path, caplog, row, field, reason):
     (tmp_path / 'index.html').write_text('<main>首页</main>')
     index = Index.scan(tmp_path)
     good = index.entries()
-    proposed, local = (good + [row], good) if source == '模型汇总' else (good, good + [row])
     run = ModelRun('p', 'test', None)
     with caplog.at_level('INFO'), pytest.raises(HTTPException) as exc:
-        analysis.reconcile(index, proposed, local, log=run.log)
+        analysis.reconcile(index, good, good + [row], log=run.log)
     assert exc.value.status_code == 502
-    assert exc.value.detail.startswith(f'{source}候选第 2 条，字段 {field}：')
+    assert exc.value.detail.startswith(f'本地候选第 2 条，字段 {field}：')
     assert reason in exc.value.detail
     event = json.loads(caplog.records[-1].message)
-    assert (event['candidate_source'], event['candidate_index'], event['field']) == (source, 2, field)
+    assert (event['candidate_source'], event['candidate_index'], event['field']) == ('本地', 2, field)
     assert reason in event['reason']
     assert '私密样例' not in caplog.text + exc.value.detail
+
+
+def test_model_field_errors_are_skipped_without_discarding_local_inventory(tmp_path, caplog):
+    (tmp_path / 'index.html').write_text('<main>首页</main>')
+    index = Index.scan(tmp_path)
+    good = index.entries()
+    broken = [
+        {'title': '标题'},
+        {'route': '', 'title': '标题'},
+        {'route': '/', 'title': '\t'},
+        '私密样例',
+    ]
+    run = ModelRun('p', 'test', None)
+    skipped = []
+    with caplog.at_level('INFO'):
+        pages = analysis.reconcile(index, good + broken, good, log=run.log, skipped=skipped)
+    assert [page['path'] for page in pages] == ['/']
+    assert '私密样例' not in caplog.text
+    assert sum(item.get('kind') == 'model_summary' for item in skipped) == 1
 
 
 def test_discovery_skips_verified_panels_from_real_scan(tmp_path):
@@ -658,6 +675,31 @@ def test_discover_repairs_blank_title_locally(tmp_path, markup, title):
     assert len(pages) == 1 and pages[0]['title'] == title and pages[0]['recommended']
 
 
+def test_discover_skips_unverifiable_model_rows_and_keeps_local_inventory(tmp_path):
+    (tmp_path / 'index.html').write_text('<title>Home</title><main>Home</main>')
+    skipped = []
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        assert 'structure' in body
+        return json.dumps({'pages': [
+            {'route': '/', 'title': 'Home', 'sources': ['index.html']},
+            {'route': '', 'title': 'Broken route', 'sources': ['index.html']},
+            {'route': '/untitled', 'title': ' ', 'sources': ['index.html']},
+            {'route': '/typed', 'title': 3, 'sources': ['index.html']},
+            'not-an-object',
+        ]})
+
+    pages, repaired = asyncio.run(analysis.discover(
+        ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'},
+        on_skipped=skipped.extend))
+
+    assert repaired == 1
+    assert [page['path'] for page in pages] == ['/', '/untitled']
+    assert pages[0]['sources'] == ['index.html']
+    assert sum(item.get('kind') == 'model_summary' for item in skipped) == 1
+
+
 @pytest.mark.parametrize('reply', ['{"title":"组合页"}', 'not json', '{"title":" "}'])
 def test_discover_repairs_only_blank_candidate_once(tmp_path, reply):
     sources = ['a.js', 'b.js']
@@ -675,14 +717,15 @@ def test_discover_repairs_only_blank_candidate_once(tmp_path, reply):
         assert body == {'route': '/14', 'panelId': '', 'sources': sources}
         return reply
 
-    operation = analysis.discover(ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'})
+    pages, repaired = asyncio.run(analysis.discover(
+        ModelRun('p', 'test', send), Index.scan(tmp_path), {'language': '中文'}))
     if '组合页' in reply:
-        pages, repaired = asyncio.run(operation)
         assert repaired == 1
         assert [p['title'] for p in pages] == [str(n) for n in range(14)] + ['组合页']
     else:
-        with pytest.raises(HTTPException, match='模型汇总候选第 15 条，字段 title：内容为空白。未覆盖已有盘点'):
-            asyncio.run(operation)
+        # 标题补全失败只丢掉这一条模型行，本地已扫到的其余路由仍然保留。
+        assert repaired == 0
+        assert [p['title'] for p in pages] == [str(n) for n in range(14)]
     assert len(calls) == 2
 
 

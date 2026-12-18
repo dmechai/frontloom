@@ -50,7 +50,7 @@ The result is a more deliberate, traceable redesign process: people stay in cont
 
 ## Features
 
-- **Project connection and source inventory:** Connect a server-accessible frontend project and identify representative page types with source evidence.
+- **Project connection and source inventory:** Connect a server-accessible frontend project and identify representative page types with source evidence. A model-summary row with an unverifiable field is skipped and recorded; locally verified pages stay. A row that cites a file outside the index, or a panel that cannot be verified, still fails that discovery and does not replace the saved inventory.
 - **Editable page briefs:** Create and refine Markdown briefs describing page goals, content hierarchy, interactions, and states.
 - **Shared design brief:** Define a project-wide visual direction and use it alongside page-specific context.
 - **AI-assisted design exploration:** Generate or refine page designs with a configured image model, import existing images, and compare versions.

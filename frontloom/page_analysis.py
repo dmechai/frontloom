@@ -91,7 +91,11 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
             field, reason = "route", "回退取 path 时，" + reason
         if log is not None:
             log(stage="candidate_validation", candidate_source=source, candidate_index=number, field=field, reason=reason)
-        return HTTPException(status, f"{source}候选第 {number} 条，字段 {field}：{reason}。未覆盖已有盘点。")
+        error = HTTPException(status, f"{source}候选第 {number} 条，字段 {field}：{reason}。未覆盖已有盘点。")
+        # 模型单行的字段格式错误可以跳过；源码对不上、面板对不上仍整批失败。
+        error.skippable = source == "模型汇总" and status != 422
+        error.field = field
+        return error
 
     def checked(row, source, number, entries=()):
         if not isinstance(row, dict):
@@ -162,6 +166,7 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
             target["uncertainties"] = distinct(target["uncertainties"] + [s for s in uncertainty if isinstance(s, str)])
 
     # 本地条目也用于核对模型候选，先校验再引用，合并时仍保持模型在前。
+    # 模型汇总里无法核验的单行只跳过，不废弃本地已扫到的盘点。
     local = [checked(row, "本地", n) for n, row in enumerate(local, 1)]
 
     aliases = {alias: row['route'] for row in local for alias in row.get('aliases', [])}
@@ -170,7 +175,21 @@ def reconcile(index, proposed, local, *, log=None, skipped=None):
             skipped.append(dict(kind='route_alias', path=alias, title='默认入口', canonical_path=canonical,
                                 reason=f'默认入口已合并到 {canonical}'))
     for n, row in enumerate(proposed, 1):
-        candidate = checked(row, "模型汇总", n, local)
+        try:
+            candidate = checked(row, "模型汇总", n, local)
+        except HTTPException as exc:
+            if not getattr(exc, "skippable", False):
+                raise
+            if log is not None:
+                log(stage="candidate_validation", candidate_source="模型汇总", candidate_index=n,
+                    field=getattr(exc, "field", ""), skipped=True,
+                    reason="模型候选字段无法核验，已保留本地盘点")
+            if skipped is not None and isinstance(row, dict):
+                raw = row.get("route") or row.get("path")
+                if isinstance(raw, str) and raw.strip():
+                    skipped.append({"kind": "model_summary", "path": raw.strip()[:300],
+                                    "candidate_index": n, "reason": "模型候选字段无法核验，已保留本地盘点"})
+            continue
         if not candidate['panelId'] and normalized_route(index, candidate['route']) in aliases:
             continue
         add(candidate, "模型汇总", n)
@@ -410,7 +429,14 @@ async def discover(run, index, task, on_batch=None, *, concurrency=DISCOVERY_CON
         # Keep locally verified route/panel entries if the UI-bearing batch was interrupted.
         run.log(stage="page_discovery", fallback="local_index_entries",
                 local_candidate_count=len(local), failed_batches=len(discovery_failures))
-    repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
+    # 标题能从本地索引补上的先补上。补不上或字段无法核验的模型行由 reconcile 跳过，
+    # 不再因为一条坏候选废弃已经扫到的盘点。
+    try:
+        repaired = await repair_blank_titles(run, index, proposed, local, task['language'])
+    except HTTPException:
+        repaired = 0
+        run.log(stage="candidate_validation", candidate_source="模型汇总", skipped=True,
+                reason="标题补全失败，改由逐条核验保留本地盘点")
     skipped = []
     candidates = reconcile(index, proposed, local, log=run.log, skipped=skipped)
     if on_batch:
