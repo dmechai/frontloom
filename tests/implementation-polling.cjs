@@ -170,7 +170,7 @@ const renderSource = fs.readFileSync(`${__dirname}/../frontloom/static/render-re
   .replace(/^import .*;|^export .*;/gm, '');
 vm.runInContext(renderSource, env);
 vm.runInContext(deliverySource, env);
-const passed = {status:'passed',version:'v1',pages:[{page_id:'p1',status:'passed',issues:[]}]};
+const passed = {status:'passed',version:'v1',proof:{protocol:4},pages:[{page_id:'p1',entry:'index.html',status:'passed',issues:[]}]};
 const written = {source_state:'written',task_id:'write-task',render_check:passed};
 const state = {task_id:'write-task',source_state:'written',preview_state:'unchanged'};
 const nodes = el => [el,...el.children.flatMap(nodes)];
@@ -478,9 +478,9 @@ const validProposal = {
   const fixtures = process.argv[2] ? JSON.parse(fs.readFileSync(process.argv[2],'utf8')) : {};
   const proposal = {...validProposal,projectId:project.id,basis:verifiedBasis,verification:{valid:true}};
   const images = {approved:'approved',current:{390:'mobile',1440:'wide'},before:{390:'original'}};
-  for (const [status, code, label] of [['layout','narrow_primary','布局硬拦'],['design','distorted','设计硬拦'],['unverified','vision','未验证'],['minor','weight','轻微视觉差异'],['passed',null,'通过']]) {
-    const page = {page_id:'p1',status,images,issues:code ? [{code,width:390,status,message:'HTTP 502 /root/private'}] : []};
-    const report = fixtures[status] || {version:'this-version',status,pages:[page]};
+  for (const [status, code, label] of [['layout','narrow_primary','布局检查未通过'],['unverified','render','未验证'],['passed',null,'检查通过']]) {
+    const page = {page_id:'p1',entry:'index.html',status,images,issues:code ? [{code,width:390,status,message:'HTTP 502 /root/private'}] : []};
+    const report = fixtures[status] || {version:'this-version',proof:{protocol:4},status,pages:[page]};
     ws.implementation = {...proposal,render_check:report};
     draw();
     const shown = nodes($('renderResult')).map(n=>n.textContent).join(' ');
@@ -494,43 +494,11 @@ const validProposal = {
       assert(!control('renderResult','接受差异并继续'));
     }
     if (status === 'unverified') {
-      assert.match(shown,/看图/); assert.doesNotMatch(shown,/走样/);
+      assert.match(shown,/隔离浏览器/); assert.doesNotMatch(shown,/看图|走样/);
       env.api = async path => {assert(path.endsWith('/jobs/cancel'));return {status:'cancelled'};};
       await control('renderResult','保留原版').onclick();
       assert.equal(ws.implementation,undefined);
       ws.implementationGenerationIssue = undefined;
-    }
-    if (status === 'design') {
-      const pictures = nodes($('renderResult')).filter(n=>n.tag==='img');
-      assert.equal(pictures.length,3);
-      assert(pictures.every(n=>n.src.includes(`/images/${report.version}/`)));
-      if (!fixtures.design) {
-        assert(pictures[2].src.endsWith('/mobile'));
-        pictures[2].onerror();
-        assert(nodes($('renderResult')).some(n=>n.textContent.includes('图片已失效')));
-      }
-      let request;
-      env.api = async (path,options,relay) => {
-        if(path.endsWith('/repair-page')) {request = [options.body.token,options.body.page_id,relay];return {};}
-        return {status:'ready',proposal:{...proposal,token:'new'}};
-      };
-      await control('renderResult','只修这一页').onclick();
-      assert.deepEqual(request,[proposal.token,report.pages[0].page_id,'text']);
-      assert.equal(ws.implementation.token,'new');
-    }
-    if (status === 'minor') {
-      assert(control('renderResult','重新修复'));
-      let sent;
-      env.api = async (path,options) => {
-        if (path.endsWith('/apply')) {sent = options.body; return {...written,files:[]};}
-        return state;
-      };
-      assert.equal($('applyImplementation').textContent,'写入项目源码…');
-      await $('implementationConfirmApply').onclick(); assert(!sent);
-      $('applyImplementation').onclick(); assert(!sent);
-      await $('implementationConfirmApply').onclick();
-      assert.equal(Object.hasOwn(sent,'accept_minor_version'),false);
-      assert.equal(sent.token,proposal.token);
     }
   }
   for (const report of [null,{}, {...passed,pages:[]},{...passed,pages:[null]}]) {

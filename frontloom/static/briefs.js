@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=135';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=136';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=135';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=136';
 
 const inventoryBriefNotices = new Map();
 

@@ -191,9 +191,10 @@ def publish(root, project_id, project):
         raise HTTPException(503, '独立预览状态暂不可写，未受理发布。') from exc
     try:
         assets, _ = visual_gate.bundle(root, {})
-        expected = receipt['render_check']['proof']
-        if visual_gate.digest(assets) != expected['candidate_sha256']:
-            raise HTTPException(409, '实际发布文件与已通过的体检版本不符。')
+        routes = receipt.get('render_routes') or (receipt.get('render_check') or {}).get('proof', {}).get('routes', {})
+        if (not routes or not isinstance(routes, dict)
+                or {entry.split('#', 1)[0] for entry in routes} - set(assets)):
+            raise ValueError('写回回执缺少有效页面范围。')
         if scan(root) != receipt['preview_manifest']:
             raise ValueError('静态项目在发布前已变化。')
         output.mkdir()
@@ -224,7 +225,7 @@ def publish(root, project_id, project):
                 value = path.read_text(encoding='utf-8')
             final_asset_bytes[name] = value
             final_assets[f'{render_prefix}/{name}'] = value
-        render_entries = [f'{render_prefix}/{name}' for name in expected['routes']]
+        render_entries = [f'{render_prefix}/{name}' for name in routes]
         result = render_gate.check_files(final_assets, render_entries, capture=True,
                                          workspace=False, widths=(375,))
         checked = {item['entry']: item for item in result['checked']}

@@ -14,7 +14,6 @@ from . import preview_deployment as preview, preview_review, project_storage
 
 class ApplyImplementationInput(BaseModel):
     token: str
-    accept_minor_version: str | None = None
 
 
 class ReviewConfirmation(BaseModel):

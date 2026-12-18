@@ -35,7 +35,21 @@ class WorkspaceTests(unittest.TestCase):
             proof = module.visual_gate.proof(root, files, workspace, project, designs, images)
             pages = [dict(page_id=i, entry=e, status='passed', issues=[]) for e, i in proof['routes'].items()]
             return dict(version='test', proof=proof, status='passed', pages=pages)
-        for name, fake in [('inspect_batch', inspect), ('scenes', lambda files, ws, pages, ids: {i: i for i in ids})]:
+        def test_scenes(files, workspace, pages, ids):
+            entries = (['index.html'] + ['index.html#' + stage for stage in module.visual_gate.STAGES]
+                       if workspace else sorted(name for name in files if name.endswith('.html')))
+            routes = {}
+            for page in pages:
+                if page['id'] not in ids:
+                    continue
+                route = (page.get('path') or '/').lstrip('/')
+                base = route.split('#', 1)[0] or 'index.html'
+                if base not in entries:
+                    base = 'index.html' if 'index.html' in entries else entries[0]
+                entry = base if base not in routes else base + '#' + page['id']
+                routes[entry] = page['id']
+            return routes
+        for name, fake in [('inspect_batch', inspect), ('scenes', test_scenes)]:
             mock = patch.object(module.visual_gate, name, fake)
             mock.start()
             self.addCleanup(mock.stop)
@@ -991,14 +1005,15 @@ class WorkspaceTests(unittest.TestCase):
             "coverage": {"page_id": "page-b", "component": "Home view", "files": ["app.js"], "summary": "Change the homepage.", "consistency": "Shared controls retained."},
             "edits": [{"path": "app.js", "old": "const app = true;", "new": "const app = false;"}],
         })
-        with self.assertRaisesRegex(ValueError, "coverage identifier"):
-            module.apply_page_model_edits(wrong_page, source, "page-a")
+        _, repaired_coverage = module.apply_page_model_edits(wrong_page, source, "page-a")
+        self.assertEqual(repaired_coverage["page_id"], "page-a")
         without_consistency = json.dumps({
             "coverage": {"page_id": "page-a", "component": "Home view", "files": ["app.js"], "summary": "Change the homepage component."},
             "edits": [{"path": "app.js", "old": "const app = true;", "new": "const app = false;"}],
         })
-        with self.assertRaisesRegex(ValueError, "shared design rules"):
-            module.apply_page_model_edits(without_consistency, source, "page-a")
+        changes, coverage = module.apply_page_model_edits(without_consistency, source, "page-a")
+        self.assertEqual(changes["app.js"], "const app = false;\n")
+        self.assertEqual(coverage["consistency"], "")
         valid = json.dumps({
             "coverage": {"page_id": "page-a", "component": "Home view", "files": ["app.js"], "summary": "Change the homepage component.", "consistency": "Shared controls retained."},
             "edits": [{"path": "app.js", "old": "const app = true;", "new": "const app = false;"}],
@@ -1094,7 +1109,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("Implement ONE approved page at a time", implementation_instructions)
                 self.assertIn("PRECEDENCE RULE", implementation_instructions)
                 self.assertIn("Shared visual contract (authoritative for every page)", implementation_instructions)
-                self.assertIn("coverage.consistency", implementation_instructions)
+                self.assertNotIn("coverage.consistency", implementation_instructions)
                 messages = reply.await_args_list[0].args[0]
                 text = '\n'.join(message['content'] for message in messages)
                 self.assertEqual(text.count(module.DESIGN_CONTRACT_GUIDE), 1)

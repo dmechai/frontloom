@@ -1,17 +1,13 @@
-import {$, ws, tr, node, button, enc} from './core.js?v=135';
+import {$, ws, tr, node, button, enc} from './core.js?v=136';
 
-const severity = ['layout', 'design', 'unverified', 'review', 'minor', 'passed'];
-const labels = () => ({layout: tr('布局硬拦','Layout blocked'), design: tr('设计硬拦','Design blocked'),
-  review: tr('明显纯视觉差异待确认','Obvious visual differences · review'),
-  minor: tr('轻微视觉差异','Minor visual differences'), passed: tr('通过','Passed'), unverified: tr('未验证','Unverified')});
+const severity = ['layout', 'unverified', 'passed'];
+const labels = () => ({layout: tr('布局检查未通过','Layout check failed'),
+  passed: tr('检查通过','Checks passed'), unverified: tr('未验证','Unverified')});
 const messages = {
   empty_page:'页面为空', narrow_primary:'正文挤在左侧，右侧大面积空白', horizontal_overflow:'页面出现横向滚动',
-  single_character_column:'正文挤成单字列', collapsed_content:'内容区塌陷', blocked_controls:'操作控件被遮挡', overlap:'文字或控件重叠',
-  missing_core:'缺少核心区域', swapped:'主次栏目位置互换', distorted:'主图明显变形', hierarchy:'核心信息层级颠倒', structure:'页面结构明显走样',
-  weight:'字重略有不同', spacing:'局部间距略有不同', color:'局部颜色略有不同', crop:'非关键图片裁切略有不同',
-  page_error:'页面脚本或资源加载失败，请检查页面', state:'没有看到对应页面，请核对入口、设计图和测试状态',
-  vision:'无法确认模型读到了图片，请换用支持看图的文本模型', comparison:'视觉对照不可用，请核对模型配置、看图能力与额度',
-  timeout:'视觉对照超时，请稍后重试', render:'未能完整渲染，请检查入口、静态资源和体检服务', upload:'仅静态检查，未验证实际排版',
+  single_character_column:'正文挤成单字列', collapsed_content:'内容区塌陷', blocked_controls:'操作控件被遮挡',
+  page_error:'页面脚本或资源加载失败，请检查页面', unreachable_interaction:'关键操作在实际候选中无法完成，请检查显隐状态和焦点',
+  render:'未能完整渲染，请检查入口、静态资源和体检服务', upload:'仅静态检查，未验证实际排版',
 };
 const list = value => Array.isArray(value) ? value.filter(Boolean) : [];
 const rank = item => severity.indexOf(item.status);
@@ -20,14 +16,14 @@ const pageTitle = p => ws.project?.pages?.find(row => row.id === p.page_id)?.tit
 const widthName = w => `${w === 390 ? tr('手机','Mobile') : tr('电脑','Desktop')} · ${w}px`;
 
 function verdict(report) {
+  if (report?.proof?.protocol !== 4) return report?.proof && report?.version ? 'passed' : 'unverified';
   const pages = list(report?.pages);
-  if (report?.status === 'layout' || report?.status === 'design') return report.status;
+  if (report?.status === 'layout') return 'layout';
   if (!pages.length || pages.length !== report.pages.length || pages.some(p => rank(p) < 0)) return 'unverified';
   const worst = ordered(pages)[0].status;
-  if (['layout','design'].includes(worst)) return worst;
+  if (worst === 'layout') return worst;
   const validIssues = page => page.status === 'passed' ? !page.issues.length : page.issues.length && page.issues.every(i =>
-    i?.status === page.status && (page.status !== 'minor' || ['weight','spacing','color','crop'].includes(i.code)) &&
-    (page.status !== 'review' || ['swapped','hierarchy','structure'].includes(i.code)));
+    i?.status === page.status);
   if (typeof report.version !== 'string' || !report.version || report.status !== worst || pages.some(p => !p.page_id || !Array.isArray(p.issues) || !validIssues(p))) return 'unverified';
   return worst;
 }
@@ -47,7 +43,6 @@ function renderSteps(state) {
   area.replaceChildren();
   const repairing = state.stage === 'repairing';
   const phase = repairing ? state.manual ? tr('正在定向修复','Repairing selected page') : tr('正在自动修复','Auto-repairing')
-    : state.stage === 'comparing' ? tr(`正在对照：${state.page || ''}`,`Comparing: ${state.page || ''}`)
     : tr('正在隔离副本检查电脑和手机排版','Checking desktop and mobile layouts in isolation');
   const count = tr(`已检查 ${state.completed}/${state.total} 页`,`${state.completed}/${state.total} pages checked`);
   const round = !state.manual && state.rounds ? tr(`第 ${state.rounds}/2 轮`,`Round ${state.rounds}/2`) : '';
@@ -116,6 +111,16 @@ function renderCheck(proposal, busy, repair, discard) {
   if (area.hidden) { renderedProposal = undefined; area.replaceChildren(); area.dataset.key = ''; return; }
   const report = proposal.render_check || {};
   const status = verdict(report);
+  if (report?.proof?.protocol !== 4) {
+    const key = `legacy:${ws.language}`;
+    if (area.dataset.key !== key) {
+      renderedProposal = proposal;
+      area.dataset.key = key;
+      area.dataset.status = 'unverified';
+      area.replaceChildren(node('p',tr('旧版模型视觉意见不再作为写回依据；写回前会重新运行隔离页面检查。','Legacy model visual opinions no longer decide writing. An isolated page check will run before the write.')));
+    }
+    return;
+  }
   const key = JSON.stringify([status, proposal.invalid, ws.language]);
   if (renderedProposal === proposal && area.dataset.key === key) return;
   renderedProposal = proposal;
@@ -130,10 +135,8 @@ function renderCheck(proposal, busy, repair, discard) {
   if (report.rounds) group.append(node('span', tr(` · 自动修复 ${report.rounds}/2 轮`,` · ${report.rounds}/2 auto-repair rounds`)));
   roundNotes(group, report);
   if (report.stop_reason && /^(缺少允许调整的样式文件，请在原方案中调整范围。|无法在允许的展示范围和预算内修复，请检查模型或调整方案。|本轮无法完整验证，已丢弃修改，请重新检查。|问题重复或其他页面变差，已丢弃本轮修改。)$/.test(report.stop_reason)) area.append(node('p',report.stop_reason));
-  if (status === 'unverified') area.append(node('p',tr('检查条件不完整，不能写回或部署。请核对预览服务，切换支持看图的文本模型后重新生成。','Verification incomplete. Check preview service and use a vision-capable model before regenerating.')));
-  if (['layout','design'].includes(status)) area.append(node('p',tr('本批未写回，预览未切换。请先修复阻断问题。','Not written or deployed. Resolve blocking issues first.')));
-  if (status === 'review') area.append(node('p',tr('请查看批准稿与本次结果的电脑、手机对照；确认后才可写回。','Review the desktop and mobile comparison with the approved design. Writing requires your confirmation.')));
-  if (status === 'minor') area.append(node('p',tr('以下为轻微视觉差异，不影响写回；可查看或重新修复。','Minor visual differences do not block writing; you may review or repair them.')));
+  if (status === 'unverified') area.append(node('p',tr('未能完成隔离浏览器检查，不能写回或部署。请检查渲染服务后重新生成。','The isolated browser check is incomplete. Check the render service before writing or deploying.')));
+  if (status === 'layout') area.append(node('p',tr('本批未写回，预览未切换。请先修复确定性排版问题。','Not written or deployed. Resolve deterministic layout findings first.')));
   const canRepair = status !== 'unverified' && !proposal.invalid && proposal.token && !pages.some(p => p.status === 'unverified' || list(p.issues).some(i => i.status === 'unverified'));
   for (const page of pages) {
     const detail = node('details','');
@@ -153,15 +156,15 @@ function renderCheck(proposal, busy, repair, discard) {
       const holder = node('div','');
       function show(width) {
         const box = comparison(proposal.projectId,report.version,page,width);
-        box.open = page.status === 'minor' || page.status === 'review' || Boolean(holder.firstChild);
+        box.open = Boolean(holder.firstChild);
         holder.replaceChildren(box);
       }
       viewport.onchange = () => show(viewport.value);
       show(widths[0]);
       detail.append(viewport,holder);
     }
-    if (canRepair && ['layout','design','minor','review'].includes(page.status)) {
-      if (!page.regression) detail.append(button(page.status === 'minor' || page.status === 'review' ? tr('重新修复','Repair again') : tr('只修这一页','Repair only this page'), () => repair(proposal,page)));
+    if (canRepair && page.status === 'layout') {
+      if (!page.regression) detail.append(button(tr('只修这一页','Repair only this page'), () => repair(proposal,page)));
       else detail.append(node('p',tr('共用回归页不在改动范围，请调整目标或共享样式后重新生成。','Adjust the target or shared styles and regenerate.')));
     }
     group.append(detail);

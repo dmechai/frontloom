@@ -34,7 +34,7 @@ def sandbox(payload):
                                      capture_output=True, check=True, timeout=100).stdout)
 
 
-def test_partial_review_only_reuses_independent_verified_page(tmp_path, monkeypatch):
+def test_all_pages_are_reused_without_visual_model_retries(tmp_path, monkeypatch):
     site = tmp_path/'site'
     site.mkdir()
     names = ['a.html','b.html']
@@ -63,7 +63,6 @@ def test_partial_review_only_reuses_independent_verified_page(tmp_path, monkeypa
 
     monkeypatch.setattr(app,'chat_with_channel',reply)
     monkeypatch.setattr(render_gate,'check_files',capture)
-    monkeypatch.setattr(visual_gate,'compare',AsyncMock(side_effect=[[],[visual_gate.issue('vision')],[],[]]))
     with TestClient(app.app) as client:
         pid = client.post('/api/projects',json={'path':str(site)}).json()['id']
         app.store(pid,{'analysis':{'design_brief':'Consistent spacing'}})
@@ -74,13 +73,9 @@ def test_partial_review_only_reuses_independent_verified_page(tmp_path, monkeypa
             aid = client.post(f'/api/designs/import/{pid}/{page}',content=image.getvalue()).json()['id']
             assert client.post(f'/api/artifacts/{pid}/{aid}/approve').status_code == 200
         url = f'/api/implementation/{pid}'
-        failure = client.post(url+'/plan')
-        assert failure.status_code == 422, failure.text[:200]
-        state = client.get(url+'/jobs').json()
-        assert state['completed'] == 1 and [p['state'] for p in state['pages']] == ['saved','failed'], state
-        result = client.post(url+'/plan',json={'previous_batch':state['batch_id']})
+        result = client.post(url+'/plan')
         assert result.status_code == 200, result.text[:200]
-        assert calls.count('a.html') == 1 and calls.count('b.html') == 2
+        assert calls.count('a.html') == 1 and calls.count('b.html') == 1
         assert result.json()['diff'].count('+<main>After</main>') == 2
 
 
@@ -137,7 +132,6 @@ def test_generated_switch(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(app.settings,'writable_project_roots',str(site))
     monkeypatch.setattr(app.settings,'data_dir',tmp_path/'data')
     monkeypatch.setattr(app,'channel',lambda *_: ('https://invalid.invalid','','mock','openai'))
-    monkeypatch.setattr(visual_gate,'compare',AsyncMock(return_value=[]))
     monkeypatch.setenv('RENDER_CHECK_URL','http://isolated.invalid')
     runs = []
 
@@ -177,8 +171,8 @@ def test_generated_switch(tmp_path, monkeypatch, fault):
             assert len(runs) == 2 and all(run['navigation'] for run in runs)
         assert app.chat_with_channel.await_count == 1
         assert (site/'style.css').read_text() == old
-        if fault in ('other', 'blocked'):
-            assert len(runs) == 2
+        if fault in ('handler', 'blocked', 'missing', 'nav-lost', 'nav-keyboard', 'nav-target', 'nav-covered', 'nav-boundary', 'nav-unknown'):
+            assert runs
         if fault not in ('none', 'nav-ok'):
             assert response.status_code == 422, response.text[:300]
             assert not list((tmp_path/'data').rglob('implementation.json'))
@@ -206,7 +200,8 @@ def test_generated_switch(tmp_path, monkeypatch, fault):
                 assert (site/'style.css').read_text() == old
                 path.write_bytes(original)
                 assert (site/'other.html').read_text() == other
-            assert client.post(url+'/apply',json={'token':result['token']}).status_code == 200
+            apply_response = client.post(url+'/apply',json={'token':result['token']})
+            assert apply_response.status_code == 200, apply_response.text
             assert (site/'style.css').read_text() == runs[-1]['files']['style.css']
             assert (site/'other.html').read_text() == other
 

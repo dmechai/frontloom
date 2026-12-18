@@ -199,7 +199,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     implementation = {
       projectId: project.id, token: 'reviewed-token',
-      render_check: {status:'passed',version:'checked',pages:[{page_id:'home',status:'passed',issues:[]}]},
+      render_check: {status:'passed',version:'checked',proof:{protocol:4},pages:[{page_id:'home',entry:'index.html',status:'passed',issues:[]}]},
       diff: '--- index.html\n+++ index.html\n@@ -1 +1 @@\n-old\n+new\n',
       coverage: [{page_id: 'home', title: '首页', files: 'index.html', conflicts: [conflict]}],
     };

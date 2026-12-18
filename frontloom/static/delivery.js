@@ -1,12 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=135';
-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=135';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=135';
+  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=136';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=136';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=136';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=135';
-import {reviewBriefVersion} from './review.js?v=135';
+  renderArtifacts} from './design.js?v=136';
+import {reviewBriefVersion} from './review.js?v=136';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -297,8 +297,7 @@ function renderImplementationPlan(proposal, facts) {
   $('planCommand').dataset.state = next ? 'waiting' : 'ready';
   $('planCheckJob').hidden = !['unknown', 'result_unknown'].includes(issue?.kind) && !issue?.batch;
   $('planCheckJob').setAttribute('aria-disabled', String(working));
-  const unverified = proposal && verdict(proposal.render_check) === 'unverified';
-  $('planModelSettings').hidden = !unverified && textReady && issue?.kind !== 'model';
+  $('planModelSettings').hidden = issue?.kind !== 'model';
   $('autoRepair').disabled = !!working;
   renderCheck(proposal, working, repairPage, keepOriginal);
   $('planGenerate').disabled = !!next;
@@ -384,7 +383,7 @@ $('planBriefLink').onclick = event => {
 function unresolvedImplementationConflicts(proposal) {
   const pending = new Map();
   const pages = new Map((ws.project?.pages || []).filter(page => page.selected).map(page => [page.id, page]));
-  const candidates = [...(proposal?.coverage || []).map(row => [row.page_id, row.conflicts || []])];
+  const candidates = [];
   for (const [pageId, page] of pages) candidates.push([pageId, page.conflicts || []]);
   for (const [pageId, conflicts] of candidates) {
     const page = pages.get(pageId);
@@ -431,7 +430,7 @@ function showWorkStage(proposal, facts, writeIssue) {
     implementationText('implementationFeedback', '');
     implementationText('planContext', `${ws.project?.name || ''} · ${implementationStageLabel()}`);
   }
-  const current = written ? 4 : proposal && ['review','minor','passed'].includes(verdict(proposal.render_check)) && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
+  const current = written ? 4 : proposal && verdict(proposal.render_check) === 'passed' && !proposal.invalid && ws.implementationOperation !== 'generate' ? 3 : facts.loaded && !facts.allowed.length ? 1 : 2;
   $('implementationFlow').querySelectorAll('li').forEach((item, i) => {
     item.dataset.step = `${i + 1}/5`;
     item.setAttribute('aria-current', i === current ? 'step' : 'false');
@@ -456,7 +455,7 @@ function updateImplementationControls() {
   implementationText('targetMismatch', changedTargets ? tr('选择或共享策略已变更，请重新生成后再写回。', 'Targets or sharing policy changed. Regenerate before writing.') : '');
   const ready = Boolean(proposal && !stale && !blocked && !changedTargets);
   const gate = verdict(proposal?.render_check);
-  const permitted = ['passed','minor','review'].includes(gate) && !planFacts.issue && (!ws.project?.source_mode || ws.project.source_mode === 'server');
+  const permitted = gate === 'passed' && !planFacts.issue && (!ws.project?.source_mode || ws.project.source_mode === 'server');
   $('exportDiff').hidden = writable || !proposal?.diff || !permitted;
   $('applyImplementation').hidden = !writable || !permitted;
   const writePaths = implementationWritePaths(proposal);
@@ -502,11 +501,10 @@ function updateImplementationControls() {
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', stale ? fresh : '');
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成未完成；仍显示之前的方案，并非本次生成结果。', 'Generation did not complete. The previous proposal is still shown; it is not a new result.') : '');
   $('applyImplementation').disabled = !permitted || planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
-  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'review' ? tr('查看明显差异并接受','Review and accept obvious differences') : tr('写入项目源码…', 'Write to project source…'));
+  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : tr('写入项目源码…', 'Write to project source…'));
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
   implementationText('implementationWriteError', writeIssue ? tr(`未能确认本次写回结果：${writeIssue.message}。若部分文件已写入，请先核对目标源码和服务器记录，再决定是否重新生成。`, `Could not confirm this write: ${writeIssue.message}. Some files may have been written. Check the target source and server records before generating again.`) : '');
-  const writeHelp = proposal && !permitted ? tr('本批暂不能写回，请先处理检查结果。','Resolve the check results before writing.')
-    : (gate === 'minor' || gate === 'review') && writable && ready ? tr('接受本版差异后，仍需确认写回文件。','Accept this version’s differences, then confirm the files to write.')
+  const writeHelp = proposal && !permitted ? tr('隔离渲染或源码依据未通过，请先修复后重新生成。','The isolated render or source basis is incomplete. Resolve it and regenerate before writing.')
     : !ws.project ? tr('请先连接项目。', 'Connect a project first.')
     : typeof ws.project.writable !== 'boolean' ? tr('尚未确认写权限。可继续查看已有差异。', 'Write permission is unverified. Existing diffs remain available.')
       : !writable ? tr('项目为只读，可继续审阅，但不能写入。', 'This project is read-only. Review is available; writing is disabled.')
@@ -742,17 +740,9 @@ function renderImplementationReview(proposal) {
   coverageList.replaceChildren(...coverage.map(page => {
     const item = node('li', '');
     const component = page.component ? ` (${page.component})` : '';
-    item.append(node('strong', `${page.title}${component} · ${page.conflicts?.length ? tr('有设计冲突', 'Design conflicts') : page.self_check_status === 'passed' ? tr('自检通过', 'Self-check passed') : tr('待验收', 'Awaiting review')}`));
+    item.append(node('strong', `${page.title}${component}${page.conflicts?.length ? ` · ${tr('有设计冲突', 'Design conflicts')}` : ''}`));
     item.append(node('p', [page.summary, page.consistency, page.files, coverageImpact([page])].filter(Boolean).join(' · ')));
-    item.append(node('p', tr('人工验证：对照确认稿核对宽屏和窄屏的列宽、留白及换行。', 'Compare column widths, spacing and wrapping with the approved design on desktop and mobile.')));
-    const checks = node('ul', '', 'self-check-results');
-    const labels = {shared_contract: tr('共享契约', 'Shared contract'), page_layout: tr('页面布局', 'Page layout'), file_scope: tr('文件范围', 'File scope'), component_reuse: tr('组件复用', 'Component reuse')};
-    for (const [key, label] of Object.entries(labels)) {
-      const check = page.self_check?.[key] || {};
-      const outcome = check.status === 'passed' ? tr('通过', 'Passed') : check.status === 'failed' ? tr('未通过', 'Failed') : tr('需复核', 'Review needed');
-      checks.append(node('li', `${label} · ${outcome}`));
-    }
-    item.append(checks);
+    item.append(node('p', tr('写回前查看改动摘要；应用写回需要一次确认。', 'Review the change summary; applying it requires one confirmation.')));
     for (const conflict of page.conflicts || []) {
       const detail = node('div', '', 'implementation-conflict');
       detail.append(node('strong', tr(`冲突元素：${conflict.element || '未命名'}`, `Conflict: ${conflict.element || 'Unnamed'}`)), node('p', `${tr('契约定义：', 'Contract: ')}${conflict.contract || tr('未提供', 'Not provided')}
@@ -962,9 +952,7 @@ function renderHandoff() {
   const failed = info.status === 'failed';
   renderDelivery(proposal, receipt, local);
   const state = currentDelivery();
-  const check = receipt?.render_check;
-  const verified = verdict(check) === 'passed' || verdict(check) === 'minor' ||
-    (verdict(check) === 'review' && check.accepted_version === check.version);
+  const verified = receipt?.source_state === 'written' && receipt.deployment_token;
   const ready = !local && !proposal && ws.implementationGenerationIssue?.id !== ws.project?.id && !ws.implementationBusy && !ws.implementationRecoveryEnabled && !ws.deliveryOperation &&
     verified && receipt.source_state === 'written' && !receipt.preview_review && !info.review &&
     (!state || (state.task_id === receipt.task_id && state.source_state === 'written')) && receipt.deployment_token &&
@@ -1437,7 +1425,7 @@ $('planGenerate').onclick = async () => {
     const same = batch.shared_file_policy === options.shared_file_policy && batch.auto_repair === options.auto_repair &&
       JSON.stringify(batch.pages.map(p => p.id)) === JSON.stringify(options.page_ids);
     const modes = [{value:'restart', label:tr('放弃暂存并重新生成','Discard progress and restart'), description:tr('按当前范围重新发送全部选中页。','Resend all selected pages.')}];
-    if (same) modes.unshift({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复核生成依据，保留暂存页，整批仍需校验和视觉检查。','Recheck inputs, reuse saved pages and run full checks.')});
+    if (same) modes.unshift({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复核生成依据，保留暂存页，整批仍需隔离渲染检查。','Recheck inputs, reuse saved pages and rerun isolated rendering.')});
     const choice = await frontloomChoiceDialog({title:tr('核对写码进度','Review generation'), message: pageProgress(batch) + '\n' + message,
       modes, defaultMode:modes[0].value, confirmText:tr('确认新尝试','Confirm new attempt'),
       warnings:batch.uncertain ? [{text:tr('无法取回原请求结果。请先核对用量，确认后将重新发送选中的未知页，可能重复计费。','Original results cannot be retrieved. Check usage first. Retrying unknown pages may incur duplicate charges.')}] : []});
@@ -1494,7 +1482,6 @@ $('applyImplementation').onclick = () => {
   if ($('applyImplementation').disabled || !proposal || dialog.open) return;
   ws.implementationConfirmation = proposal;
   const gate = verdict(proposal.render_check);
-  ws.acceptMinorVersion = gate === 'review' ? proposal.render_check.version : undefined;
   const paths = implementationWritePaths(proposal);
   const names = (proposal.inputs?.pages || proposalPages(proposal)).map(p => p.title || p.path);
   const impact = coverageImpact(proposal.coverage, proposal.validation?.skipped);
@@ -1504,7 +1491,7 @@ $('applyImplementation').onclick = () => {
   dialog.showModal();
 };
 $('implementationConfirm').addEventListener('close', () => {
-  ws.implementationConfirmation = ws.acceptMinorVersion = undefined;
+  ws.implementationConfirmation = undefined;
   if (onImplementationReview() && !$('implementationConfirm').open && document.activeElement === document.body) {
     ($('applyImplementation').disabled ? $('implementationReview') : $('applyImplementation')).focus({preventScroll: true});
   }
@@ -1520,10 +1507,6 @@ $('implementationConfirmApply').onclick = async () => {
   }
   const {projectId, token} = proposal;
   const payload = {token};
-  if (verdict(proposal.render_check) === 'review') {
-    if (ws.acceptMinorVersion !== proposal.render_check.version) { dialog.close(); return; }
-    payload.accept_minor_version = ws.acceptMinorVersion;
-  }
   dialog.close();
   ws.implementationWriteIssue = undefined;
   try {

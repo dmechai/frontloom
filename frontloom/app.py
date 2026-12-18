@@ -3780,9 +3780,8 @@ async def logged_implementation_plan(
                 "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
                 "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
                 "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
-                "Preserve functionality, APIs, security and accessibility. Before edits, self-check: shared-contract compliance; page-specific layout fidelity; edits limited to files in scope; consistency with existing reusable components. Return ONLY JSON: "
-                "{coverage:{page_id,component,files:[...],summary,consistency,self_check:{shared_contract:{status,detail},page_layout:{status,detail},file_scope:{status,detail},component_reuse:{status,detail}},conflicts:[{element,contract,design}]},edits:[{path,op?,old?,new,hint_line?}]}. "
-                "coverage.page_id must exactly match the target page id; coverage.files must exactly list edited paths; coverage.consistency must explain how shared controls/tokens remain consistent and what differences are page-specific. "
+                "Preserve functionality, APIs, security and accessibility. Return ONLY JSON: "
+                "{edits:[{path,op?,old?,new,hint_line?}]}. "
                 "op defaults to \"replace\"; when adding new CSS rules or new top-level declarations at the end of a stylesheet/script without modifying existing rules, prefer {path, op: \"append\", new} instead of replacing the last rule. "
                 "HTML excerpts may contain <!-- omitted; lines ... --> separators and CSS/JS excerpts may contain /* omitted; lines ... */ separators. Never edit or span these separators. "
                 "Every path must exactly match a supplied source key. For replace edits, copy old verbatim from the supplied source (include surrounding context or optional hint_line if the snippet may repeat)."
@@ -3847,11 +3846,8 @@ async def logged_implementation_plan(
                             excerpt_spans=excerpt_spans,
                             parse_cache=parse_cache,
                         )
-                        self_check = page_coverage.get("self_check") or {}
-                        check_states = [self_check.get(k, {}).get("status") for k in ("shared_contract", "page_layout", "file_scope", "component_reuse")]
-                        check_passed = len(check_states) == 4 and all(state == "passed" for state in check_states)
-                        page_coverage["self_check_status"] = "passed" if check_passed else "needs_review"
-                        implementation_log("page_self_check", result=page_coverage["self_check_status"], conflict_count=len(page_coverage.get("conflicts", [])), checks={k: self_check.get(k, {}).get("status", "missing") for k in ("shared_contract", "page_layout", "file_scope", "component_reuse")})
+                        page_coverage.pop("self_check", None)
+                        page_coverage.pop("conflicts", None)
                         validate_with_diagnostic(
                             "page_candidate_validation", validate_implementation,
                             {name: {"before": page_source[name], "after": text} for name, text in page_changes.items() if name not in reduced_paths},
@@ -4150,7 +4146,7 @@ async def logged_implementation_plan(
                 coverage_by_index[idx] = {
                     "page_id": page["id"], "title": page["title"],
                     "component": page_coverage["component"], "summary": page_coverage["summary"],
-                    "consistency": page_coverage["consistency"],
+                    "consistency": page_coverage.get("consistency", ""),
                     "files": ", ".join(page_coverage["files"]),
                     "file_impact": {
                         name: ("unknown_shared" if not owners.get(name) else
@@ -4162,9 +4158,7 @@ async def logged_implementation_plan(
                     "unselected_page_impacts": sorted({
                         owner for name in page_changes for owner in owners.get(name, set()) - target_page_ids
                     }),
-                    "self_check": page_coverage.get("self_check", {}),
-                    "self_check_status": page_coverage.get("self_check_status", "needs_review"),
-                    "conflicts": page_coverage.get("conflicts", []),
+                    "conflicts": [],
                 }
 
                 # Keep trial merges and dependent drafts in memory, never in generation.json.
@@ -4431,7 +4425,7 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
         raise HTTPException(409, '本批纠正已关闭、结果未知或额度已用尽，未发送请求。')
     if (not payload.token or plan.get('token') != payload.token or payload.page_id not in (plan.get('page_ids') or [])
             or job_history.read(job_history.code_file(key)).get('status') != 'ready'
-            or not any(p['page_id'] == payload.page_id and p['status'] in ('layout', 'design', 'minor', 'review')
+            or not any(p['page_id'] == payload.page_id and p['status'] == 'layout'
                        for p in previous.get('pages', [])) or not verify_proposal_status(project_id, plan)[0]['valid']):
         raise HTTPException(409, '该页面没有可定向修复的当前方案，请重新检查。')
     text_channel = channel(request, 'text')
@@ -4662,7 +4656,8 @@ def logged_apply(project_id, payload, row):
         if plan.get('source_version') and checked[1] != plan['source_version']:
             raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
         report = plan.get('render_check')
-        visual_gate.require(report, root, project, designs, project_id, plan['files'], payload.accept_minor_version)
+        report = visual_gate.require(report, root, project, designs, project_id, plan['files'],
+                                     target_page_ids=plan.get('page_ids'))
         task_id = plan.get("task_id") or uuid4().hex
         implementation_task_context.set(task_id)
         implementation_page_context.set(None)
@@ -4720,14 +4715,16 @@ def logged_apply(project_id, payload, row):
                 implementation_log("file_write_completed", file=name, page_ids=page_by_file.get(name, []), stage="written", http_status=200, elapsed_ms=round((time.monotonic() - file_started[name]) * 1000), input_bytes=len(change["after"].encode("utf-8")), before_hash=change["before"], after_hash=sha256(path.read_bytes()).hexdigest())
                 implementation_progress[plan_path].update({"stage": "writing", "completed": len(applied), "total": len(plan["files"]), "file": name, "task_id": task_id, "status": "writing"})
             try:
-                visual_gate.require(report, root, project, designs, project_id, {}, payload.accept_minor_version)
+                visual_gate.verify_written(root, plan['files'], report, project)
                 files = list(plan['files'])
-                receipt = dict(files=files, pages=plan.get('coverage') or [],
+                receipt = dict(files=files,
+                               file_hashes={name: sha256(change['after'].encode('utf-8')).hexdigest()
+                                            for name, change in plan['files'].items()},
+                               render_routes=dict(report['proof']['routes']), pages=plan.get('coverage') or [],
                                skipped=(plan.get('validation') or {}).get('skipped', []),
                                at=datetime.now(timezone.utc).isoformat(), task_id=task_id,
                                source_state='written', preview_state='unchanged',
-                               render_check=dict(report, source_state='written', accepted_version=(
-                                   payload.accept_minor_version if report['status'] == 'review' else None)))
+                               render_check=dict(report, source_state='written'))
                 deployment.issue_token(root, receipt, project_id, project, plan['files'])
                 plan_path.unlink()
                 job_history.save(job_history.code_file(plan_path), task_id, 'complete')

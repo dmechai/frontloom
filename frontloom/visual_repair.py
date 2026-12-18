@@ -110,9 +110,9 @@ def improved(previous, candidate, targets):
         before, after = errors(prior), errors(page)
         if page['status'] == 'unverified' or any(i['status'] == 'unverified' for i in page['issues']):
             return False
-        if after - before and not (pid in targets and page['status'] == 'minor' and prior['status'] in ('layout', 'design')):
+        if after - before:
             return False
-        if pid in targets and (after < before or (page['status'] in ('minor', 'review') and prior['status'] not in ('minor', 'review'))):
+        if pid in targets and after < before:
             better = True
     return better
 
@@ -141,7 +141,7 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
             if any(i['status'] == 'unverified' for p in report['pages'] for i in p['issues']):
                 break
             targets = {p['page_id']: p for p in report['pages'] if p['page_id'] in images and
-                       (p['page_id'] == page_id if page_id else p['status'] in ('layout', 'design', 'review'))}
+                       (p['page_id'] == page_id if page_id else p['status'] == 'layout')}
             if not targets or len(targets) > 8:
                 break
             if not all(eligible(coverage, files, targets).get(i) for i in targets):
@@ -163,7 +163,9 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                 if (validate(candidate) or {}).get('visibility', ()) != rules:
                     raise ValueError
             except UnknownCorrection:
-                report = dict(gate.unavailable(ids, 'timeout'), correction_unknown=True, stop_reason=generation.UNKNOWN)
+                # A repair-model timeout is not a render verdict. Keep the original
+                # deterministic findings and never turn an unknown request into approval.
+                report = dict(report, correction_unknown=True, stop_reason=generation.UNKNOWN)
                 break
             except Exception:
                 report = dict(report, stop_reason='无法在允许的展示范围和预算内修复，请检查模型或调整方案。')
@@ -180,7 +182,7 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                                 issues=[dict(page_id=p['page_id'], issues=p['issues']) for p in checked['pages']]))
             if not accepted:
                 if any(i['status'] == 'unverified' for p in checked['pages'] for i in p['issues']):
-                    report = dict(gate.unavailable(ids, 'comparison'), stop_reason='本轮无法完整验证，已丢弃修改，请重新检查。')
+                    report = dict(gate.unavailable(ids, 'render'), stop_reason='本轮无法完成确定性复检，已丢弃修改，请重新检查。')
                 else:
                     report = dict(report, stop_reason='问题重复或其他页面变差，已丢弃本轮修改。')
                 break
