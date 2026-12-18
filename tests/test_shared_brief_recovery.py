@@ -129,6 +129,26 @@ def test_seven_page_shared_merge_recovery_saves_once_and_resumes_briefs_and_desi
         generated.assert_awaited_once()
 
 
+def test_recovery_confirmation_expires_when_page_scope_changes(seven_page_project, monkeypatch):
+    _block_first_merge(monkeypatch)
+    project_id = seven_page_project
+    with TestClient(app.app) as client:
+        _start_recovery(client, project_id)
+        project = app.project_record(project_id)
+        page = project['pages'][0]
+        page['selected'] = not page.get('selected', True)
+        app.store(project_id, {'pages': project['pages']})
+        stale_view = client.get(f'/api/projects/{project_id}').json()
+        assert stale_view['analysis']['shared_brief_recovery_stale'] is True
+        response = client.patch(f'/api/projects/{project_id}/design-brief', json={
+            'expected_revision': '', 'design_brief': '旧范围的确认内容', 'recovery_confirmed': True,
+        })
+        assert response.status_code == 409, response.text
+        current = app.project_record(project_id)
+        assert current['analysis']['design_brief'] == ''
+        assert current['analysis']['shared_brief_recovery']['fragments']
+
+
 def test_manual_recovery_save_requires_review_and_preserves_concurrent_winner(seven_page_project, monkeypatch):
     calls = _block_first_merge(monkeypatch)
     project_id = seven_page_project
@@ -191,11 +211,12 @@ def test_recovery_scope_change_is_visible_and_never_triggers_a_new_model_request
             expected_revision='', design_brief='未经核实的旧范围方向', recovery_confirmed=False,
         ))
     assert unconfirmed.value.status_code == 409
-    saved = app.save_design_brief(project_id, app.DesignBriefUpdate(
-        expected_revision='', design_brief='人工重新核对当前范围后的方向', recovery_confirmed=True,
-    ))
-    assert saved['design_brief'] == '人工重新核对当前范围后的方向'
-    assert 'shared_brief_recovery' not in app.project_record(project_id)['analysis']
+    with pytest.raises(app.HTTPException, match='页面范围已变化'):
+        app.save_design_brief(project_id, app.DesignBriefUpdate(
+            expected_revision='', design_brief='人工重新核对当前范围后的方向', recovery_confirmed=True,
+        ))
+    assert app.project_record(project_id)['analysis']['shared_brief_recovery']
+    assert app.project_record(project_id)['analysis']['design_brief'] == ''
     assert len(calls) == original_count
 
 

@@ -2421,8 +2421,13 @@ def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, 
     if has_active_page_brief_jobs(project_id):
         raise HTTPException(409, "页面简报正在生成中，请等待完成后再保存共享方向。")
     recovery = analysis.get('shared_brief_recovery')
-    if recovery and not payload.recovery_confirmed:
-        raise HTTPException(409, '请先逐项核对已保存的分片材料，确认只保存已核实的共同规则；未知项和必需冲突不自动裁决。')
+    if recovery:
+        current_scope_ids = sorted(p['id'] for p in project.get('pages', []) if p.get('selected'))
+        if (recovery.get('scope_version') != analysis.get('scope_version')
+                or sorted(recovery.get('selected_page_ids', [])) != current_scope_ids):
+            raise HTTPException(409, '页面范围已变化，旧恢复材料的确认已失效；请刷新并重新核对当前范围。')
+        if not payload.recovery_confirmed:
+            raise HTTPException(409, '请先逐项核对已保存的分片材料，确认只保存已核实的共同规则；未知项和必需冲突不自动裁决。')
     check_shared_revision(analysis, payload.expected_revision)
     if not payload.design_brief.strip():
         raise HTTPException(422, '请填写共享方向。')
@@ -2444,6 +2449,11 @@ def save_design_brief(project_id: str, payload: DesignBriefUpdate) -> dict[str, 
         current_recovery = current_analysis.get('shared_brief_recovery')
         if (current_recovery or {}).get('id') != (recovery or {}).get('id'):
             raise HTTPException(409, '恢复材料已变化，请刷新后重新核对。')
+        if current_recovery and (
+                current_recovery.get('scope_version') != current_analysis.get('scope_version')
+                or sorted(current_recovery.get('selected_page_ids', [])) != sorted(
+                    p['id'] for p in current.get('pages', []) if p.get('selected'))):
+            raise HTTPException(409, '页面范围已变化，旧恢复材料的确认已失效；请刷新并重新核对当前范围。')
         updates = {k: analysis[k] for k in ('design_brief', 'shared_revision', 'shared_request_id',
                    'design_brief_metadata', 'design_brief_fingerprint') if k in analysis}
         if current_analysis.get('design_brief') and current_analysis.get('design_brief') != payload.design_brief:

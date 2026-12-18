@@ -289,19 +289,28 @@ async def markdown(run, stage, system, context, page="", *, require_merge=False)
         tasks = [asyncio.create_task(run.call(stage, DOCUMENT_LIMIT, render(batch), page))
                  for batch in batch_group]
         try:
-            results = await asyncio.gather(*tasks)
-            for batch, text in zip(batch_group, results):
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            failures = []
+            for batch, result in zip(batch_group, results):
+                if isinstance(result, BaseException):
+                    failures.append(result)
+                    continue
                 if require_merge:
                     try:
-                        draft = check_shared_draft(text)
+                        draft = check_shared_draft(result)
                     except HTTPException as exc:
-                        drafts.append(text)
+                        drafts.append(result)
                         draft_batches.append(batch)
-                        raise SharedBriefMergeBlocked(_shared_fragments(draft_batches, drafts)) from exc
+                        failures.append(exc)
+                        continue
                 else:
-                    draft = text
+                    draft = result
                 drafts.append(draft)
                 draft_batches.append(batch)
+            if failures:
+                if require_merge and drafts:
+                    raise SharedBriefMergeBlocked(_shared_fragments(draft_batches, drafts)) from failures[0]
+                raise failures[0]
         finally:
             for task in tasks:
                 task.cancel()

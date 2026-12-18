@@ -1417,6 +1417,46 @@ def test_shared_reduction_rounds_and_page_fallback(mode):
         assert run.count == 2 + 2 * 2 + 1
 
 
+def test_shared_markdown_retains_successful_fragment_when_peer_batch_fails():
+    completed = []
+
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        if 'sections' not in body:
+            raise AssertionError('merge must not run after a blocked source batch')
+        rows = body['sections']
+        if 'block-me' in str(rows):
+            raise HTTPException(422, 'synthetic batch block')
+        completed.append(rows)
+        return '## Evidence-based design tokens\\nVerified material survives.'
+
+    run = ModelRun('p', 'shared', send)
+    context = {'a': 'verified source ' * 1000, 'b': 'block-me ' * 1300}
+    with pytest.raises(SharedBriefMergeBlocked) as blocked:
+        asyncio.run(markdown(run, 'shared_brief', 'write', context, require_merge=True))
+    fragments = blocked.value.fragments
+    assert len(fragments) == 1
+    assert 'Verified material survives.' in fragments[0]['content']
+    assert fragments[0]['source_fields']
+
+
+def test_shared_markdown_retains_successful_fragment_when_peer_returns_empty():
+    async def send(msg):
+        body = json.loads(msg[1]['content'])
+        if 'sections' not in body:
+            raise AssertionError('merge must not run after invalid source batch')
+        return '' if 'empty-me' in str(body['sections']) else '## Shared invariants\\nValid fragment.'
+
+    run = ModelRun('p', 'shared', send)
+    context = {'a': 'verified source ' * 1000, 'b': 'empty-me ' * 1300}
+    with pytest.raises(SharedBriefMergeBlocked) as blocked:
+        asyncio.run(markdown(run, 'shared_brief', 'write', context, require_merge=True))
+    fragments = blocked.value.fragments
+    assert len(fragments) == 1
+    assert 'Valid fragment.' in fragments[0]['content']
+    assert fragments[0]['source_fields']
+
+
 def test_shared_markdown_refuses_oversized_merge_instead_of_concatenating():
     async def send(msg):
         assert size(msg) <= DOCUMENT_LIMIT
