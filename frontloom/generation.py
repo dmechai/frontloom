@@ -127,6 +127,43 @@ def batch_path(project_dir, batch_id):
     return path
 
 
+def recorded_indices(data):
+    entries = data.get('entries')
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or type(entry.get('index')) is not int
+        or not 0 <= entry['index'] < len(data['pages']) for entry in entries
+    ):
+        raise HTTPException(409, '无法核实暂存记录，未发送请求。')
+    return {entry['index'] for entry in entries}
+
+
+def require_failed_parent(parent, requested):
+    pages = parent.get('pages')
+    if parent.get('parent_batch') or not isinstance(pages, list) or not pages:
+        raise HTTPException(409, '请核对原始批次，不能从子批次续跑。')
+    saved = recorded_indices(parent)
+    selected = set(requested)
+    if not selected or len(requested) != len(selected):
+        raise HTTPException(409, '请明确选择原始失败页。')
+    seen = set()
+    for index, page in enumerate(pages):
+        if not isinstance(page, dict) or not isinstance(page.get('id'), str) or page['id'] in seen:
+            raise HTTPException(409, '无法核实原始页面记录。')
+        seen.add(page['id'])
+        if page['id'] not in selected:
+            continue
+        if page.get('state') != 'failed' or index in saved:
+            raise HTTPException(409, '仅允许选择来源批次中明确失败的页面续跑。')
+        # Legacy failed records retain sending fields but not the transition to checking.
+        if any(key in page for key in ('started', 'attempt_id', 'received_attempt_id')):
+            attempt = page.get('attempt_id')
+            if (not isinstance(attempt, str) or not attempt or not page.get('started')
+                    or page.get('received_attempt_id') != attempt):
+                raise HTTPException(409, '原批次已发送请求但无法核实完整响应，未重发。')
+    if not selected <= seen:
+        raise HTTPException(409, '所选页面不属于原始批次。')
+
+
 def require_unsent_forks(project_dir, parent_id, snapshot, requested):
     # Called under the project's generation lock. The parent is immutable, so its
     # failed states alone cannot tell us whether a later fork already sent a page.
@@ -142,13 +179,9 @@ def require_unsent_forks(project_dir, parent_id, snapshot, requested):
         if child['parent_batch'] != parent_id:
             continue
         pages = child.get('pages')
-        entries = child.get('entries')
-        if (not isinstance(pages, list) or not pages or child.get('source_snapshot') != snapshot
-                or not isinstance(entries, list) or any(not isinstance(entry, dict)
-                    or type(entry.get('index')) is not int or not 0 <= entry['index'] < len(pages)
-                    for entry in entries)):
+        if not isinstance(pages, list) or not pages or child.get('source_snapshot') != snapshot:
             raise HTTPException(409, '无法核实续跑来源，未发送请求。')
-        saved = {entry['index'] for entry in entries}
+        saved = recorded_indices(child)
         for index, page in enumerate(pages):
             if not isinstance(page, dict) or not page.get('id'):
                 raise HTTPException(409, '无法核实续跑页面，未发送请求。')
@@ -156,7 +189,7 @@ def require_unsent_forks(project_dir, parent_id, snapshot, requested):
                 continue
             # mark('sending') persists both fields before the relay is called.
             if (page.get('state') not in ('failed', 'queued') or 'attempt_id' in page or 'started' in page
-                    or index in saved):
+                    or 'received_attempt_id' in page or index in saved):
                 raise HTTPException(409, '所选页在续跑批次中已有请求或结果未确定，未重发。')
 
 
@@ -232,10 +265,7 @@ class Batch:
             if old.get('id') != options.previous_batch or old.get('owner') != owner or not old.get('pages'):
                 raise HTTPException(409, '来源批次无法核实。')
             requested = list(options.page_ids or [])
-            states = {page.get('id'): page.get('state') for page in old['pages'] if isinstance(page, dict)}
-            if (len(requested) != len(set(requested)) or not requested
-                    or any(states.get(page_id) != 'failed' for page_id in requested)):
-                raise HTTPException(409, '仅允许选择来源批次中明确失败的页面续跑。')
+            require_failed_parent(old, requested)
             if record.get('status') in ('writing', 'partial_failure'):
                 raise HTTPException(409, '请先核对写回状态。')
             if record.get('status') == 'ready' and self.plan.exists():
@@ -288,9 +318,7 @@ class Batch:
             requested = list(self.options.page_ids or [])
             if requested != [page['id'] for page in pages]:
                 raise HTTPException(409, '新批次页面与明确选中范围不一致。')
-            states = {page.get('id'): page.get('state') for page in self.previous['pages']}
-            if any(states.get(page['id']) != 'failed' for page in pages):
-                raise HTTPException(409, '来源页状态已变化，未创建续跑任务。')
+            require_failed_parent(self.previous, requested)
         if self.previous and not self.options.failed_only and self.previous.get('basis') != basis:
             raise HTTPException(409, '源码已变化或生成依据不一致，不能续跑。')
         data = dict(id=self.id, owner=digest(str(self.plan)), basis=basis,
@@ -324,7 +352,11 @@ class Batch:
         pages = list(self.data['pages'])
         page = pages[index] = dict(pages[index], state=state, updated=time())
         if state == 'sending':
+            page.pop('received_attempt_id', None)
             page.update(attempt_id=uuid4().hex, started=time())
+        elif state == 'checking' and self.data['pages'][index]['state'] == 'sending':
+            # chat_with_channel returned; subsequent local validation may still fail.
+            page['received_attempt_id'] = page['attempt_id']
         self.save(dict(self.data, pages=pages))
 
     def checkpoint(self, entry, candidate_hash):

@@ -3683,10 +3683,9 @@ async def logged_implementation_plan(
     # rather than snapshots so later pages see the staged version of shared files.
     paths_by_page = {page["id"]: page_implementation_paths(source, page, owners) for page in pages}
     if generation.current.get() is not None and generation.current.get().options.failed_only:
-        # A failed-only fork may only read files that are attributed exclusively to selected pages.
+        # Even files shared solely by selected pages are not private to one page.
         paths_by_page = {
-            page_id: tuple(name for name in paths
-                           if owners.get(name) and set(owners[name]) <= target_page_ids)
+            page_id: tuple(name for name in paths if owners.get(name) == {page_id})
             for page_id, paths in paths_by_page.items()
         }
         if any(not paths_by_page[page['id']] for page in pages):
