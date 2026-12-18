@@ -86,9 +86,13 @@ def test_five_outcomes_and_enforcement(site, monkeypatch, code, status):
             with pytest.raises(HTTPException) as err:
                 app.logged_apply('demo', app.ApplyImplementationInput(token='token', accept_minor_version=version), None)
             assert err.value.status_code == 409 and css.read_text() == '.home-card { width: auto; }'
+    if status == 'review':
+        with pytest.raises(HTTPException) as err:
+            app.logged_apply('demo', app.ApplyImplementationInput(token='token'), None)
+        assert err.value.status_code == 409 and css.read_text() == '.home-card { width: auto; }'
     if status in ('minor', 'review', 'passed'):
         receipt = app.logged_apply('demo', app.ApplyImplementationInput(token='token',
-            accept_minor_version=report['version'] if status in ('minor', 'review') else None), None)
+            accept_minor_version=report['version'] if status == 'review' else None), None)
         assert receipt['source_state'] == 'written' and css.read_text() == files['style.css']['after']
         gate.authorize_release('demo', site[3], site[2])
         css.write_text('external')

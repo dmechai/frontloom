@@ -38,7 +38,7 @@ PROBLEMS = {
                    'upload': '上传内容只做静态检查，请在受控环境完成真实渲染验证'}}
 ACTIONS = {'layout': '修复排版后重新检查', 'design': '按批准图修复后重新检查',
            'review': '查看差异并明确接受本版，或定向重修',
-           'minor': '查看差异并明确接受本版，或定向重修', 'unverified': '补齐验证条件后重试', 'passed': '可继续'}
+           'minor': '轻微差异不额外拦截；可查看或定向重修', 'unverified': '补齐验证条件后重试', 'passed': '可继续'}
 
 
 def issue(code, width=None):
@@ -192,7 +192,7 @@ def require(report, root, project, designs, pid, changes, accepted=None):
             raise ValueError
     except (ValueError, OSError, KeyError, TypeError, AttributeError, HTTPException) as exc:
         raise HTTPException(409, '本版未通过完整体检或依据已变化，请重新生成并检查。') from exc
-    if report['status'] in ('minor', 'review') and accepted != report['version']:
+    if report['status'] == 'review' and accepted != report['version']:
         raise HTTPException(409, '请先查看本版差异并明确接受，或重新修复。')
 
 

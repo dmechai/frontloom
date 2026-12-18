@@ -133,7 +133,7 @@ function renderCheck(proposal, busy, repair, discard) {
   if (status === 'unverified') area.append(node('p',tr('检查条件不完整，不能写回或部署。请核对预览服务，切换支持看图的文本模型后重新生成。','Verification incomplete. Check preview service and use a vision-capable model before regenerating.')));
   if (['layout','design'].includes(status)) area.append(node('p',tr('本批未写回，预览未切换。请先修复阻断问题。','Not written or deployed. Resolve blocking issues first.')));
   if (status === 'review') area.append(node('p',tr('请查看批准稿与本次结果的电脑、手机对照；确认后才可写回。','Review the desktop and mobile comparison with the approved design. Writing requires your confirmation.')));
-  if (status === 'minor') area.append(node('p',tr('请核对以下全部轻微差异。接受仅对本版有效。','Review all differences. Acceptance applies only to this version.')));
+  if (status === 'minor') area.append(node('p',tr('以下为轻微视觉差异，不影响写回；可查看或重新修复。','Minor visual differences do not block writing; you may review or repair them.')));
   const canRepair = status !== 'unverified' && !proposal.invalid && proposal.token && !pages.some(p => p.status === 'unverified' || list(p.issues).some(i => i.status === 'unverified'));
   for (const page of pages) {
     const detail = node('details','');

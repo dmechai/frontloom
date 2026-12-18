@@ -502,7 +502,7 @@ function updateImplementationControls() {
   implementationCondition('implementationFreshness', stale ? 'warning' : 'neutral', stale ? fresh : '');
   implementationText('implementationStatusNote', stale ? fresh : generationIssue && proposal ? tr('本次生成未完成；仍显示之前的方案，并非本次生成结果。', 'Generation did not complete. The previous proposal is still shown; it is not a new result.') : '');
   $('applyImplementation').disabled = !permitted || planFacts.source !== 'readable' || !!planFacts.working || !!ws.implementationRecoveryEnabled || !ready || !writable || !selected.length || !proposal?.token || !writePaths.length;
-  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'minor' || gate === 'review' ? tr('接受差异并继续','Accept differences and continue') : tr('写入项目源码…', 'Write to project source…'));
+  implementationText('applyImplementation', ws.implementationBusy && ws.implementationOperation === 'write' ? tr('正在写入源码…', 'Writing to source…') : gate === 'review' ? tr('查看明显差异并接受','Review and accept obvious differences') : tr('写入项目源码…', 'Write to project source…'));
   implementationText('implementationWriteScope', proposal && writePaths.length ? tr(`方案涉及 ${writePaths.length} 个可识别文件：${writePaths.join('、')}`, `The proposal lists ${writePaths.length} identifiable file(s): ${writePaths.join(', ')}`) : proposal ? tr('当前差异未提供可确认的逐文件范围。', 'The diff does not provide a verifiable file list.') : '');
   implementationText('implementationWriteError', writeIssue ? tr(`未能确认本次写回结果：${writeIssue.message}。若部分文件已写入，请先核对目标源码和服务器记录，再决定是否重新生成。`, `Could not confirm this write: ${writeIssue.message}. Some files may have been written. Check the target source and server records before generating again.`) : '');
   const writeHelp = proposal && !permitted ? tr('本批暂不能写回，请先处理检查结果。','Resolve the check results before writing.')
@@ -1491,7 +1491,7 @@ $('applyImplementation').onclick = () => {
   if ($('applyImplementation').disabled || !proposal || dialog.open) return;
   ws.implementationConfirmation = proposal;
   const gate = verdict(proposal.render_check);
-  ws.acceptMinorVersion = ['minor','review'].includes(gate) ? proposal.render_check.version : undefined;
+  ws.acceptMinorVersion = gate === 'review' ? proposal.render_check.version : undefined;
   const paths = implementationWritePaths(proposal);
   const names = (proposal.inputs?.pages || proposalPages(proposal)).map(p => p.title || p.path);
   const impact = coverageImpact(proposal.coverage, proposal.validation?.skipped);
@@ -1517,7 +1517,7 @@ $('implementationConfirmApply').onclick = async () => {
   }
   const {projectId, token} = proposal;
   const payload = {token};
-  if (verdict(proposal.render_check) === 'minor') {
+  if (verdict(proposal.render_check) === 'review') {
     if (ws.acceptMinorVersion !== proposal.render_check.version) { dialog.close(); return; }
     payload.accept_minor_version = ws.acceptMinorVersion;
   }

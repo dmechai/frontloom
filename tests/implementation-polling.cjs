@@ -517,11 +517,11 @@ const validProposal = {
         if (path.endsWith('/apply')) {sent = options.body; return {...written,files:[]};}
         return state;
       };
-      assert.equal($('applyImplementation').textContent,'接受差异并继续');
+      assert.equal($('applyImplementation').textContent,'写入项目源码…');
       await $('implementationConfirmApply').onclick(); assert(!sent);
       $('applyImplementation').onclick(); assert(!sent);
       await $('implementationConfirmApply').onclick();
-      assert.equal(sent.accept_minor_version,report.version);
+      assert.equal(Object.hasOwn(sent,'accept_minor_version'),false);
       assert.equal(sent.token,proposal.token);
     }
   }

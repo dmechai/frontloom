@@ -4604,7 +4604,7 @@ def logged_apply(project_id, payload, row):
                                at=datetime.now(timezone.utc).isoformat(), task_id=task_id,
                                source_state='written', preview_state='unchanged',
                                render_check=dict(report, source_state='written', accepted_version=(
-                                   payload.accept_minor_version if report['status'] in ('minor', 'review') else None)))
+                                   payload.accept_minor_version if report['status'] == 'review' else None)))
                 deployment.issue_token(root, receipt, project_id, project, plan['files'])
                 plan_path.unlink()
                 job_history.save(job_history.code_file(plan_path), task_id, 'complete')
