@@ -1,4 +1,4 @@
-import {$, ws, tr, node, button, enc} from './core.js?v=136';
+import {$, ws, tr, node, button, enc} from './core.js?v=137';
 
 const severity = ['layout', 'unverified', 'passed'];
 const labels = () => ({layout: tr('布局检查未通过','Layout check failed'),

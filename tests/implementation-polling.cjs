@@ -245,14 +245,19 @@ const validProposal = {
   // 失败任务仅保留类别；首次轮询、自动恢复和手动查询都不得显示旧记录里的原始异常。
   ws.implementation = undefined;
   ws.implementationGenerationIssue = undefined;
-  const batchState = {status:'failed', reason:'result_unknown', batch_id:'abcdef123', completed:1, total:2,
-    pages:[{id:'p1',title:'首页',state:'saved'}, {id:'p2',title:'接入',state:'unknown'}],
+  const batchState = {status:'failed', reason:'result_unknown', batch_id:'abcdef123', completed:1, total:4,
+    pages:[{id:'p1',title:'首页',state:'saved'}, {id:'p2',title:'接入',state:'unknown'},
+      {id:'p3',title:'设置',state:'checking'}, {id:'p4',title:'列表',state:'failed'}],
     auto_repair:true, shared_file_policy:'include_shared', uncertain:true};
   env.api = async () => batchState;
   await vm.runInContext('restoreImplementation("proj-1", true)', env);
   assert.equal(ws.implementationGenerationIssue.kind, 'result_unknown');
   assert.equal($('planCheckJob').hidden, false);
-  assert.match($('planError').textContent, /已暂存 1\/2.*接入：结果未知/);
+  assert.match($('planError').textContent, /已暂存 1\/4.*接入：结果未知.*设置：校验中.*列表：未通过/);
+  for (const ids of [[], ['p2'], ['p3'], ['p3','p4'], ['p2','p4'], ['p4']]) {
+    assert.equal(vm.runInContext(`onlyFailedPages(ws.implementationGenerationIssue.batch, ${JSON.stringify(ids)})`, env),
+      ids.length === 1 && ids[0] === 'p4');
+  }
   assert.doesNotMatch($('planError').textContent, /图片/);
   assert.equal(vm.runInContext("implementationFailureKind({detail:'文本模型响应超时（524）'})", env), 'result_unknown');
   ws.implementationGenerationIssue = undefined;

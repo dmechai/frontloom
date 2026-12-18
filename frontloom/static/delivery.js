@@ -1,12 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=136';
-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=136';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=136';
+  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=137';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=137';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=137';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=136';
-import {reviewBriefVersion} from './review.js?v=136';
+  renderArtifacts} from './design.js?v=137';
+import {reviewBriefVersion} from './review.js?v=137';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -330,6 +330,10 @@ function updateImplementationPlanTask(proposal) {
   implementationText('planTask', ws.implementationBusy && ws.implementationOperation === 'generate' ? $('implementationProgressText').textContent
     : ws.implementationLookup && ws.implementationLookup.id === ws.project?.id ? tr('正在读取后台方案记录…', 'Checking background proposal records…')
       : proposal && !ws.implementationGenerationIssue ? tr('方案已生成，可查看代码差异。', 'Proposal generated. The code diff is available.') : '');
+}
+
+function onlyFailedPages(batch, ids) {
+  return ids.length > 0 && ids.every(id => batch.pages.some(page => page.id === id && page.state === 'failed'));
 }
 
 function pageProgress(batch) {
@@ -1428,7 +1432,7 @@ $('planGenerate').onclick = async () => {
       JSON.stringify(batch.pages.map(p => p.id)) === JSON.stringify(options.page_ids);
     const modes = [{value:'restart', label:tr('放弃暂存并重新生成','Discard progress and restart'), description:tr('按当前范围重新发送全部选中页。','Resend all selected pages.')}];
     if (same) modes.unshift({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复核生成依据，保留暂存页，整批仍需隔离渲染检查。','Recheck inputs, reuse saved pages and rerun isolated rendering.')});
-    const selectedAreFailed = options.page_ids.length > 0 && options.page_ids.every(id => batch.pages.some(page => page.id === id && page.state === 'failed'));
+    const selectedAreFailed = onlyFailedPages(batch, options.page_ids);
     if (selectedAreFailed) modes.unshift({value:'failed_only', label:tr('仅续跑所选失败页','Retry selected failed pages only'), description:tr('创建独立批次；来源记录保持不变，未知页不参与请求。','Create a separate batch; preserve the source record and exclude unknown pages.')});
     const choice = await frontloomChoiceDialog({title:tr('核对写码进度','Review generation'), message: pageProgress(batch) + '\n' + message,
       modes, defaultMode:modes[0].value, confirmText:tr('确认新尝试','Confirm new attempt'),

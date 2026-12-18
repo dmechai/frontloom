@@ -1435,7 +1435,7 @@ class WorkspaceTests(unittest.TestCase):
                 if resume:
                     self.assertEqual(result['reason'], 'result_unknown', result)
                     self.assertEqual(result['completed'], 0)
-                    self.assertEqual([p['state'] for p in result['pages']], ['failed', 'unknown'])
+                    self.assertEqual([p['state'] for p in result['pages']], ['checking', 'unknown'])
                     module.implementation_jobs.clear()
                     module.implementation_progress.clear()
                     def snapshot():
@@ -1443,6 +1443,7 @@ class WorkspaceTests(unittest.TestCase):
                     before = snapshot()
                     recovered = client.get(url).json()
                     self.assertEqual(snapshot(), before)
+                    self.assertEqual(recovered['pages'], result['pages'])
                     self.assertEqual(recovered['completed'], 0)
                     self.assertNotIn('edits', recovered)
                     self.assertEqual(client.post(url).status_code, 409)

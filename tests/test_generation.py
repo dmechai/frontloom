@@ -70,7 +70,7 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     state = generation.status(path, plan)
     assert state['status'] == 'interrupted'
     assert state['completed'] == 0
-    assert [p['state'] for p in state['pages']] == ['failed', 'unknown', 'unknown', 'failed'] + ['queued']*3
+    assert [p['state'] for p in state['pages']] == ['checking', 'unknown', 'unknown', 'failed'] + ['queued']*3
     generation.job_history.code_file(plan).unlink()
     assert generation.status(path, plan) == state  # 会话索引丢失，检查点仍有效。
     retry = app.ImplementationPlanInput(previous_batch=batch.id, confirm_unknown=True)
@@ -144,7 +144,7 @@ def test_sealed_independent_page_survives_interruption_but_not_legacy_or_tamperi
     path.write_text(json.dumps(data))
     snapshot = path.read_bytes(), path.stat().st_mtime_ns
     state = generation.status(path, plan)
-    assert state['completed'] == 1 and [p['state'] for p in state['pages']] == ['saved','failed','failed']
+    assert state['completed'] == 1 and [p['state'] for p in state['pages']] == ['saved','checking','checking']
     assert (path.read_bytes(), path.stat().st_mtime_ns) == snapshot
     retry = generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=batch.id))
     try:

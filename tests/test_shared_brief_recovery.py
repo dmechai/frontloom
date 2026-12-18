@@ -252,7 +252,7 @@ def test_recovery_ui_is_explicit_and_resource_versions_are_synchronized():
     assert 'do not resend the model request' in briefs
     resources = [file for file in static.rglob('*') if file.is_file() and file.suffix in {'.html', '.js', '.css'}]
     versions = {version for file in resources for version in __import__('re').findall(r'\?v=(\w+)', file.read_text(encoding='utf-8'))}
-    assert versions == {'136'}
+    assert versions == {'137'}
 
 
 def test_shared_direction_guard_is_not_the_inventory_summary_fallback():

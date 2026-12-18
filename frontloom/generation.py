@@ -71,8 +71,8 @@ def public(data, active=False):
         item = dict(page)
         if index not in verified and item['state'] in ('saved','verified','staged'):
             item['state'] = 'checking'
-        if not active and item['state'] in ('sending', 'checking'):
-            item['state'] = 'unknown' if item['state'] == 'sending' else 'failed'
+        if not active and item['state'] == 'sending':
+            item['state'] = 'unknown'
         pages.append(item)
     unknown = any(p['state'] == 'unknown' for p in pages)
     return dict(batch_id=data['id'], pages=pages, completed=len(verified), total=len(pages),
