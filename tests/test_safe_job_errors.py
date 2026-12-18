@@ -73,6 +73,8 @@ const verify = text => {
   assert.match(text, /请|重试/);
   assert.doesNotMatch(text, /503|HTTP|layout-error|FastAPI|endpoint|example/);
 };
+assert.equal(userError(new Error('候选识别失败。')), '候选识别未完成，请查看任务状态和项目接入信息后重试。');
+assert.equal(userError(new Error('待复核')), '源码已更新，原简报待复核。请重新生成本页简报。');
 verify(userError(new Error(detail)));
 verify(planMessage({status:'failed', failure_reason:detail}));
 verify(planMessage({status:'failed', step:'image', errors:{0:detail}}));

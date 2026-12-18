@@ -1,6 +1,6 @@
-import {$} from './dom.js?v=132';
-import {mountDesignCanvas} from './vendor/design-canvas.js?v=132';
-import {installInteractionDialog} from './interaction-dialog.js?v=132';
+import {$} from './dom.js?v=133';
+import {mountDesignCanvas} from './vendor/design-canvas.js?v=133';
+import {installInteractionDialog} from './interaction-dialog.js?v=133';
 
 // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
 const ws = {
@@ -216,7 +216,7 @@ class UserError extends Error {}
 function userError(error, fallback) {
   if (error instanceof UserError) return error.message;
   const detail = String(error?.detail || error?.message || error || '');
-  if (/候选识别失败/.test(detail)) return tr('候选识别失败。请核对项目范围后重试。', 'Check the project scope and retry page discovery.');
+  if (/候选识别失败/.test(detail)) return tr('候选识别未完成，请查看任务状态和项目接入信息后重试。', 'Page discovery did not finish. Check task status and project connection before retrying.');
   if (/待复核/.test(detail)) return tr('源码已更新，原简报待复核。请重新生成本页简报。', 'Source updated. Review or regenerate the brief.');
   if (/任务中断/.test(detail)) return tr('任务中断，请核对已保存内容后重试。', 'Task interrupted. Check saved work and retry.');
   if (/超时|timeout|timed out|524/i.test(detail)) return tr('等待响应超时，请先核对任务状态再重试。', 'Request timed out. Check the task status before retrying.');
