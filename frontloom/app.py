@@ -348,6 +348,7 @@ class ImplementationPlanInput(BaseModel):
     replace_token: str | None = None
     auto_repair: bool = True
     page_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    failed_only: bool = False
     shared_file_policy: Literal["include_shared", "page_only"] = "include_shared"
 
 
@@ -3594,10 +3595,18 @@ def generation_file(project_id):
 
 
 def start_batch(project_id, options, text_channel, *, direct=False):
+    if options.failed_only and project_id != '713aa79ded01':
+        raise HTTPException(403, '独立续跑仅对已授权的合成项目开放。')
     plan = implementation_plan_file(project_id)
-    batch = generation.Batch(generation_file(project_id), plan, options)
+    canonical = generation_file(project_id)
+    batch_id = uuid4().hex if options.failed_only else None
+    target = generation.batch_path(canonical.parent, batch_id) if batch_id else canonical
+    batch = generation.Batch(target, plan, options, lock_path=canonical,
+                             source_path=canonical if options.failed_only else None, batch_id=batch_id)
     token = generation.current.set(batch)
     try:
+        if options.failed_only:
+            batch.initialize_failed_fork()
         implementation_progress[plan] = dict(status='running', stage='starting', completed=0,
                                              total=len(options.page_ids or []), task_id=batch.id)
         work = (generate_implementation_plan(project_id, text_channel, page_ids=options.page_ids,
@@ -3605,6 +3614,7 @@ def start_batch(project_id, options, text_channel, *, direct=False):
                 if direct else run_implementation_job(project_id, text_channel, batch.id, options.page_ids,
                                                        options.shared_file_policy, options.auto_repair))
         task = jobs.start(implementation_jobs, implementation_job_key(project_id), work)
+        task.batch_id = batch.id
         task.add_done_callback(batch.finish)
         return task
     finally:
@@ -3673,6 +3683,15 @@ async def logged_implementation_plan(
     # Preflight every target page before calling the relay, but keep paths
     # rather than snapshots so later pages see the staged version of shared files.
     paths_by_page = {page["id"]: page_implementation_paths(source, page, owners) for page in pages}
+    if generation.current.get() is not None and generation.current.get().options.failed_only:
+        # A failed-only fork may only read files that are attributed exclusively to selected pages.
+        paths_by_page = {
+            page_id: tuple(name for name in paths
+                           if owners.get(name) and set(owners[name]) <= target_page_ids)
+            for page_id, paths in paths_by_page.items()
+        }
+        if any(not paths_by_page[page['id']] for page in pages):
+            raise HTTPException(422, '所选失败页没有可隔离的专属源码文件，未发送模型请求。')
     if shared_file_policy == "page_only":
         paths_by_page = {
             page_id: tuple(name for name in paths
@@ -3693,7 +3712,7 @@ async def logged_implementation_plan(
             "title": page["title"], "path": page.get("path", ""),
             "design_notes": next((project_storage.notes(item, page)[:500] for item in designs if item["page_id"] == page["id"]), ""),
             "in_generation_target": page["id"] in target_page_ids,
-        } for page in project["pages"]],
+        } for page in project["pages"] if page["id"] in target_page_ids or not (generation.current.get() and generation.current.get().options.failed_only)],
         "shared_file_policy": shared_file_policy,
         "shared_file_policy_instruction": (
             "仅修改目标页面专属文件；不要修改任何可能影响目标以外页面的共享文件。"
@@ -4343,9 +4362,10 @@ async def start_implementation_job(
     plan_key = implementation_plan_file(project_id)
     if implementation_progress.get(plan_key, {}).get('status') == 'stopping':
         raise HTTPException(409, '正在停止上一次检查。')
-    if not jobs.active(implementation_jobs, key):
-        start_batch(project_id, options, channel(request, 'text'))
-    return {"status": "running"}
+    task = jobs.active(implementation_jobs, key)
+    if task is None:
+        task = start_batch(project_id, options, channel(request, 'text'))
+    return {"status": "running", "batch_id": getattr(task, 'batch_id', None)}
 
 
 async def run_implementation_job(
@@ -4491,10 +4511,14 @@ async def repair_page(project_id: str, request: Request, payload: PageRepairInpu
 
 
 @app.post("/api/implementation/{project_id}/jobs/cancel")
-async def cancel_implementation_job(project_id: str) -> dict[str, str | int]:
+async def cancel_implementation_job(project_id: str, batch_id: str | None = None) -> dict[str, str | int]:
     project_record(project_id)
     key = implementation_plan_file(project_id)
     task = implementation_jobs.get(implementation_job_key(project_id))
+    if batch_id is not None:
+        current_id = job_history.read(job_history.code_file(key)).get('id')
+        if batch_id != current_id or (task is not None and getattr(task, 'batch_id', None) != batch_id):
+            raise HTTPException(409, '批次已变化，未取消其他任务。')
     if not task or task.done():
         with implementation_lock:
             history = job_history.code_file(key)
@@ -4574,12 +4598,13 @@ def restore_partial_write(project_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/implementation/{project_id}/jobs")
-async def implementation_job_status(project_id: str) -> dict[str, Any]:
+async def implementation_job_status(project_id: str, batch_id: str | None = None) -> dict[str, Any]:
     project_record(project_id)
     progress = implementation_progress.get(implementation_plan_file(project_id), {})
-    if progress.get('status') in {'writing', 'complete', 'write_failed', 'partial_failure', 'restored'}:
+    if batch_id is None and progress.get('status') in {'writing', 'complete', 'write_failed', 'partial_failure', 'restored'}:
         return {k: v for k, v in progress.items() if k not in ('recovery_backups', 'recovery_hashes')}
-    saved = await asyncio.to_thread(generation.status, generation_file(project_id), implementation_plan_file(project_id))
+    saved = await asyncio.to_thread(generation.status, generation_file(project_id), implementation_plan_file(project_id),
+                                    lock_path=generation_file(project_id), batch_id=batch_id)
     task = implementation_jobs.get(implementation_job_key(project_id))
     if saved and (task is None or task.done()):
         if task and not task.cancelled() and not task.exception() and task.result().get('status') == 'failed':
@@ -4587,6 +4612,8 @@ async def implementation_job_status(project_id: str) -> dict[str, Any]:
             if failure.get('reason') in ('basis_changed', 'storage'):
                 return {**saved, **failure}
             return {**failure, **saved}
+        if task and not task.cancelled() and not task.exception() and task.result().get('status') == 'ready':
+            return {**saved, 'proposal': task.result().get('proposal')}
         return saved
     if task is None:
         result = await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))

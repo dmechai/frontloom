@@ -82,16 +82,44 @@ def public(data, active=False):
                 **({'reason': 'result_unknown', 'detail': UNKNOWN} if unknown else {}))
 
 
-def status(path, plan):
-    data = job_history.read(path)
+def batch_path(project_dir, batch_id):
+    """Resolve a server-issued batch ID without ever treating it as a path."""
+    if not isinstance(batch_id, str) or len(batch_id) != 32 or any(c not in '0123456789abcdef' for c in batch_id):
+        raise HTTPException(404, '写码批次不存在。')
+    directory = project_dir / 'generations'
+    if directory.is_symlink():
+        raise HTTPException(404, '写码批次不存在。')
+    path = directory / f'{batch_id}.json'
+    if path.is_symlink():
+        raise HTTPException(404, '写码批次不存在。')
+    return path
+
+
+def status(path, plan, *, lock_path=None, batch_id=None):
+    legacy = job_history.read(path)
+    index = job_history.read(job_history.code_file(plan))
+    if batch_id is not None:
+        if legacy.get('id') == batch_id:
+            data = legacy
+        else:
+            data = job_history.read(batch_path(path.parent, batch_id))
+    elif index.get('id') and legacy.get('id') != index.get('id'):
+        candidate = batch_path(path.parent, index['id']) if isinstance(index.get('id'), str) and len(index['id']) == 32 else None
+        data = job_history.read(candidate) if candidate and candidate.is_file() else legacy
+    else:
+        data = legacy
     if not data.get('pages') or data.get('owner') != digest(str(plan)):
         return {}
     record = job_history.read(job_history.code_file(plan))
-    active = busy(path)
+    active = busy(lock_path or path) and index.get('id') == data.get('id')
     if record.get('id') != data['id']:
+        if batch_id is not None:
+            return {'status': 'failed', **public(data, False)}
         # 进程可能停在原子保存检查点和更新会话索引之间。
         return {'status': 'running' if active else 'interrupted', **public(data, active)}
-    if record.get('status') not in ('running', 'failed', 'cancelled'):
+    if record.get('status') == 'ready':
+        return {'status': 'ready', **public(data, active)}
+    if record.get('status') not in ('running', 'failed', 'cancelled', 'ready'):
         return {}
     state = record['status']
     if state == 'running' and not active:
@@ -100,11 +128,15 @@ def status(path, plan):
 
 
 class Batch:
-    def __init__(self, path, plan, options):
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path, plan, options, *, lock_path=None, source_path=None, batch_id=None):
         self.path = path
+        self.lock_path = lock_path or path
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.source_path = source_path
+        self.source_snapshot = None
+        self.batch_id = batch_id
         self.plan = plan
-        self.lock = path.with_suffix('.lock').open('ab')
+        self.lock = self.lock_path.with_suffix('.lock').open('ab')
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -117,13 +149,35 @@ class Batch:
             raise
 
     def prepare(self, options):
-        old = job_history.read(self.path)
+        old = job_history.read(self.source_path or self.path)
         owner = digest(str(self.plan))
         self.previous = None
-        self.id = uuid4().hex
+        self.id = self.batch_id or uuid4().hex
         self.data = None
         self.options = options
         record = job_history.read(job_history.code_file(self.plan))
+        if options.failed_only:
+            if not self.source_path or not options.previous_batch or options.restart or options.confirm_unknown:
+                raise HTTPException(409, '独立续跑参数无效。')
+            source_bytes = self.source_path.read_bytes()
+            old = job_history.read(self.source_path)
+            self.source_snapshot = digest(source_bytes.hex())
+            if old.get('id') != options.previous_batch or old.get('owner') != owner or not old.get('pages'):
+                raise HTTPException(409, '来源批次无法核实。')
+            requested = list(options.page_ids or [])
+            states = {page.get('id'): page.get('state') for page in old['pages'] if isinstance(page, dict)}
+            if (len(requested) != len(set(requested)) or not requested
+                    or any(states.get(page_id) != 'failed' for page_id in requested)):
+                raise HTTPException(409, '仅允许选择来源批次中明确失败的页面续跑。')
+            if record.get('status') in ('writing', 'partial_failure'):
+                raise HTTPException(409, '请先核对写回状态。')
+            if record.get('status') == 'ready' and self.plan.exists():
+                if not options.replace_token or job_history.read(self.plan).get('token') != options.replace_token:
+                    raise HTTPException(409, '已有方案，请查询后台任务并确认替换。')
+            self.previous = old
+            return
+        if self.source_path:
+            raise HTTPException(409, '未启用独立续跑。')
         if old.get('id') and old['id'] == record.get('id') and record.get('status') == 'ready':
             # 方案已提交，进程却未能清除检查点，不再把它视作半成品。
             old = {}
@@ -135,7 +189,7 @@ class Batch:
             view = public(old)
             if old['owner'] != owner:
                 raise HTTPException(409, '其他会话有未结束的写码批次，请回原会话核对。')
-            if view['uncertain'] and not (options.previous_batch and options.confirm_unknown):
+            if view['uncertain']:
                 raise HTTPException(409, UNKNOWN)
             if not options.previous_batch:
                 raise HTTPException(409, '已有暂存进度，请查询后台任务。')
@@ -147,14 +201,37 @@ class Batch:
         if record.get('status') in ('writing', 'partial_failure'):
             raise HTTPException(409, '请先核对写回状态。')
 
+    def initialize_failed_fork(self):
+        if not self.options.failed_only or not self.previous or self.data is not None:
+            return
+        selected = list(self.options.page_ids or [])
+        titles = {page['id']: page.get('title', '') for page in self.previous['pages']}
+        self.save(dict(id=self.id, owner=digest(str(self.plan)), parent_batch=self.options.previous_batch,
+                       source_snapshot=self.source_snapshot, basis='', previous=self.options.previous_batch,
+                       policy=self.options.shared_file_policy, auto=self.options.auto_repair,
+                       correction_requests_used=corrections_used(self.previous), entries=[], status='starting',
+                       pages=[dict(id=page_id, title=titles[page_id], state='queued') for page_id in selected]))
+        job_history.save(job_history.code_file(self.plan), self.id, 'running')
+
     def begin(self, pages, basis):
-        if self.previous and self.previous.get('basis') != basis:
+        if self.previous and self.options.failed_only:
+            if digest(self.source_path.read_bytes().hex()) != self.source_snapshot:
+                raise HTTPException(409, '来源批次已变化，未创建续跑任务。')
+            requested = list(self.options.page_ids or [])
+            if requested != [page['id'] for page in pages]:
+                raise HTTPException(409, '新批次页面与明确选中范围不一致。')
+            states = {page.get('id'): page.get('state') for page in self.previous['pages']}
+            if any(states.get(page['id']) != 'failed' for page in pages):
+                raise HTTPException(409, '来源页状态已变化，未创建续跑任务。')
+        if self.previous and not self.options.failed_only and self.previous.get('basis') != basis:
             raise HTTPException(409, '源码已变化或生成依据不一致，不能续跑。')
         data = dict(id=self.id, owner=digest(str(self.plan)), basis=basis,
-                    previous=self.options.previous_batch, policy=self.options.shared_file_policy,
-                    auto=self.options.auto_repair, correction_requests_used=0, entries=[], pages=[
+                    previous=self.options.previous_batch, parent_batch=self.options.previous_batch if self.options.failed_only else None,
+                    source_snapshot=self.source_snapshot if self.options.failed_only else None,
+                    policy=self.options.shared_file_policy, auto=self.options.auto_repair,
+                    correction_requests_used=corrections_used(self.previous) if self.previous else 0, entries=[], pages=[
                         dict(id=p['id'], title=p['title'], state='queued') for p in pages])
-        if self.previous:
+        if self.previous and not self.options.failed_only:
             data['pages'] = public(self.previous)['pages']
             data['entries'] = list(verified_entries(self.previous))
             data['correction_requests_used'] = corrections_used(self.previous)
@@ -164,6 +241,7 @@ class Batch:
     def save(self, data):
         if self.lock.closed:
             raise HTTPException(409, '批次已结束。')
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         project_storage.atomic_text(self.path, json.dumps(data))
         self.data = data
 
@@ -199,7 +277,10 @@ class Batch:
                       if task.exception() else task.result())
             state = result.get('status', 'ready')
             if state == 'ready':
-                self.path.unlink(missing_ok=True)
+                if not self.data.get('parent_batch'):
+                    self.path.unlink(missing_ok=True)
+                else:
+                    self.save(dict(self.data, status='ready'))
             else:
                 error = {k: result[k] for k in ('reason', 'detail', 'page_id') if k in result}
                 try:

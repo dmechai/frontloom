@@ -59,6 +59,7 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     for index in range(3):
         batch.mark(index, 'sending')
     batch.mark(0, 'checking')
+    batch.mark(3, 'failed')
     assert generation.status(path, plan)['status'] == 'running'
     assert not generation.status(path, other)
     for target in (plan, other):
@@ -69,27 +70,30 @@ def test_project_lock_process_loss_and_stale_attempt(tmp_path):
     state = generation.status(path, plan)
     assert state['status'] == 'interrupted'
     assert state['completed'] == 0
-    assert [p['state'] for p in state['pages']] == ['failed', 'unknown', 'unknown'] + ['queued']*4
+    assert [p['state'] for p in state['pages']] == ['failed', 'unknown', 'unknown', 'failed'] + ['queued']*3
     generation.job_history.code_file(plan).unlink()
     assert generation.status(path, plan) == state  # 会话索引丢失，检查点仍有效。
     retry = app.ImplementationPlanInput(previous_batch=batch.id, confirm_unknown=True)
     with pytest.raises(HTTPException):
-        generation.Batch(path, other, retry)
-    next_batch = generation.Batch(path, plan, retry)
+        generation.Batch(path, plan, retry)
+    retry = app.ImplementationPlanInput(previous_batch=batch.id, failed_only=True, page_ids=['3'])
+    next_batch = generation.Batch(generation.batch_path(path.parent, 'a' * 32), plan, retry,
+                                  lock_path=path, source_path=path, batch_id='a' * 32)
     try:
         with pytest.raises(HTTPException):
             next_batch.begin(pages, 'changed')
         assert (path.stat().st_mtime_ns, path.read_bytes()) == before
-        next_batch.begin(pages, 'original')
+        next_batch.begin([pages[3]], 'selected-basis')
         assert next_batch.data['entries'] == []
-        assert [p['state'] for p in next_batch.data['pages']][:3] == ['failed','unknown','unknown']
+        assert [p['id'] for p in next_batch.data['pages']] == ['3']
         with pytest.raises(HTTPException):
             batch.mark(1, 'checking')
-        assert json.loads(path.read_bytes())['id'] == next_batch.id
+        assert json.loads(path.read_bytes())['id'] == batch.id
     finally:
         next_batch.lock.close()
+    assert (path.stat().st_mtime_ns, path.read_bytes()) == before
     with pytest.raises(HTTPException):
-        generation.Batch(path, plan, retry)
+        generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=batch.id, confirm_unknown=True))
 
 
 

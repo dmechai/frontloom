@@ -1111,7 +1111,7 @@ async function withImplementationProgress(message, action, operation = 'generate
     stop.disabled = true;
     implementationText('implementationProgressText', tr('正在停止并保留原版…', 'Stopping and keeping original…'));
     try {
-      cancellation = api(`/implementation/${enc(id)}/jobs/cancel`, json('POST', {}));
+      cancellation = api(`/implementation/${enc(id)}/jobs/cancel${ws.implementationBatchId ? `?batch_id=${enc(ws.implementationBatchId)}` : ''}`, json('POST', {}));
       await cancellation;
       stopConfirmed = true;
       outcome = 'cancelled';
@@ -1175,6 +1175,7 @@ async function withImplementationProgress(message, action, operation = 'generate
     $('stopImplementationPlan').disabled = false;
     ws.implementationBusy = false;
     ws.implementationOperation = undefined;
+    if (operation === 'generate') ws.implementationBatchId = undefined;
     renderHandoff();
     views.workspace?.renderAvailability?.();
     if (ws.project && ws.project.id !== id && !ws.implementation) restoreImplementation(ws.project.id);
@@ -1199,8 +1200,9 @@ $('restoreWriteBack').onclick = async () => {
   } finally { renderHandoff(); }
 };
 
-function implementationJobStatus(id) {
-  return api(`/implementation/${enc(id)}/jobs`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+function implementationJobStatus(id, batchId) {
+  const query = batchId ? `?batch_id=${enc(batchId)}` : '';
+  return api(`/implementation/${enc(id)}/jobs${query}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
 }
 
 const implementationJobError = kind => Object.assign(new Error(), {kind});
@@ -1253,13 +1255,13 @@ function verifyImplementationResult(proposal) {
 const IMPLEMENTATION_POLL_INTERVAL_MS = 2000;
 const IMPLEMENTATION_POLL_MAX_UNAVAILABLE = 6;
 
-async function waitForImplementation(owner, onProgress) {
+async function waitForImplementation(owner, onProgress, batchId) {
   let unavailable = 0;
   // Poll as long as the backend reports an active task/heartbeat; never hard-cap total attempts.
   while (ws.project === owner) {
     let state;
     try {
-      state = await implementationJobStatus(owner.id);
+      state = await implementationJobStatus(owner.id, batchId);
     } catch (error) {
       if (ws.project !== owner) return;
       if ([401, 403, 404].includes(error?.status)) throw error;
@@ -1426,11 +1428,15 @@ $('planGenerate').onclick = async () => {
       JSON.stringify(batch.pages.map(p => p.id)) === JSON.stringify(options.page_ids);
     const modes = [{value:'restart', label:tr('放弃暂存并重新生成','Discard progress and restart'), description:tr('按当前范围重新发送全部选中页。','Resend all selected pages.')}];
     if (same) modes.unshift({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复核生成依据，保留暂存页，整批仍需隔离渲染检查。','Recheck inputs, reuse saved pages and rerun isolated rendering.')});
+    const selectedAreFailed = options.page_ids.length > 0 && options.page_ids.every(id => batch.pages.some(page => page.id === id && page.state === 'failed'));
+    if (selectedAreFailed) modes.unshift({value:'failed_only', label:tr('仅续跑所选失败页','Retry selected failed pages only'), description:tr('创建独立批次；来源记录保持不变，未知页不参与请求。','Create a separate batch; preserve the source record and exclude unknown pages.')});
     const choice = await frontloomChoiceDialog({title:tr('核对写码进度','Review generation'), message: pageProgress(batch) + '\n' + message,
       modes, defaultMode:modes[0].value, confirmText:tr('确认新尝试','Confirm new attempt'),
-      warnings:batch.uncertain ? [{text:tr('无法取回原请求结果。请先核对用量，确认后将重新发送选中的未知页，可能重复计费。','Original results cannot be retrieved. Check usage first. Retrying unknown pages may incur duplicate charges.')}] : []});
+      warnings:batch.uncertain && !selectedAreFailed ? [{text:tr('无法取回原请求结果。请先核对用量，确认后将重新发送选中的未知页，可能重复计费。','Original results cannot be retrieved. Check usage first. Retrying unknown pages may incur duplicate charges.')}] : []});
     if (!choice?.confirmed) return;
-    Object.assign(options, {previous_batch:batch.batch_id, confirm_unknown:batch.uncertain, restart:choice.mode === 'restart'});
+    Object.assign(options, choice.mode === 'failed_only'
+      ? {previous_batch:batch.batch_id, failed_only:true, confirm_unknown:false, restart:false}
+      : {previous_batch:batch.batch_id, confirm_unknown:batch.uncertain, restart:choice.mode === 'restart'});
   } else if (!await frontloomConfirm(message)) return;
   const current = implementationPlanFacts();
   if (target !== ws.project || current.next || facts.policy !== current.policy || JSON.stringify(inputs) !== JSON.stringify(implementationInputs(current.pages))) return;
@@ -1444,12 +1450,13 @@ $('planGenerate').onclick = async () => {
       tr('正在并发生成独立页面，并按顺序检查代码方案…', 'Generating independent pages concurrently, then checking proposals in order…'),
       async update => {
         try {
-          await api(`/implementation/${enc(id)}/jobs`, {...json('POST', options), signal: AbortSignal.timeout(15000)}, 'text');
+          const started = await api(`/implementation/${enc(id)}/jobs`, {...json('POST', options), signal: AbortSignal.timeout(15000)}, 'text');
+          ws.implementationBatchId = started.batch_id;
+          return waitForImplementation(owner, update, started.batch_id);
         } catch (error) {
           if (!error.status || error.status === 408 || error.status >= 500 && error.status !== 503) throw implementationJobError('unknown');
           throw error;
         }
-        return waitForImplementation(owner, update);
       },
     );
     if (ws.project !== owner || !result) return;
