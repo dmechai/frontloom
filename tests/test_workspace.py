@@ -1318,7 +1318,7 @@ class WorkspaceTests(unittest.TestCase):
                 text = json.dumps(dict(coverage=dict(page_id=pid, component='p', files=['index.html'],
                     summary=f'Restyle page {i}', consistency='Kept shared rules'),
                     edits=[dict(path='index.html', old=f'<p>Page {i}</p>', new=f'<p class="new{i}">Page {i}</p>')]))
-                return module.httpx.Response(200, json={'choices': [{'message': {'content': text}}]})
+                return module.httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': text}}]})
 
             with (patch.object(module.settings, 'allowed_project_roots', tmp),
                   patch.object(module.settings, 'data_dir', Path(tmp) / 'data'),

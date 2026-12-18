@@ -3683,11 +3683,16 @@ async def logged_implementation_plan(
     # rather than snapshots so later pages see the staged version of shared files.
     paths_by_page = {page["id"]: page_implementation_paths(source, page, owners) for page in pages}
     if generation.current.get() is not None and generation.current.get().options.failed_only:
-        # Even files shared solely by selected pages are not private to one page.
-        paths_by_page = {
-            page_id: tuple(name for name in paths if owners.get(name) == {page_id})
-            for page_id, paths in paths_by_page.items()
-        }
+        # A citation cannot prove a dependency is private: other pages may omit
+        # imports, and the inventory may contain excerpts. Only edit the page's
+        # own HTML entry, never a dependency inferred from a single citation.
+        for page in pages:
+            page_id = page['id']
+            route = page.get('path', '').partition('#')[0].partition('?')[0].removeprefix('./').strip('/')
+            entries = {f'{route}/index.html', f'{route}.html', route} if route else {'index.html'}
+            paths_by_page[page_id] = tuple(name for name in paths_by_page[page_id]
+                                           if name in entries and name.lower().endswith('.html')
+                                           and owners.get(name) == {page_id})
         if any(not paths_by_page[page['id']] for page in pages):
             raise HTTPException(422, '所选失败页没有可隔离的专属源码文件，未发送模型请求。')
     if shared_file_policy == "page_only":

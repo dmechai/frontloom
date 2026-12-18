@@ -154,11 +154,11 @@ def require_failed_parent(parent, requested):
             continue
         if page.get('state') != 'failed' or index in saved:
             raise HTTPException(409, '仅允许选择来源批次中明确失败的页面续跑。')
-        # Legacy failed records retain sending fields but not the transition to checking.
-        if any(key in page for key in ('started', 'attempt_id', 'received_attempt_id')):
+        # Older receipts proved only that some text arrived, not protocol completion.
+        if any(key in page for key in ('started', 'attempt_id', 'received_attempt_id', 'completed_attempt_id')):
             attempt = page.get('attempt_id')
             if (not isinstance(attempt, str) or not attempt or not page.get('started')
-                    or page.get('received_attempt_id') != attempt):
+                    or page.get('received_attempt_id') != attempt or page.get('completed_attempt_id') != attempt):
                 raise HTTPException(409, '原批次已发送请求但无法核实完整响应，未重发。')
     if not selected <= seen:
         raise HTTPException(409, '所选页面不属于原始批次。')
@@ -189,7 +189,7 @@ def require_unsent_forks(project_dir, parent_id, snapshot, requested):
                 continue
             # mark('sending') persists both fields before the relay is called.
             if (page.get('state') not in ('failed', 'queued') or 'attempt_id' in page or 'started' in page
-                    or 'received_attempt_id' in page or index in saved):
+                    or 'received_attempt_id' in page or 'completed_attempt_id' in page or index in saved):
                 raise HTTPException(409, '所选页在续跑批次中已有请求或结果未确定，未重发。')
 
 
@@ -353,10 +353,11 @@ class Batch:
         page = pages[index] = dict(pages[index], state=state, updated=time())
         if state == 'sending':
             page.pop('received_attempt_id', None)
+            page.pop('completed_attempt_id', None)
             page.update(attempt_id=uuid4().hex, started=time())
         elif state == 'checking' and self.data['pages'][index]['state'] == 'sending':
             # chat_with_channel returned; subsequent local validation may still fail.
-            page['received_attempt_id'] = page['attempt_id']
+            page['received_attempt_id'] = page['completed_attempt_id'] = page['attempt_id']
         self.save(dict(self.data, pages=pages))
 
     def checkpoint(self, entry, candidate_hash):

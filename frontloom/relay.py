@@ -182,6 +182,7 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
                                 break
                         # Gemini may signal completion by clean EOF without finishReason.
                         response.extensions["frontloom_streamed_text"] = parser.text(require_completion=stream_protocol != 'gemini')
+                        response.extensions['frontloom_complete'] = parser.complete
 
                     elif response.status_code not in {502, 503, 504, 524}:
                         # Keep JSON responses and protocol-fallback error details readable.
@@ -264,11 +265,24 @@ class RelayStreamInterrupted(HTTPException):
         super().__init__(502, f"上游中继中断了模型生成：{detail}")
 
 
+def completed_response(result):
+    return (result.get('status') == 'completed' and result.get('error') is None
+            and result.get('incomplete_details') is None
+            and all(item.get('status', 'completed') == 'completed' for item in result.get('output', [])))
+
+
+def completed_reason(protocol, reason):
+    return reason in {'openai': ('stop',), 'gemini': ('STOP',),
+                      'anthropic': ('end_turn', 'stop_sequence')}.get(protocol, ())
+
+
 class RelayEventText:
     def __init__(self, protocol: str):
         self.protocol = protocol
         self.chunks: list[str] = []
         self.finished = False
+        self.complete = False
+        self.stop_reason = None
 
     def feed(self, line: str) -> None:
         from .app import implementation_end_reason
@@ -294,15 +308,22 @@ class RelayEventText:
             code = event_error.get("code") if isinstance(event_error, dict) else None
             suffix = f" ({code})" if code else ""
             raise RelayStreamInterrupted(f"{(detail or 'unknown upstream error')[:500]}{suffix}")
+        if generation.no_replay() and event.get('type') in ('response.failed', 'response.incomplete'):
+            raise RelayStreamInterrupted('模型未完整结束。')
         if event.get("type") in {"response.completed", "message_stop"}:
             self.finished = True
+            if self.protocol == 'responses' and event['type'] == 'response.completed':
+                self.complete = completed_response(event.get('response', {}))
+            elif self.protocol == 'anthropic' and event['type'] == 'message_stop':
+                self.complete = completed_reason('anthropic', event.get('stop_reason', self.stop_reason))
         if self.protocol == "responses" and event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
             response_event = event.get("response", {})
             implementation_end_reason.set((response_event.get("incomplete_details") or {}).get("reason") or response_event.get("status") or event.get("type"))
         if event.get("type") == "message_stop":
             implementation_end_reason.set(event.get("stop_reason"))
         elif self.protocol == "anthropic" and event.get("type") == "message_delta":
-            implementation_end_reason.set(event.get("delta", {}).get("stop_reason"))
+            self.stop_reason = event.get('delta', {}).get('stop_reason')
+            implementation_end_reason.set(self.stop_reason)
         if self.protocol == "responses" and event.get("type") == "response.output_text.delta":
             self.chunks.append(event["delta"])
         elif self.protocol == "anthropic" and event.get("type") == "content_block_delta":
@@ -313,6 +334,7 @@ class RelayEventText:
             for candidate in event.get("candidates", [])[:1]:
                 if candidate.get("finishReason"):
                     self.finished = True
+                    self.complete = completed_reason(self.protocol, candidate['finishReason'])
                     implementation_end_reason.set(candidate["finishReason"])
                 self.chunks.extend(part["text"] for part in candidate.get("content", {}).get("parts", [])
                                    if "text" in part and not part.get("thought"))
@@ -320,11 +342,14 @@ class RelayEventText:
             for choice in event.get("choices", [])[:1]:
                 if choice.get("finish_reason"):
                     self.finished = True
+                    self.complete = completed_reason(self.protocol, choice['finish_reason'])
                     implementation_end_reason.set(choice["finish_reason"])
                 self.chunks.append(choice.get("delta", {}).get("content") or "")
 
     def text(self, *, require_completion: bool = True) -> str:
-        if not self.finished and (generation.no_replay() or (require_completion and any(self.chunks))):
+        if generation.no_replay() and not self.complete:
+            raise RelayStreamInterrupted('无法确认模型已完整结束。')
+        if not self.finished and require_completion and any(self.chunks):
             raise RelayStreamInterrupted("收到部分内容后，数据流提前结束。")
         return "".join(self.chunks)
 
@@ -471,6 +496,8 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
             check_relay_response(response)
             text = response.extensions.get("frontloom_streamed_text")
             if text is not None or "text/event-stream" in response.headers.get("content-type", ""):
+                if generation.no_replay() and response.extensions.get('frontloom_complete') is not True:
+                    raise HTTPException(504, generation.UNKNOWN)
                 if text is None:
                     raise HTTPException(502, "Text relay returned an unreadable event stream.")
                 if not text.strip():
@@ -492,6 +519,12 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
             else:
                 implementation_end_reason.set(result["choices"][0].get("finish_reason"))
                 text = result["choices"][0]["message"]["content"]
+            if response_protocol == 'responses' and (generation.no_replay() or 'status' in result):
+                if not completed_response(result):
+                    raise HTTPException(504, generation.UNKNOWN)
+            elif generation.no_replay() and (result.get('error') or not completed_reason(
+                    response_protocol, implementation_end_reason.get())):
+                raise HTTPException(504, generation.UNKNOWN)
             if isinstance(text, str) and text.strip():
                 if implementation_task_context.get():
                     implementation_log("model_response", elapsed_ms=round((time.monotonic() - started) * 1000), input_bytes=input_bytes, output_bytes=len(text.encode("utf-8")), http_status=response.status_code, end_reason=implementation_end_reason.get() or "not_exposed_by_provider_response", parse_result="text")
@@ -509,5 +542,7 @@ async def chat_with_channel(messages: list[dict[str, str]], text_channel: Channe
                                    error_type=type(exc.__cause__ or exc).__name__)
             await asyncio.sleep(delay)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            if generation.no_replay():
+                raise HTTPException(504, generation.UNKNOWN) from None
             raise HTTPException(502, "Text relay returned no usable text.")
     raise HTTPException(502, "The upstream relay repeatedly interrupted model generation.")

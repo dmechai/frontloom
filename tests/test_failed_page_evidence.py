@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -13,7 +14,7 @@ SHARED = {'scripts/site.js': 'const shared = 1;', 'styles/site.css': '.shared { 
 PAIR = {'scripts/pair.js': 'const pair = 1;', 'styles/pair.css': '.pair { color: red; }'}
 
 
-@pytest.mark.parametrize('scenario', ['recover', *SHARED, *PAIR, 'edit-script', 'edit-style', 'edit-pair'])
+@pytest.mark.parametrize('scenario', ['recover', 'partial', 'no-entry', 'missing-owner', *SHARED, *PAIR, 'edit-script', 'edit-style', 'edit-pair'])
 def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(app.settings, 'data_dir', tmp_path / 'data')
     monkeypatch.setattr(app, 'implementation_jobs', {})
@@ -24,12 +25,19 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
     pages = [dict(id=i, title=t, path='/' + i, selected=True, document=t,
                   evidence=[name + '：源码' for name in [i + '.html', *SHARED]])
              for i, t in zip(ids, titles)]
-    for page in pages[:2]:
-        page['evidence'].extend(name + '：源码' for name in PAIR)
+    if scenario == 'no-entry':
+        pages[0]['path'] = '/unverified'
+    pages[0]['evidence'].extend(name + '：源码' for name in PAIR)
+    # The other page uses both dependencies but omitted them from its inventory.
+    if scenario != 'missing-owner':
+        pages[1]['evidence'].extend(name + '：源码' for name in PAIR)
     designs = [dict(id='design-' + i, page_id=i, filename=i + '.png') for i in TARGETS]
     files = {**SHARED, **PAIR, **{i + '.html': f'<main>{i}</main>' for i in ids}}
+    for i in TARGETS[:2]:
+        files[i + '.html'] += '<link rel="stylesheet" href="styles/pair.css"><script src="scripts/pair.js"></script>'
     owners = app.implementation_source_owners(files, pages)
-    assert all(owners[name] == set(TARGETS[:2]) for name in PAIR)
+    expected = TARGETS[:1] if scenario == 'missing-owner' else TARGETS[:2]
+    assert all(owners[name] == set(expected) for name in PAIR)
     files.pop(scenario, None)
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -72,7 +80,7 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
         requests.append(payload)
         i = payload['target_page']['id']
         name = i + '.html'
-        edits = [dict(path=name, old=files[name], new=f'<main class="new">{i}</main>')]
+        edits = [dict(path=name, old='<main>', new='<main class="new">')]
         if scenario == 'edit-pair' and i == TARGETS[0]:
             edits.append(dict(path='scripts/pair.js', old=PAIR['scripts/pair.js'], new='const pair = 2;'))
         if scenario == 'edit-script':
@@ -85,13 +93,20 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
         return args[6], dict(status='passed', rounds=0)
 
     monkeypatch.setattr(app.visual_repair, 'check', inspect)
-    monkeypatch.setattr(app, 'chat_with_channel', respond)
+    if scenario == 'partial':
+        async def partial(*args, **kwargs):
+            requests.append(app.implementation_page_context.get())
+            return httpx.Response(200, json={'status': 'in_progress', 'output': [
+                {'type': 'message', 'content': [{'type': 'output_text', 'text': 'partial'}]}]})
+        monkeypatch.setattr(app, 'relay_request', partial)
+    else:
+        monkeypatch.setattr(app, 'chat_with_channel', respond)
 
     async def run():
         task = app.start_batch(PID, options, ('https://relay.invalid', 'unused', 'mock', 'responses'), direct=True)
         return await task
 
-    if scenario == 'recover':
+    if scenario in ('recover', 'missing-owner'):
         asyncio.run(run())
         assert sorted(p['target_page']['id'] for p in requests) == sorted(TARGETS)
         assert set(json.loads(plan.read_text())['files']) == {i + '.html' for i in TARGETS}
@@ -102,12 +117,21 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
         if scenario in SHARED or scenario in PAIR:
             assert error.value.status_code == 422 and scenario in error.value.detail
             assert not requests
+        elif scenario == 'no-entry':
+            assert error.value.status_code == 422 and not requests
+        elif scenario == 'partial':
+            assert error.value.detail == generation.UNKNOWN
+            assert requests and len(requests) == len(set(requests))
+            new_path, = set(old_path.parent.glob('*.json')) - {old_path}
+            for page in json.loads(new_path.read_text())['pages']:
+                assert page['state'] == ('unknown' if page['id'] in requests else 'queued')
+                assert 'received_attempt_id' not in page and 'completed_attempt_id' not in page
         else:
             assert requests and error.value.status_code == 502
             new_path, = set(old_path.parent.glob('*.json')) - {old_path}
             failed = [p for p in json.loads(new_path.read_text())['pages'] if p['state'] == 'failed']
             assert failed and all(p['received_attempt_id'] == p['attempt_id'] for p in failed)
-    for payload in requests:
+    for payload in requests if scenario != 'partial' else []:
         name = payload['target_page']['id'] + '.html'
         assert payload['target_page']['source_evidence'] == [name]
         assert payload['available_source_files'] == [name]
@@ -118,7 +142,7 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
     assert all((root / name).read_text() == text for name, text in files.items())
 
 
-@pytest.mark.parametrize('history', ['pending', 'complete', 'second-pending', 'legacy-started', 'saved'])
+@pytest.mark.parametrize('history', ['pending', 'complete', 'second-pending', 'legacy-started', 'legacy-receipt', 'saved'])
 def test_only_confirmed_parent_failure_can_retry_after_send(tmp_path, history):
     path = tmp_path / 'generation.json'
     plan = tmp_path / 'plan.json'
@@ -131,6 +155,10 @@ def test_only_confirmed_parent_failure_can_retry_after_send(tmp_path, history):
     if history == 'second-pending':
         parent.mark(0, 'sending')
     parent.mark(0, 'failed')
+    if history == 'legacy-receipt':
+        page = parent.data['pages'][0]
+        page['received_attempt_id'] = page['attempt_id']
+        parent.save(parent.data)
     if history == 'legacy-started':
         parent.data['pages'][0].pop('attempt_id')
         parent.save(parent.data)
