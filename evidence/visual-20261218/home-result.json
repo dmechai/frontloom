@@ -1,0 +1,211 @@
+{
+  "candidate_sha256": "298f792852110a110f156ea768ff531fd34c6debc47314dc6cb2d4260f1047de",
+  "status": "passed",
+  "checked": [
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 252,
+      "primary": {
+        "x": 0,
+        "y": 92,
+        "width": 1440,
+        "height": 650
+      },
+      "controls": 16,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 1440,
+      "pageErrors": [],
+      "entry": "index.html"
+    },
+    {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 214,
+      "primary": {
+        "x": 0,
+        "y": 133,
+        "width": 390,
+        "height": 1066
+      },
+      "controls": 13,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 390,
+      "pageErrors": [],
+      "entry": "index.html"
+    },
+    {
+      "viewport": {
+        "width": 1023,
+        "height": 900
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 252,
+      "primary": {
+        "x": 0,
+        "y": 144,
+        "width": 1023,
+        "height": 681
+      },
+      "controls": 16,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 1023,
+      "pageErrors": [],
+      "entry": "index.html"
+    },
+    {
+      "viewport": {
+        "width": 1024,
+        "height": 900
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 252,
+      "primary": {
+        "x": 0,
+        "y": 144,
+        "width": 1024,
+        "height": 650
+      },
+      "controls": 16,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 1024,
+      "pageErrors": [],
+      "entry": "index.html"
+    },
+    {
+      "viewport": {
+        "width": 1025,
+        "height": 900
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 252,
+      "primary": {
+        "x": 0,
+        "y": 144,
+        "width": 1025,
+        "height": 650
+      },
+      "controls": 16,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 1025,
+      "pageErrors": [],
+      "entry": "index.html"
+    },
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 252,
+      "primary": {
+        "x": 0,
+        "y": 92,
+        "width": 1440,
+        "height": 650
+      },
+      "controls": 16,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 1440,
+      "pageErrors": [],
+      "entry": "index.html"
+    },
+    {
+      "viewport": {
+        "width": 390,
+        "height": 900
+      },
+      "title": "Front Loom — 前端设计工作台",
+      "bodyTextLength": 214,
+      "primary": {
+        "x": 0,
+        "y": 133,
+        "width": 390,
+        "height": 1066
+      },
+      "controls": 13,
+      "regions": 59,
+      "repairAnchors": [
+        "#workspace"
+      ],
+      "gridColumns": "",
+      "horizontalOverflow": false,
+      "narrowPrimary": false,
+      "narrowText": [],
+      "collapsedElements": [],
+      "blockedControls": [],
+      "emptyPage": false,
+      "pageWidth": 390,
+      "pageErrors": [],
+      "entry": "index.html"
+    }
+  ],
+  "issues": [],
+  "elapsed_ms": 8567
+}
