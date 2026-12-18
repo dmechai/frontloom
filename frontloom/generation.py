@@ -127,6 +127,39 @@ def batch_path(project_dir, batch_id):
     return path
 
 
+def require_unsent_forks(project_dir, parent_id, snapshot, requested):
+    # Called under the project's generation lock. The parent is immutable, so its
+    # failed states alone cannot tell us whether a later fork already sent a page.
+    directory = project_dir / 'generations'
+    if not directory.exists():
+        return
+    for path in directory.iterdir():
+        if path.suffix != '.json':
+            continue
+        child = job_history.read(batch_path(project_dir, path.stem))
+        if child.get('id') != path.stem or not child.get('parent_batch'):
+            raise HTTPException(409, '无法核实续跑记录，未发送请求。')
+        if child['parent_batch'] != parent_id:
+            continue
+        pages = child.get('pages')
+        entries = child.get('entries')
+        if (not isinstance(pages, list) or not pages or child.get('source_snapshot') != snapshot
+                or not isinstance(entries, list) or any(not isinstance(entry, dict)
+                    or type(entry.get('index')) is not int or not 0 <= entry['index'] < len(pages)
+                    for entry in entries)):
+            raise HTTPException(409, '无法核实续跑来源，未发送请求。')
+        saved = {entry['index'] for entry in entries}
+        for index, page in enumerate(pages):
+            if not isinstance(page, dict) or not page.get('id'):
+                raise HTTPException(409, '无法核实续跑页面，未发送请求。')
+            if page['id'] not in requested:
+                continue
+            # mark('sending') persists both fields before the relay is called.
+            if (page.get('state') not in ('failed', 'queued') or 'attempt_id' in page or 'started' in page
+                    or index in saved):
+                raise HTTPException(409, '所选页在续跑批次中已有请求或结果未确定，未重发。')
+
+
 def status(path, plan, *, lock_path=None, batch_id=None):
     legacy = job_history.read(path)
     index = job_history.read(job_history.code_file(plan))
@@ -208,6 +241,7 @@ class Batch:
             if record.get('status') == 'ready' and self.plan.exists():
                 if not options.replace_token or job_history.read(self.plan).get('token') != options.replace_token:
                     raise HTTPException(409, '已有方案，请查询后台任务并确认替换。')
+            require_unsent_forks(self.source_path.parent, old['id'], self.source_snapshot, requested)
             self.previous = old
             return
         if self.source_path:

@@ -1,0 +1,134 @@
+import asyncio
+import json
+
+import pytest
+from fastapi import HTTPException
+
+from frontloom import app, generation
+
+
+PID = '713aa79ded01'
+TARGETS = ['favorites', 'plan', 'detail', 'walk']
+SHARED = {'scripts/site.js': 'const shared = 1;', 'styles/site.css': '.shared { color: red; }'}
+
+
+@pytest.mark.parametrize('scenario', ['recover', *SHARED, 'edit-script', 'edit-style'])
+def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario):
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path / 'data')
+    monkeypatch.setattr(app, 'implementation_jobs', {})
+    monkeypatch.setattr(app, 'implementation_progress', {})
+    root = tmp_path / 'site'
+    ids = TARGETS + ['check1', 'check2', 'intro']
+    titles = ['地点收藏', '行程计划', '路线详情', '步行路线', '检查一', '检查二', '地点介绍']
+    pages = [dict(id=i, title=t, path='/' + i, selected=True, document=t,
+                  evidence=[name + '：源码' for name in [i + '.html', *SHARED]])
+             for i, t in zip(ids, titles)]
+    designs = [dict(id='design-' + i, page_id=i, filename=i + '.png') for i in TARGETS]
+    files = {**SHARED, **{i + '.html': f'<main>{i}</main>' for i in ids}}
+    files.pop(scenario, None)
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    monkeypatch.setattr(app, 'implementation_project', lambda *a, **kw: (dict(pages=pages), root, designs))
+    monkeypatch.setattr(app.visual_gate, 'design_images', lambda *a: dict.fromkeys(TARGETS, 'image'))
+    parent_path = app.generation_file(PID)
+    plan = app.implementation_plan_file(PID)
+    parent = generation.Batch(parent_path, plan, app.ImplementationPlanInput())
+    parent.begin(pages, 'original')
+    for idx, state in enumerate(['failed'] * 4 + ['checking', 'checking', 'unknown']):
+        parent.mark(idx, state)
+    parent.lock.close()
+    original = parent_path.read_bytes()
+    options = app.ImplementationPlanInput(previous_batch=parent.id, failed_only=True, page_ids=TARGETS,
+                                          shared_file_policy='page_only', auto_repair=False)
+    old_id = 'a' * 32
+    old_path = generation.batch_path(parent_path.parent, old_id)
+    old = generation.Batch(old_path, plan, options, lock_path=parent_path, source_path=parent_path, batch_id=old_id)
+    old.begin(pages[:4], 'old')
+    for idx in range(3):
+        old.mark(idx, 'failed')
+    old.lock.close()
+    previous = old_path.read_bytes()
+    requests = []
+
+    async def respond(messages, channel, *, images=()):
+        payload = json.loads(messages[1]['content'])
+        requests.append(payload)
+        i = payload['target_page']['id']
+        name = i + '.html'
+        edits = [dict(path=name, old=files[name], new=f'<main class="new">{i}</main>')]
+        if scenario == 'edit-script':
+            edits.append(dict(path='scripts/site.js', old=SHARED['scripts/site.js'], new='const shared = 2;'))
+        if scenario == 'edit-style':
+            edits.append(dict(path='styles/site.css', old=SHARED['styles/site.css'], new='.shared { color: blue; }'))
+        return json.dumps({'edits': edits})
+
+    async def inspect(*args, **kwargs):
+        return args[6], dict(status='passed', rounds=0)
+
+    monkeypatch.setattr(app.visual_repair, 'check', inspect)
+    monkeypatch.setattr(app, 'chat_with_channel', respond)
+
+    async def run():
+        task = app.start_batch(PID, options, ('https://relay.invalid', 'unused', 'mock', 'responses'), direct=True)
+        return await task
+
+    if scenario == 'recover':
+        asyncio.run(run())
+        assert sorted(p['target_page']['id'] for p in requests) == sorted(TARGETS)
+        assert set(json.loads(plan.read_text())['files']) == {i + '.html' for i in TARGETS}
+    else:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(run())
+        assert not plan.exists()
+        if scenario in SHARED:
+            assert error.value.status_code == 422 and scenario in error.value.detail
+            assert not requests
+        else:
+            assert requests and error.value.status_code == 502
+    for payload in requests:
+        name = payload['target_page']['id'] + '.html'
+        assert payload['target_page']['source_evidence'] == [name]
+        assert payload['available_source_files'] == [name]
+        assert payload['current_source_after_previous_page_stages'] == {name: files[name]}
+        assert [p['page_id'] for p in payload['approved_design_order']] == TARGETS
+        assert [p['title'] for p in payload['all_selected_pages_for_context']['pages']] == titles[:4]
+    assert old_path.read_bytes() == previous and parent_path.read_bytes() == original
+    assert all((root / name).read_text() == text for name, text in files.items())
+
+
+@pytest.mark.parametrize('state', ['sending', 'unknown', 'checking', 'failed', 'queued', 'corrupt', 'changed'])
+def test_parent_failed_cannot_replay_an_uncertain_or_sent_page(tmp_path, state):
+    path = tmp_path / 'generation.json'
+    plan = tmp_path / 'plan.json'
+    pages = [dict(id=i, title=i) for i in TARGETS]
+    parent = generation.Batch(path, plan, app.ImplementationPlanInput())
+    parent.begin(pages, 'parent')
+    for i in range(4):
+        parent.mark(i, 'failed')
+    parent.lock.close()
+
+    def fork(key, selected):
+        options = app.ImplementationPlanInput(previous_batch=parent.id, failed_only=True, page_ids=selected)
+        return generation.Batch(generation.batch_path(tmp_path, key * 32), plan, options,
+                                lock_path=path, source_path=path, batch_id=key * 32)
+
+    first = fork('a', TARGETS[:1])
+    first.begin(pages[:1], 'one')
+    if state == 'corrupt':
+        first.save(dict(first.data, entries=[None]))
+    elif state == 'changed':
+        first.save(dict(first.data, source_snapshot='different'))
+    else:
+        if state in ('sending', 'failed', 'queued'):
+            first.mark(0, 'sending')
+        first.mark(0, state)
+    first.lock.close()
+    if state not in ('corrupt', 'changed'):
+        other = fork('b', TARGETS[1:])
+        other.begin(pages[1:], 'others')
+        other.lock.close()
+    with pytest.raises(HTTPException) as exc:
+        fork('c', TARGETS)
+    assert exc.value.status_code == 409
+    assert not generation.batch_path(tmp_path, 'c' * 32).exists()

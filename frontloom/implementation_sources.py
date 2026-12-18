@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import AbstractSet, Any
 from fastapi import HTTPException
 from . import run_logs
 from .implementation_excerpt import (
@@ -1197,8 +1197,10 @@ def implementation_source_owners(source: dict[str, str], pages: list[dict[str, A
 
 def page_implementation_paths(
     source: dict[str, str], page: dict[str, Any], owners: dict[str, set[str]] | None,
+    *, inventory_paths: AbstractSet[str] | None = None,
 ) -> tuple[str, ...]:
-    missing = page_evidence_paths(page) - source.keys()
+    # Evidence is checked against the inventory, never added to the scoped source.
+    missing = page_evidence_paths(page) - (source.keys() if inventory_paths is None else inventory_paths)
     if missing:
         raise HTTPException(422, f"Required source evidence is unavailable in project inventory: {sorted(missing)}")
     owners = owners or {}
@@ -1231,13 +1233,14 @@ def page_implementation_context_with_spans(
     page: dict[str, Any],
     owners: dict[str, set[str]] | None = None,
     *,
+    inventory_paths: AbstractSet[str] | None = None,
     selected_page_count: int | None = None,
     parse_cache: ExcerptParseCache | None = None,
 ) -> tuple[dict[str, str], dict[str, list[tuple[int, int]]]]:
     """Return (prompt_source, excerpt_spans) with exact verbatim source offsets per file."""
     from .app import implementation_log
 
-    paths = page_implementation_paths(source, page, owners)
+    paths = page_implementation_paths(source, page, owners, inventory_paths=inventory_paths)
     context: dict[str, str] = {}
     excerpt_spans: dict[str, list[tuple[int, int]]] = {}
     html_texts: list[str] = []

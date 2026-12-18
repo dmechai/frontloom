@@ -3765,6 +3765,7 @@ async def logged_implementation_plan(
                 page_source,
                 page,
                 owners,
+                inventory_paths=source_hashes.keys(),
                 selected_page_count=len(pages),
                 parse_cache=parse_cache,
             )
@@ -3804,11 +3805,12 @@ async def logged_implementation_plan(
                 "HTML excerpts may contain <!-- omitted; lines ... --> separators and CSS/JS excerpts may contain /* omitted; lines ... */ separators. Never edit or span these separators. "
                 "Every path must exactly match a supplied source key. For replace edits, copy old verbatim from the supplied source (include surrounding context or optional hint_line if the snippet may repeat)."
             )
+            scoped_evidence = page_evidence_paths(page) & page_source.keys()
             base_messages = [
                 {"role": "system", "content": system},
                 {"role": "user", "content": json.dumps({
                     "target_page": {"id": page["id"], "title": page["title"], "path": page.get("path", ""),
-                                    "source_evidence": sorted(page_evidence_paths(page)),
+                                    "source_evidence": sorted(scoped_evidence),
                                     "functional_brief": page.get("document", ""),
                                     "preservation_rules": page_preservation_rules(project, page),
                                     "approved_page_exceptions": page.get("design_overrides", []),
@@ -3857,7 +3859,7 @@ async def logged_implementation_plan(
                             result,
                             page_source,
                             page["id"],
-                            page_evidence_paths(page),
+                            scoped_evidence,
                             excerpt_spans=excerpt_spans,
                             parse_cache=parse_cache,
                         )
