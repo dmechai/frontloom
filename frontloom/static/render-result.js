@@ -1,4 +1,4 @@
-import {$, ws, tr, node, button, enc} from './core.js?v=137';
+import {$, ws, tr, node, button, enc} from './core.js?v=138';
 
 const severity = ['layout', 'unverified', 'passed'];
 const labels = () => ({layout: tr('布局检查未通过','Layout check failed'),
@@ -137,7 +137,8 @@ function renderCheck(proposal, busy, repair, discard) {
   if (report.stop_reason && /^(缺少允许调整的样式文件，请在原方案中调整范围。|无法在允许的展示范围和预算内修复，请检查模型或调整方案。|本轮无法完整验证，已丢弃修改，请重新检查。|问题重复或其他页面变差，已丢弃本轮修改。)$/.test(report.stop_reason)) area.append(node('p',report.stop_reason));
   if (status === 'unverified') area.append(node('p',tr('未能完成隔离浏览器检查，不能写回或部署。请检查渲染服务后重新生成。','The isolated browser check is incomplete. Check the render service before writing or deploying.')));
   if (status === 'layout') area.append(node('p',tr('本批未写回，预览未切换。请先修复确定性排版问题。','Not written or deployed. Resolve deterministic layout findings first.')));
-  const canRepair = status !== 'unverified' && !proposal.invalid && proposal.token && !pages.some(p => p.status === 'unverified' || list(p.issues).some(i => i.status === 'unverified'));
+  if (report.correction_unknown) area.append(node('p', tr('修复请求超时或中断，结果未知，未自动重发。', 'Repair timed out or was interrupted. Result unknown; not retried.')));
+  const canRepair = !report.correction_unknown && status !== 'unverified' && !proposal.invalid && proposal.token && !pages.some(p => p.status === 'unverified' || list(p.issues).some(i => i.status === 'unverified'));
   for (const page of pages) {
     const detail = node('details','');
     detail.open = page === pages[0] && status !== 'passed';

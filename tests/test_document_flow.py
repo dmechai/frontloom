@@ -262,11 +262,11 @@ def test_docs_controls_and_versions():
     versions = set()
     for file in resources:
         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
-    assert versions == {'137'}
-    assert 'src="/static/app.js?v=137"' in html
-    assert "'./workspace.js?v=137'" in (static / 'app.js').read_text()
+    assert versions == {'138'}
+    assert 'src="/static/app.js?v=138"' in html
+    assert "'./workspace.js?v=138'" in (static / 'app.js').read_text()
     workspace = (static / 'workspace.js').read_text()
-    assert workspace.count("'./delivery.js?v=137'") == 2
+    assert workspace.count("'./delivery.js?v=138'") == 2
     assert html.count('id="openDeployment"') == 1
     assert html.count('>部署并刷新</button>') == 1
     assert 'deploymentDiagnostics' not in html

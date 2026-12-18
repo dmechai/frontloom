@@ -1249,7 +1249,8 @@ class WorkspaceTests(unittest.TestCase):
                 patch.object(module, "send_relay", relay),
                 TestClient(module.app) as client,
             ):
-                with patch.object(module, "IMPLEMENTATION_PAGE_TIMEOUT_SECONDS", 0):
+                self.assertEqual(module.generation.MODEL_CALL_SECONDS, 600)
+                with patch.object(module.generation, 'MODEL_CALL_SECONDS', 0):
                     self.assertEqual(client.post(jobs_url).status_code, 202)
                     for _ in range(100):
                         status = client.get(jobs_url).json()
@@ -1257,19 +1258,30 @@ class WorkspaceTests(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     self.assertEqual(status["status"], "failed", status)
-                    self.assertIn("响应超时", status["detail"])
+                    self.assertEqual(status['pages'][0]['state'], 'failed')
                     relay.assert_not_awaited()
 
-                with patch.object(module, "IMPLEMENTATION_PAGE_TIMEOUT_SECONDS", 0.05):
+                with patch.object(module.generation, 'MODEL_CALL_SECONDS', 0.1):
                     self.assertEqual(client.post(jobs_url, json={'previous_batch': status['batch_id']}).status_code, 202)
+                    observed = []
                     for _ in range(100):
                         status = client.get(jobs_url).json()
-                        if status["status"] != "running":
+                        if status['status'] != 'running':
                             break
+                        if status.get('model_call_id'):
+                            observed.append((status['model_call_id'], status['model_remaining_ms']))
                         time.sleep(0.01)
-                    self.assertEqual(status["status"], "failed", status)
+                    self.assertGreaterEqual(len(observed), 2)
+                    self.assertEqual(len({key for key, _ in observed}), 1)
+                    self.assertLess(observed[-1][1], observed[0][1])
+                    self.assertLessEqual(observed[0][1], 100)
+                    self.assertEqual(status['status'], 'unknown', status)
+                    self.assertEqual(status['pages'][0]['state'], 'unknown')
+                    self.assertIn('未自动重发', status['detail'])
                     self.assertIn("响应超时", status["detail"])
                     relay.assert_awaited_once()
+                    module.implementation_jobs.clear()
+                    self.assertEqual(client.get(jobs_url).json()['status'], 'unknown')
 
                 self.assertEqual(status['reason'], 'result_unknown')
                 self.assertEqual(client.post(jobs_url).status_code, 409)

@@ -21,6 +21,7 @@ def test_no_transport_or_stream_replay_in_generation(monkeypatch, failure):
                                                 ('https://relay.invalid/v1', 'test', 'mock', 'openai')))
         assert caught.value.detail == generation.UNKNOWN
         send.assert_awaited_once()
+        assert send.await_args.args[2] == 600
     finally:
         generation.current.reset(token)
 
@@ -34,6 +35,46 @@ def test_correction_never_switches_protocol_or_replays_without_job(monkeypatch, 
                                             ('https://relay.invalid/v1', 'test', 'mock', 'openai')))
     send.assert_awaited_once()
     assert not generation.no_replay()
+
+
+@pytest.mark.parametrize('heartbeat', [True, False])
+def test_model_total_deadline_closes_stream_without_replay(monkeypatch, heartbeat):
+    activity = []
+    progress = {}
+
+    class HangingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                if not heartbeat:
+                    await asyncio.Event().wait()
+                progress.update(stage=str(len(activity)))
+                activity.append('heartbeat')
+                yield b': keepalive\n\n'
+                await asyncio.sleep(.005)
+
+        async def aclose(self):
+            activity.append('closed')
+
+    async def respond(request):
+        activity.append('POST')
+        return httpx.Response(200, headers={'Content-Type':'text/event-stream'}, stream=HangingStream())
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(app.settings, 'isolate_browser_workspaces', False)
+    monkeypatch.setattr(generation, 'MODEL_CALL_SECONDS', .08)
+
+    async def check():
+        async with asyncio.timeout(1):
+            with pytest.raises(TimeoutError):
+                async with generation.model_call(progress):
+                    await relay.chat_with_channel([{'role':'user', 'content':'test'}],
+                                                  ('https://relay.invalid/v1', 'test', 'mock', 'openai'))
+        assert not generation.no_replay()
+        assert not progress['model_deadlines']
+    asyncio.run(check())
+    assert activity.count('POST') == 1 and activity[-1] == 'closed'
+    assert (activity.count('heartbeat') >= 2) == heartbeat
 
 
 def test_disconnect_after_only_heartbeat():

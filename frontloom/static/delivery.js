@@ -1,12 +1,12 @@
 import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
-  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=137';
-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=137';
-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=137';
+  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=138';
+import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=138';
+import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=138';
 import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
   isCurrentApproval, previewImage, pageDesigns, designVersionName,
-  renderArtifacts} from './design.js?v=137';
-import {reviewBriefVersion} from './review.js?v=137';
+  renderArtifacts} from './design.js?v=138';
+import {reviewBriefVersion} from './review.js?v=138';
 
 const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
 const handoffApproval = page => {
@@ -355,10 +355,10 @@ function implementationPlanError(kind, pageId = ws.implementationGenerationIssue
     write_interrupted: tr('写回结果不明，请逐文件核对后再操作。','Write result uncertain. Check files first.'),
     other_session: tr('其他会话有未结束的写码批次，请回原会话核对。','Check the unfinished batch in the original session.'),
     basis_changed: tr('源码、确认稿、模型或生成范围已变化，未续跑。原进度已保留，请恢复原条件或明确放弃暂存。','Inputs changed. Progress kept. Restore the original inputs or explicitly restart.'),
-    result_unknown: tr('未收到完整响应，上游结果未知。没有自动重发。请先核对用量，再决定是否发起新尝试。','No complete response. Upstream result unknown; no automatic retry. Check usage first.'),
+    result_unknown: tr('未收到完整响应（超时或连接中断），上游结果未知。没有自动重发。请先核对用量，再决定是否发起新尝试。','No complete response. Upstream result unknown; no automatic retry. Check usage first.'),
     storage: tr('无法保存进度，请核对存储空间和权限。','Cannot save progress. Check storage and permissions.'),
     cancelled: tr('本地已停止，不代表上游已撤销。','Stopped locally. Upstream cancellation is not guaranteed.'),
-    unknown: tr('连续多次未能连接到后台服务，任务可能仍在后台运行。请先点击「查询后台任务」确认或恢复；已选范围仍保留。', 'Could not reach the background service after several retries; the task may still be running. Check background task status first. Your selected scope is kept.'),
+    unknown: tr('等待超时或无法连接后台，结果未知，未自动重发。任务可能仍在后台运行。请先点击「查询后台任务」确认或恢复；已选范围仍保留。', 'Status check timed out or lost connection; the task may still be running. Check background task status first. Your selected scope is kept.'),
     material: tr('生成依据已变更或无法访问。请从接入或材料来源重新核对，再重试。', 'An input changed or could not be accessed. Recheck Setup and the input views, then retry.'),
     validation: tr('代码方案未通过校验，请核对源码和确认稿后重新生成。', 'Check the source and approved designs, then regenerate.'),
     model: tr('文本模型未能处理请求，请核对渠道或服务状态。', 'Check the text model channel or service status.'),
@@ -1204,9 +1204,9 @@ $('restoreWriteBack').onclick = async () => {
   } finally { renderHandoff(); }
 };
 
-function implementationJobStatus(id, batchId) {
+function implementationJobStatus(id, batchId, timeout = 15000) {
   const query = batchId ? `?batch_id=${enc(batchId)}` : '';
-  return api(`/implementation/${enc(id)}/jobs${query}`, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+  return api(`/implementation/${enc(id)}/jobs${query}`, {cache: 'no-store', signal: AbortSignal.timeout(timeout)});
 }
 
 const implementationJobError = kind => Object.assign(new Error(), {kind});
@@ -1261,11 +1261,16 @@ const IMPLEMENTATION_POLL_MAX_UNAVAILABLE = 6;
 
 async function waitForImplementation(owner, onProgress, batchId) {
   let unavailable = 0;
-  // Poll as long as the backend reports an active task/heartbeat; never hard-cap total attempts.
+  const callLimit = 600000;
+  const started = Date.now();
+  let completed = 0, batchDeadline, callId, deadline = started + callLimit;
+  const pause = ms => new Promise(resolve => setTimeout(resolve, Math.min(ms, Math.max(0, deadline - Date.now()))));
   while (ws.project === owner) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw implementationJobError('unknown');
     let state;
     try {
-      state = await implementationJobStatus(owner.id, batchId);
+      state = await implementationJobStatus(owner.id, batchId, Math.min(15000, remaining));
     } catch (error) {
       if (ws.project !== owner) return;
       if ([401, 403, 404].includes(error?.status)) throw error;
@@ -1273,19 +1278,34 @@ async function waitForImplementation(owner, onProgress, batchId) {
     }
     if (ws.project !== owner) return;
     if (state?.status === 'ready') return verifyImplementationResult(state.proposal);
-    if (['failed','cancelled','interrupted'].includes(state?.status)) throw failedImplementationJob(state);
+    if (['unknown','failed','cancelled','interrupted'].includes(state?.status)) throw failedImplementationJob(state);
     if (state?.status === 'idle') throw implementationJobError('service');
     if (state?.status === 'running' || state?.status === 'stopping') {
+      // Allow sequential pages, two corrections and local checks, never endless heartbeats.
+      if (!batchDeadline && Number.isSafeInteger(state.total) && state.total > 0) {
+        batchDeadline = started + (state.total + 4) * callLimit;
+      }
+      const now = Date.now();
+      if (state.model_call_id && Number.isFinite(state.model_remaining_ms)) {
+        // One polling interval for the server to publish the terminal checkpoint.
+        const end = now + Math.min(callLimit, Math.max(0, state.model_remaining_ms) + IMPLEMENTATION_POLL_INTERVAL_MS);
+        deadline = state.model_call_id === callId ? Math.min(deadline, end) : end;
+      } else if (callId || state.completed > completed) {
+        deadline = now + callLimit;
+      }
+      completed = Math.max(completed, state.completed || 0);
+      callId = state.model_call_id;
+      deadline = Math.min(deadline, batchDeadline ?? started + 5 * callLimit);
       unavailable = 0;
       onProgress?.(state);
-      await new Promise(resolve => setTimeout(resolve, IMPLEMENTATION_POLL_INTERVAL_MS));
+      await pause(IMPLEMENTATION_POLL_INTERVAL_MS);
       continue;
     }
     unavailable += 1;
     if (unavailable >= IMPLEMENTATION_POLL_MAX_UNAVAILABLE) throw implementationJobError('unknown');
     onProgress?.({status: 'reconnecting', retries: unavailable, maxRetries: IMPLEMENTATION_POLL_MAX_UNAVAILABLE});
     const retryDelay = Math.min(5000, IMPLEMENTATION_POLL_INTERVAL_MS + unavailable * 500);
-    await new Promise(resolve => setTimeout(resolve, retryDelay));
+    await pause(retryDelay);
   }
 }
 
@@ -1314,7 +1334,7 @@ async function restoreImplementation(id, manual = false) {
       notice($('implementationFeedback'), tr('已恢复，请重新生成方案。', 'Restored. Regenerate the proposal.'));
       return;
     }
-    if (result?.batch_id && ['failed','cancelled','interrupted'].includes(result.status)) throw failedImplementationJob(result);
+    if (result?.status === 'unknown' || result?.batch_id && ['failed','cancelled','interrupted'].includes(result.status)) throw failedImplementationJob(result);
     if (['interrupted','legacy_plan','complete','cancelled','write_interrupted'].includes(result?.status)) throw implementationJobError(result.status);
     if (['partial_failure','write_failed'].includes(result?.status)) throw implementationJobError('write_interrupted');
     if (result?.status === 'failed') {
@@ -1389,7 +1409,7 @@ async function repairPage(proposal,page) {
   ws.implementationGenerationIssue = undefined;
   try {
     const result = await withImplementationProgress(tr('正在定向修复…','Repairing selected page…'), async update => {
-      await api(`/implementation/${enc(owner.id)}/repair-page`,json('POST',{token:proposal.token,page_id:page.page_id}),'text');
+      await api(`/implementation/${enc(owner.id)}/repair-page`,{...json('POST',{token:proposal.token,page_id:page.page_id}), signal:AbortSignal.timeout(15000)},'text');
       return waitForImplementation(owner,update);
     });
     if (owner !== ws.project || !result || proposal !== ws.implementation) return;

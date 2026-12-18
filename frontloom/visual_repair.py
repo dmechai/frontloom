@@ -67,7 +67,7 @@ class UnknownCorrection(Exception):
     pass
 
 
-async def repair(files, coverage, targets, channel, workspace, images, reserve=None):
+async def repair(files, coverage, targets, channel, workspace, images, reserve=None, progress=None, budget=None):
     from .app import chat_with_channel
     sources, visible = await asyncio.to_thread(repair_context.excerpts, files, eligible(coverage, files, targets), targets)
     allowed = {pid: list(names) for pid, names in visible.items()}
@@ -86,8 +86,18 @@ sources 仅为异常区域的只读样式和结构摘要，不是完整文件。
         index = next(i for i, page in enumerate(batch.data['pages']) if page['id'] in targets)
         batch.mark(index, 'sending')
     try:
-        with generation.correction_request():
-            raw = await asyncio.wait_for(chat_with_channel(messages, channel, images=tuple(images[i] for i in targets)), 90)
+        # Keep the render budget separate from each bounded model call.
+        loop = asyncio.get_running_loop()
+        if budget:
+            remaining = budget.when() - loop.time()
+            budget.reschedule(None)
+        try:
+            async with generation.model_call(progress if progress is not None else {}):
+                with generation.correction_request():
+                    raw = await chat_with_channel(messages, channel, images=tuple(images[i] for i in targets))
+        finally:
+            if budget:
+                budget.reschedule(loop.time() + remaining)
     except Exception as exc:
         if isinstance(exc, TimeoutError) or getattr(exc, 'status_code', None) in (504, 524):
             raise UnknownCorrection from exc
@@ -153,7 +163,7 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
                             pages=report['pages'], completed=len(report['pages']), history=history[-8:])
             try:
                 candidate = await repair(files, coverage, targets, channel, root == gate.preview.SOURCE, images,
-                                         reserve_correction)
+                                         reserve_correction, progress, budget)
                 if candidate is None:
                     if not page_id:
                         rounds -= 1
@@ -192,7 +202,7 @@ async def check(pid, key, root, project, designs, images, files, coverage, chann
 
     report = previous or gate.unavailable(ids)
     try:
-        async with asyncio.timeout(600):
+        async with asyncio.timeout(600) as budget:
             await run()
     except Exception:
         report = gate.unavailable(ids)

@@ -197,8 +197,12 @@ def test_unknown_repair_request_keeps_deterministic_layout_block(site, monkeypat
                     pages=[dict(page_id='home', entry='index.html', status='layout',
                                 issues=[gate.issue('narrow_primary', 390)])])
     monkeypatch.setattr(gate, 'inspect_batch', AsyncMock(return_value=original))
-    correction = AsyncMock(side_effect=repair.UnknownCorrection())
-    monkeypatch.setattr(repair, 'repair', correction)
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    correction = AsyncMock(side_effect=stalled)
+    monkeypatch.setattr(app, 'chat_with_channel', correction)
+    monkeypatch.setattr(app.generation, 'MODEL_CALL_SECONDS', .05)
 
     files, report = asyncio.run(repair.check(*site))
 

@@ -30,6 +30,8 @@ def code_file(plan):
 def recover_code(plan):
     record = read(code_file(plan))
     status = record.get('status')
+    if status == 'unknown':
+        return {'status': status, 'reason': 'result_unknown'}
     if status in ('failed', 'cancelled', 'complete', 'write_failed', 'partial_failure'):
         return {'status': status}
     if status == 'writing':

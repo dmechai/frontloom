@@ -201,6 +201,31 @@ const validProposal = {
   assert.equal(proposalAfter350.token, 'tok-1');
   assert.equal(progressEvents.length, 350);
 
+  // A stale backend can keep reporting new heartbeats/stages, not extend a model call.
+  const before = clock;
+  let polls = 0;
+  env.api = async (path, opts) => {
+    assert.ok(opts.signal.ms <= 15000);
+    assert.ok(++polls < 305);
+    return {status:'running', alive:true, heartbeat_at:clock, stage:`phase-${polls}`,
+      total:7, completed:0, model_call_id:'same', model_remaining_ms:600000};
+  };
+  await assert.rejects(vm.runInContext('waitForImplementation(ws.project)', env), err => err.kind === 'unknown');
+  assert.equal(clock - before, 600000);
+  const resumed = clock;
+  env.api = async () => ({status:'running', stage:'model_request', model_call_id:'resumed', model_remaining_ms:3000});
+  await assert.rejects(vm.runInContext('waitForImplementation(ws.project)', env), err => err.kind === 'unknown');
+  assert.equal(clock - resumed, 5000);
+  const sequential = clock;
+  env.api = async () => {
+    const elapsed = clock - sequential;
+    if (elapsed >= 700000) return {status:'ready', proposal:validProposal};
+    return {status:'running', total:2, model_call_id:elapsed < 400000 ? 'first' : 'second', model_remaining_ms:600000};
+  };
+  assert.equal((await vm.runInContext('waitForImplementation(ws.project)', env)).token, 'tok-1');
+  env.api = async () => ({status:'unknown', reason:'result_unknown'});
+  await assert.rejects(vm.runInContext('waitForImplementation(ws.project)', env), err => err.kind === 'result_unknown');
+
   // 2. 短暂网络抖动（连续 5 次失败后第 6 次恢复 running 再 ready）不中断、不误报
   let flakyStep = 0;
   const flakyStates = [];

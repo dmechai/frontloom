@@ -173,6 +173,7 @@ async def send_relay(method, url, timeout, validate_destination, raw_transport_e
                             implementation_log('model_stream_opened', **timing)
                         parser = RelayEventText(stream_protocol)
                         async for line in response.aiter_lines():
+                            generation.check_model_deadline()
                             if tracked and timing['first_event_ms'] is None and line.startswith('data:') and line[5:].strip():
                                 timing['first_event_ms'] = round((time.monotonic() - started) * 1000)
                                 implementation_log('model_first_event', **timing)
@@ -350,7 +351,9 @@ async def relay_chat_with_retries(url: str, headers: dict[str, str], payload: di
                 implementation_log("model_request_started", retry_count=attempt)
             stream_protocol = protocol
 
-            response = await relay_request("POST", url, 240, headers=headers, json=payload, check_status=False,
+            generation.check_model_deadline()
+            timeout = generation.MODEL_CALL_SECONDS if generation.no_replay() else 240
+            response = await relay_request("POST", url, timeout, headers=headers, json=payload, check_status=False,
                                            raw_transport_errors=True, stream_protocol=stream_protocol)
             if implementation_task_context.get():
                 implementation_log("model_http_response", http_status=response.status_code, retry_count=attempt)

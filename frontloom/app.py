@@ -3565,7 +3565,6 @@ implementation_lock = Lock()
 implementation_progress: dict[Path, dict[str, Any]] = {}
 
 
-IMPLEMENTATION_PAGE_TIMEOUT_SECONDS = 480
 PLAN_GENERATION_CONCURRENCY = 3
 
 
@@ -3833,15 +3832,12 @@ async def logged_implementation_plan(
             page_changes = None
             page_coverage = None
             page_edits = None
-            model_deadline = asyncio.get_running_loop().time() + IMPLEMENTATION_PAGE_TIMEOUT_SECONDS
             for attempt in range(2 if auto_repair else 1):
                 implementation_attempt.set(attempt + 1)
                 with run_span('代码生成', project_id, 'page_attempt', model=text_channel[2], prompt=messages,
                               page_id=page['id'], attempt=attempt + 1, reference_path=design['filename']) as unit:
                     try:
-                        async with asyncio.timeout_at(model_deadline):
-                            if asyncio.get_running_loop().time() >= model_deadline:
-                                raise TimeoutError
+                        async with generation.model_call(implementation_progress[key]):
                             correcting = rebasing or attempt > 0
                             if correcting and not reserve_correction():
                                 raise HTTPException(502, f"页面「{page['title']}」的自动纠正已关闭或额度已用尽，未写入任何文件。")
@@ -3849,11 +3845,11 @@ async def logged_implementation_plan(
                                 batch.mark(index, 'sending')
                             with generation.correction_request() if correcting else nullcontext():
                                 result = await chat_with_channel(messages, text_channel, images=(page_images[page['id']],))
-                            if batch:
-                                batch.mark(index, 'checking')
+                        if batch:
+                            batch.mark(index, 'checking')
                     except TimeoutError as exc:
                         implementation_log("model_deadline_exceeded", elapsed_ms=round((time.monotonic() - page_started) * 1000))
-                        raise HTTPException(504, f"页面「{page['title']}」的文本模型响应超时。请重试，或在模型设置中换用响应更快的模型。") from exc
+                        raise HTTPException(504, generation.UNKNOWN) from exc
                     if unit is not None:
                         unit['response'] = result
                     try:
@@ -4386,6 +4382,8 @@ async def run_implementation_job(
                 'detail': '发现高风险布局、越界样式或功能锚点变更，请调整方案后重新生成。',
                 'source_state': 'unchanged', 'preview_state': 'unchanged'}
     except HTTPException as exc:
+        if exc.detail == generation.UNKNOWN:
+            return {'status': 'unknown', 'reason': 'result_unknown', 'detail': generation.UNKNOWN}
         logging.getLogger(__name__).warning("Implementation generation failed: project=%s http_status=%d", project_id, exc.status_code)
         detail = str(exc.detail)
         batch = generation.current.get()
@@ -4635,6 +4633,11 @@ async def implementation_job_status(project_id: str, batch_id: str | None = None
         saved = {}
     state = {**saved, **(progress or {"status": "running"})}
     state.setdefault("status", "running")
+    deadlines = state.pop('model_deadlines', {})
+    if deadlines:
+        call_id = min(deadlines, key=deadlines.get)
+        state.update(model_call_id=call_id, model_remaining_ms=max(0, round(
+            (deadlines[call_id] - asyncio.get_running_loop().time()) * 1000)))
     state["alive"] = True
     state["heartbeat_at"] = datetime.now(timezone.utc).isoformat()
     return state
@@ -4666,7 +4669,7 @@ def logged_apply(project_id, payload, row):
         raise HTTPException(409, 'Source changed since the proposal was generated. Generate a new proposal.')
     with implementation_lock, project_storage.write_lock():
         if (has_active_implementation_job(project_id) or
-                job_history.read(job_history.code_file(plan_path)).get('status') in ('cancelled', 'running', 'failed')):
+                job_history.read(job_history.code_file(plan_path)).get('status') in ('cancelled', 'running', 'failed', 'unknown')):
             raise HTTPException(409, '方案正在检查或已停止，不能写回。')
         project, root, designs = load_implementation_scope()
         if project != initial or source_metadata(root, strong=True)[0] != checked[0]:

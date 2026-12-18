@@ -1,7 +1,8 @@
 """写码批次：单工作区项目独占，按实际提交顺序保存已校验编辑。"""
+import asyncio
 import fcntl
 import json
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from time import time
@@ -26,8 +27,39 @@ def correction_request():
         correcting.reset(token)
 
 
+MODEL_CALL_SECONDS = 600
+model_deadline = ContextVar('implementation_model_deadline', default=None)
+
+
+def check_model_deadline():
+    deadline = model_deadline.get()
+    if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+        raise TimeoutError
+
+
+@asynccontextmanager
+async def model_call(progress):
+    # One clock for the entire call, including DNS, protocol negotiation and SSE.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + MODEL_CALL_SECONDS
+    if deadline <= loop.time():
+        raise HTTPException(503, '写码等待时间已用尽，未发送请求。')
+    calls = progress.setdefault('model_deadlines', {})
+    call_id = uuid4().hex
+    calls[call_id] = deadline
+    token = model_deadline.set(deadline)
+    try:
+        async with asyncio.timeout_at(deadline):
+            yield
+            # Also reject a late return from buffered reads without a scheduling point.
+            check_model_deadline()
+    finally:
+        model_deadline.reset(token)
+        calls.pop(call_id)
+
+
 def no_replay():
-    return correcting.get() or current.get() is not None
+    return model_deadline.get() is not None or correcting.get() or current.get() is not None
 
 
 def corrections_used(record):
@@ -112,6 +144,8 @@ def status(path, plan, *, lock_path=None, batch_id=None):
         return {}
     record = job_history.read(job_history.code_file(plan))
     active = busy(lock_path or path) and index.get('id') == data.get('id')
+    if not active and any(p['state'] == 'unknown' for p in data['pages']):
+        return {'status': 'unknown', **public(data, False)}
     if record.get('id') != data['id']:
         if batch_id is not None:
             return {'status': 'failed', **public(data, False)}
@@ -119,7 +153,7 @@ def status(path, plan, *, lock_path=None, batch_id=None):
         return {'status': 'running' if active else 'interrupted', **public(data, active)}
     if record.get('status') == 'ready':
         return {'status': 'ready', **public(data, active)}
-    if record.get('status') not in ('running', 'failed', 'cancelled', 'ready'):
+    if record.get('status') not in ('running', 'failed', 'unknown', 'cancelled', 'ready'):
         return {}
     state = record['status']
     if state == 'running' and not active:
@@ -276,6 +310,8 @@ class Batch:
             result = ({'status': 'cancelled'} if task.cancelled() else {'status': 'failed'}
                       if task.exception() else task.result())
             state = result.get('status', 'ready')
+            if state == 'failed' and any(page['state'] == 'unknown' for page in self.data['pages']):
+                state = 'unknown'
             if state == 'ready':
                 if not self.data.get('parent_batch'):
                     self.path.unlink(missing_ok=True)
