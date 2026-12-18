@@ -5,7 +5,7 @@ import json
 from hashlib import sha256
 from typing import Any
 from .inventory_identity import discovered_pages, merge_discovered_pages, page_identity
-from . import brief_material, project_storage
+from . import brief_material
 from fastapi import HTTPException
 
 
@@ -154,23 +154,13 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str, page_ids=()
     analysis = project.get("analysis", {})
     scope_instruction = f"Focused page redesign only: {analysis.get('target_page', '')}. Do not redesign other screens; preserve their shared visual language." if analysis.get("scope") == "single" else ""
     design_system = analysis.get("design_system", {})
-    by_id = {p['id']: p for p in project['pages']}
-    modules = [by_id[key] for key in dict.fromkeys([page_id, *page_ids]) if key in by_id]
     shared = brief_material.compact_rules(analysis, page, project['pages'])
-    briefs = []
-    for module in modules:
-        excerpt = brief_material.visual_excerpt(module.get('document', ''), 6800 // len(modules))
-        briefs.append(module['title'] + '\n' + excerpt)
-        if page_ids and module.get('design_notes') and module['design_notes'] != notes:
-            briefs.append(module['design_notes'])
-        if module is not page:
-            briefs.append(json.dumps(page_preservation_rules(project, module), ensure_ascii=False))
-    functional = '\n'.join(briefs)
-    approved_page_context = [
-        {"page": other.get('title', ''), "design_notes": project_storage.notes(item, other)[:700]}
-        for item in project.get("artifacts", []) if item.get("approved") and item.get("page_id") != page_id
-        for other in project.get('pages', []) if other.get('id') == item.get('page_id')
-    ]
+    facts = {
+        key: page[key]
+        for key in ('features', 'interactions', 'states', 'flows', 'navigation', 'evidence', 'evidence_refs')
+        if page.get(key)
+    }
+    functional = page['title'] + '\n' + brief_material.visual_excerpt(page.get('document', ''), 6800)
     source_backed = project.get("source_mode") != "scratch"
     source_structure_instruction = (
         "SOURCE-BACKED REDESIGN (hard constraint): this is an upgrade of the existing product, not a new product concept. "
@@ -192,9 +182,10 @@ def design_prompt(project: dict[str, Any], page_id: str, notes: str, page_ids=()
         f"Approved page-specific exceptions to the shared contract: {json.dumps(page.get('design_overrides', []), ensure_ascii=False)}",
         f"Creative freedom (areas open to redesign):\n{analysis.get('creative_freedom', '')}",
         _token_constraints(design_system) if isinstance(design_system, dict) else "",
-        "HARD CONSTRAINT: the shared contract governs all cross-page shared navigation, button, color-token and typography systems. SOFT CONSTRAINT: page-specific composition follows the page brief. Detect and report any contradiction; never silently override either source. Strictness adjusts reporting only, not the shared-contract precedence.",
+        "HARD CONSTRAINT: the shared contract governs all cross-page shared navigation, button, color-token and typography systems. SOFT CONSTRAINT: page-specific composition follows the page brief. Keep this as direct generation guidance; do not use a model review or pass/fail screen after generation.",
         f"Shared product context:\n{json.dumps({'product_brief': analysis.get('product_brief', ''), 'design_system': design_system}, ensure_ascii=False)}" if analysis.get("product_brief") or design_system else "",
-        f"Other approved page concepts for consistency only:\n{json.dumps(approved_page_context, ensure_ascii=False)}" if approved_page_context else "",
+        "SOURCE FACTS (use exact values and wording; do not invent, alter, translate, or substitute facts):\n" + json.dumps(facts, ensure_ascii=False) if facts else "",
+        "Treat this as generation guidance, not a review gate: keep visible facts and navigation grounded in the target page evidence; do not add unsupported links, routes, controls, or page content.",
         notes,
     ]))
 

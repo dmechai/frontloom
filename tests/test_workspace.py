@@ -567,14 +567,17 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(saved["analysis"]["target_page"], "account settings")
                 saved["analysis"]["design_brief"] = "Shared design rules: consistent green palette, navigation, and responsive layout."
                 saved["pages"][0]["document"] = "Account profile details."
+                saved["pages"][0]["features"] = ["保持 4.2 公里原值"]
                 saved["pages"].append({"id": "other", "title": "Home", "path": "/home", "document": "Overview."})
                 saved["artifacts"] = [{"id": "approved-home", "page_id": "other", "approved": True, "prompt": "Use blue accents and compact cards."}]
                 prompt = module.design_prompt(saved, saved["pages"][0]["id"], "")
                 self.assertIn("A customer portal.", prompt)
                 self.assertIn("Shared design rules", prompt)
                 self.assertIn("green", prompt)
-                self.assertIn("Home", prompt)
-                self.assertIn("Use blue accents", prompt)
+                self.assertIn("保持 4.2 公里原值", prompt)
+                self.assertNotIn("Overview.", prompt)
+                self.assertNotIn("Home", prompt)
+                self.assertNotIn("Use blue accents", prompt)
                 mock_chat.reset_mock()
                 inventory['pages'] = []
                 full = client.post("/api/analyze", json={"project_id": project_id, "scope": "full"})

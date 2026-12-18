@@ -140,14 +140,17 @@ def test_history_and_failed_refresh():
 
 
 def test_visual_prompt_and_final_limit(monkeypatch):
-    pages = [dict(id=x, title=x, document='文档' + x, design_notes='备注' + x) for x in ['a', 'b']]
+    pages = [dict(id=x, title=x, document='文档' + x, design_notes='备注' + x,
+                  features=['事实' + x], navigation=['/route-' + x]) for x in ['a', 'b']]
     project = dict(pages=pages, analysis={'design_brief': '按钮使用蓝色。\n' * 2000})
     monkeypatch.setattr(app, 'project_record', lambda _: project)
     payload = app.GenerateInput(project_id='p', page_id='a', page_ids=['a', 'b'], prompt='画一屏')
     prompt = app.design_request(payload)[0]
     assert len(prompt.encode()) < 15000
-    for p in pages:
-        assert prompt.count(p['document']) == prompt.count(p['design_notes']) == 1
+    assert prompt.count('文档a') == 1
+    assert '文档b' not in prompt and '备注a' not in prompt and '备注b' not in prompt
+    assert '事实a' in prompt and '/route-a' in prompt
+    assert '事实b' not in prompt and '/route-b' not in prompt
     payload.prompt = '字' * 31999
     with pytest.raises(app.HTTPException, match='32000'):
         app.design_request(payload)
