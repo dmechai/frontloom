@@ -1,9 +1,9 @@
 import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
-  button, run, views} from './core.js?v=134';
+  button, run, views} from './core.js?v=135';
 import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=134';
-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=134';
+  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=135';
+import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=135';
 
 function renderDesignTargets() {
   const picker = $('designTarget');

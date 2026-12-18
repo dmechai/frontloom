@@ -466,6 +466,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (mutationRequests.length || failedResponses.length) throw new Error(`Review sent a mutation or failed request: ${JSON.stringify({mutationRequests, failedResponses})}`);
     if (browserErrors.length || consoleErrors.length) throw new Error(`Browser errors: ${JSON.stringify({browserErrors, consoleErrors})}`);
+
+    project = {
+      id: 'shared-brief-old-failure', name: '旧失败无材料', source_mode: 'scratch', path: '',
+      pages: Array.from({length: 7}, (_, index) => ({
+        id: `old-page-${index + 1}`, title: `旧失败页面${index + 1}`, selected: true,
+        document: `# 页面差异 ${index + 1}`,
+      })), artifacts: [], analysis: {
+        scope_version: 'old-scope', design_brief: '', design_brief_status: 'failed',
+        summary: ['供手动编写时核对的现有盘点分析'],
+      },
+    };
+    renderWorkspace();
+    const failure = $('sharedBriefAutoFailure');
+    const failureText = $('sharedBriefAutoFailureText').textContent;
+    const failureAction = $('retrySharedBriefAutoFailure');
+    if (failure.hidden || failureText.includes('请重试生成') || failureText.includes('retry to generate')) {
+      throw new Error('Old failure without recovery must not instruct the user to regenerate.');
+    }
+    if (!failureText.includes('现有盘点分析') || !failureText.includes('页面差异') || !failureText.includes('必需冲突') || !failureText.includes('不要重试生成')) {
+      throw new Error(`The manual route must preserve distinctions and unresolved conflicts: ${failureText}`);
+    }
+    if (!failureAction.textContent.includes('手动填写')) throw new Error('The failure action must offer manual entry from analysis.');
+    failureAction.click();
+    if ($('sharedDesignBrief').closest('[hidden]') || document.activeElement !== $('sharedDesignBrief')) {
+      throw new Error('The manual action did not open and focus the shared direction editor.');
+    }
+    if (mutationRequests.length || failedResponses.length) throw new Error(`Manual recovery sent a mutation: ${JSON.stringify({mutationRequests, failedResponses})}`);
+    if (browserErrors.length || consoleErrors.length) throw new Error(`Browser errors: ${JSON.stringify({browserErrors, consoleErrors})}`);
+    if (document.documentElement.scrollWidth > window.innerWidth + 1) throw new Error(`Horizontal overflow at ${window.innerWidth}px after manual recovery.`);
     result.textContent = 'PASS';
   } catch (error) {
     result.textContent = `FAIL: ${error.stack || error}`;

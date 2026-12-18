@@ -1,10 +1,10 @@
-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=134';
+import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=135';
 import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=134';
+  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=135';
 
 const inventoryBriefNotices = new Map();
 
@@ -1351,9 +1351,19 @@ function renderSharedDesignBrief() {
   const failureNotice = $('sharedBriefAutoFailure');
   failureNotice.hidden = !briefAutoFailed;
   if (briefAutoFailed) {
-    $('sharedBriefAutoFailureText').textContent = saved.trim()
-      ? tr('盘点已完成，但新版设计总纲自动生成失败。当前旧总纲仍会继续用于设计与生图；重试可按最新盘点结果更新。', 'Inventory completed, but automatic brief generation failed. The existing brief remains active for design and image generation; retry to update it from the latest inventory.')
-      : tr('盘点已完成，但设计总纲自动生成失败。目前没有可供设计与生图使用的总纲；请重试生成。', 'Inventory completed, but automatic brief generation failed. No shared brief is available for design or image generation; retry to generate one.');
+    const failureText = $('sharedBriefAutoFailureText');
+    const failureAction = $('retrySharedBriefAutoFailure');
+    if (saved.trim()) {
+      failureText.textContent = tr('盘点已完成，但新版设计总纲自动生成失败。当前旧总纲仍会继续用于设计与生图；可稍后在下方核对后再决定是否用 AI 更新。', 'Inventory completed, but the updated shared brief could not be generated. The existing brief remains active; review it below before deciding whether to update it with AI.');
+      failureAction.textContent = tr('查看现有共享方向', 'Review current shared direction');
+    } else {
+      failureText.textContent = tr('盘点已完成，但共享方向自动生成失败。可依据现有盘点分析，手动填写已核实的共同规则；请保留页面差异，必需冲突保持未决，不自动裁决。不要重试生成。', 'Inventory completed, but automatic shared-direction generation failed. Use the existing inventory analysis to manually enter verified shared rules. Preserve page-specific differences and leave required conflicts unresolved; do not decide them automatically or retry generation.');
+      failureAction.textContent = tr('依据分析手动填写', 'Write manually from analysis');
+    }
+    failureAction.onclick = () => {
+      updateBriefsDocumentView('shared', true);
+      $('sharedDesignBrief').focus();
+    };
   }
   $('draftSharedDesignBrief').textContent = ws.sharedBriefBusy === 'draft' ? tr('正在生成…', 'Generating…')
     : saved.trim() ? tr('AI 精修共享方向', 'Refine shared direction') : tr('AI 生成共享方向并保存', 'Generate and save with AI');

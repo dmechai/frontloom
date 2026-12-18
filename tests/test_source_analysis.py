@@ -1436,6 +1436,9 @@ def test_shared_markdown_retains_successful_fragment_when_peer_batch_fails():
         asyncio.run(markdown(run, 'shared_brief', 'write', context, require_merge=True))
     fragments = blocked.value.fragments
     assert len(fragments) == 1
+    assert isinstance(blocked.value.__cause__, HTTPException)
+    assert blocked.value.__cause__.status_code == 422
+    assert blocked.value.__cause__.detail == 'synthetic batch block'
     assert 'Verified material survives.' in fragments[0]['content']
     assert fragments[0]['source_fields']
 
@@ -1453,6 +1456,9 @@ def test_shared_markdown_retains_successful_fragment_when_peer_returns_empty():
         asyncio.run(markdown(run, 'shared_brief', 'write', context, require_merge=True))
     fragments = blocked.value.fragments
     assert len(fragments) == 1
+    assert isinstance(blocked.value.__cause__, HTTPException)
+    assert blocked.value.__cause__.status_code == 502
+    assert blocked.value.__cause__.detail == '本批没有收到有效模型正文。'
     assert 'Valid fragment.' in fragments[0]['content']
     assert fragments[0]['source_fields']
 
