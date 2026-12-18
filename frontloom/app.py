@@ -173,7 +173,8 @@ async def scope_browser_workspace(request: Request, call_next):
     cookie = request.cookies.get("frontloom_workspace", "")
     workspace = cookie if re.fullmatch(r"[a-f0-9]{64}", cookie) else secrets.token_hex(32)
     is_api = request.url.path.startswith("/api/")
-    token = browser_workspace.set(workspace) if is_api or deployment.preview.configured() else None
+    from . import static_preview
+    token = browser_workspace.set(workspace) if is_api or deployment.preview.configured() or static_preview.configured() else None
     try:
         response = await call_next(request)
         if session_id != session_cookie:
@@ -336,6 +337,19 @@ class ArtifactLinkInput(BaseModel):
 
 
 app.post("/api/models/{capability}")(list_models)
+
+
+@app.get('/preview/{project_id}', include_in_schema=False)
+@app.get('/preview/{project_id}/', include_in_schema=False)
+def isolated_static_preview(project_id: str):
+    from . import static_preview
+    return static_preview.open_project(project_id)
+
+
+@app.get('/preview-content/{project_id}/{job}/{path:path}', include_in_schema=False)
+def isolated_static_asset(project_id: str, job: str, path: str, request: Request):
+    from . import static_preview
+    return static_preview.current_asset(project_id, job, path, request)
 
 
 @app.get("/")

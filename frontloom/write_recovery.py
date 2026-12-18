@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import project_storage, preview_deployment as preview, job_history
+from . import project_storage, preview_deployment as preview, static_preview, job_history
 from .implementation_sources import implementation_file
 
 
@@ -36,7 +36,22 @@ def delivery_state(pid):
         state['source_state'] = 'partial_failure'
     elif task and state['source_state'] in ('written', 'restoring'):
         state['can_restore_source'] = backup_path(key, task).is_file()
-    if (preview.configured() and preview.workspace_key() and project.get('path') == str(preview.SOURCE)
+    root = Path(project['path']) if project.get('path') else None
+    if root is not None and static_preview.configured(root) and static_preview.workspace_key() and project.get('source_mode', 'server') == 'server':
+        current = static_preview.load_state(pid)
+        state['preview_state'] = 'unchanged'
+        if current.get('project') == pid:
+            if current.get('error') == 'restored':
+                state['preview_state'] = 'restored'
+            elif current.get('status') == 'succeeded' and current.get('active'):
+                identity = receipt.get('pre_restore_identity') if state['source_state'] in ('restored', 'restoring') else static_preview.fingerprint(receipt)
+                state['preview_state'] = 'switched' if identity and current.get('receipt') == identity else 'previous'
+            state['active'] = current.get('active')
+            state['can_restore_preview'] = bool(current.get('active') and current.get('status') == 'succeeded'
+                                                and re.fullmatch(r'[a-f0-9]{32}', current.get('previous') or '')
+                                                and isinstance(current.get('previous_files'), list)
+                                                and current.get('previous_entry') in current.get('previous_files', []))
+    elif (preview.configured() and preview.workspace_key() and root == preview.SOURCE
             and project.get('source_mode', 'server') == 'server'):
         current = preview.state()
         state['preview_state'] = 'unchanged'
@@ -103,7 +118,46 @@ def restore_preview(pid, active):
     from . import app
     with app.implementation_lock, project_storage.write_lock():
         project = app.project_record(pid)
-        if (not preview.configured() or not preview.workspace_key() or app.project_path(pid) != preview.SOURCE
+        root = app.project_path(pid)
+        if static_preview.configured(root):
+            current = static_preview.load_state(pid)
+            previous = current.get('previous')
+            if (not static_preview.workspace_key() or not project.get('writable')
+                    or project.get('source_mode', 'server') != 'server'
+                    or current.get('status') != 'succeeded' or current.get('project') != pid
+                    or not re.fullmatch(r'[a-f0-9]{32}', active or '') or current.get('active') != active
+                    or not re.fullmatch(r'[a-f0-9]{32}', previous or '')):
+                raise HTTPException(409, '独立预览版本已变化、没有可用上版或当前项目不匹配。')
+
+            def complete(version, names):
+                if not isinstance(names, list) or not names:
+                    return False
+                folder = static_preview.project_dir(pid) / version
+                try:
+                    files = [item for item in folder.rglob('*') if item.is_file()]
+                    if any(item.is_symlink() for item in folder.rglob('*')):
+                        return False
+                    actual = {item.relative_to(folder).as_posix() for item in files}
+                    return actual == set(names) and all(
+                        not name.startswith('/') and all(part not in ('', '.', '..') for part in name.split('/'))
+                        for name in names)
+                except OSError:
+                    return False
+
+            if (not complete(active, current.get('files'))
+                    or not complete(previous, current.get('previous_files'))
+                    or current.get('previous_entry') not in current.get('previous_files', [])):
+                raise HTTPException(409, '独立预览当前版或上版文件不完整，未切换。')
+            current.update(active=previous, previous=None, entry=current['previous_entry'],
+                           files=current['previous_files'], status='failed', error='restored')
+            for name in ('previous_entry', 'previous_files', 'candidate_entry', 'candidate_files'):
+                current.pop(name, None)
+            try:
+                project_storage.atomic_text(static_preview.project_dir(pid) / 'state.json', json.dumps(current))
+            except OSError as exc:
+                raise HTTPException(503, '独立预览指针暂不可写，版本未切换。') from exc
+            return {'source_state': 'unchanged', 'preview_state': 'restored', 'active': previous}
+        if (not preview.configured() or not preview.workspace_key() or root != preview.SOURCE
                 or not project.get('writable') or project.get('source_mode', 'server') != 'server'):
             raise HTTPException(403, '当前项目不支持预览回退。')
         state = preview.state()

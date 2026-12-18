@@ -116,6 +116,19 @@ def test_other_workspace_and_project_publish_to_separate_state(site, monkeypatch
     assert client.get('/api/deployments/' + job).status_code == 404
 
 
+def test_legacy_workbench_preview_coexists_with_static_recipe_mapping(site, monkeypatch):
+    client, root, pid, _, _ = site
+    static_root = root.parent / 'independent-static'
+    monkeypatch.setattr(app.settings, 'deployment_projects',
+                        f'{root}={preview.RECIPE}:{static_root}=frontloom-static-8795')
+    payload = write(site)
+    job = client.post(f'/api/implementation/{pid}/deploy', json=payload).json()['job']
+    assert client.get(f'/api/deployments/{job}').json()['status'] == 'succeeded'
+    assert '?v=' + job in client.get('/').text
+    assert job not in client.get('/?workbench=1').text
+    assert 'preview-only' in client.get('/static/style.css?v=' + job).text
+
+
 def test_failed_publish_reports_reason_and_retains_previous_release(site):
     client, _, pid, _, _ = site
     url = f'/api/implementation/{pid}/deploy'

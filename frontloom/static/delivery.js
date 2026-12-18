@@ -954,7 +954,8 @@ function renderHandoff() {
   implementationText('deliveryTaskState', $('writeHeaderTask').textContent);
   const info = ws.project?.deployment || {};
   const receipt = ws.implementationReceipt;
-  const preview = info.target === '8795';
+  const preview = info.target === '8795' || info.target === '8795-static';
+  const legacyPreview = info.target === '8795';
   const local = ws.project?.source_mode && ws.project.source_mode !== 'server';
   const busy = Boolean(ws.deploymentJob);
   const done = info.status === 'succeeded';
@@ -962,12 +963,13 @@ function renderHandoff() {
   renderDelivery(proposal, receipt, local);
   const state = currentDelivery();
   const check = receipt?.render_check;
-  const verified = verdict(check) === 'passed' || (['minor','review'].includes(verdict(check)) && check.accepted_version === check.version);
+  const verified = verdict(check) === 'passed' || verdict(check) === 'minor' ||
+    (verdict(check) === 'review' && check.accepted_version === check.version);
   const ready = !local && !proposal && ws.implementationGenerationIssue?.id !== ws.project?.id && !ws.implementationBusy && !ws.implementationRecoveryEnabled && !ws.deliveryOperation &&
     verified && receipt.source_state === 'written' && !receipt.preview_review && !info.review &&
     (!state || (state.task_id === receipt.task_id && state.source_state === 'written')) && receipt.deployment_token &&
-    (info.enabled || info.reason === 'worker_unavailable') && (!preview || receipt.preview_hashes);
-  const target = preview ? '/' : info.preview_url;
+    (info.enabled || info.reason === 'worker_unavailable') && (!legacyPreview || receipt.preview_hashes);
+  const target = legacyPreview ? '/' : info.preview_url;
   const message = !ws.project ? ''
     : local ? tr('上传脚本仅用于分析。请导出设计资料，在本机项目中实现并发布。', 'Uploads are for analysis only. Export the design and publish locally.')
     : busy ? tr('正在切换并安全收尾，请勿关闭页面。', 'Finishing deployment safely…')
@@ -979,8 +981,9 @@ function renderHandoff() {
     : info.reason === 'worker_unavailable' ? tr('部署服务未就绪，请恢复服务后重试。', 'Deployment service unavailable. Restore it and retry.')
     : info.reason === 'readonly' ? tr('请恢复项目读写连接后重试。', 'Restore write access and retry.')
     : receipt?.preview_unsupported ? tr('仅支持预览前端静态文件，请在目标项目手动验证。', 'Only frontend assets are supported. Verify in the target project.')
-    : ready ? preview ? tr('将更新当前工作区的预览首页。', 'Updates this workspace’s preview.')
-      : tr('将部署到已连接的目标服务器。', 'Deploys to the connected server.')
+    : ready ? legacyPreview ? tr('将更新当前工作区的预览首页。', 'Updates this workspace’s preview.')
+      : info.target === '8795-static' ? tr('将更新此独立静态项目的预览。', 'Updates this isolated static project preview.')
+        : tr('将部署到已连接的目标服务器。', 'Deploys to the connected server.')
     : receipt && (preview || info.enabled) ? tr('旧回执缺少校验记录，请在目标项目核验改动或重新生成并写回。', 'Missing verification data. Verify the source or generate and write again.')
     : info.enabled ? tr('写回源码后即可部署。', 'Deploy after writing changes.')
     : tr('当前环境未启用在线部署，请在目标项目中验证或手动发布。', 'Online deployment is disabled. Publish manually.');
@@ -1591,7 +1594,7 @@ $('deployImplementation').onclick = async () => {
   if (!info || !receipt || ws.deploymentJob || $('deployImplementation').disabled) return;
   const request = ws.deploymentJob = {};
   const current = () => ws.deploymentJob === request && ws.project === project && ws.implementationReceipt === receipt;
-  const preview = info.target === '8795';
+  const preview = info.target === '8795' || info.target === '8795-static';
   const path = `/implementation/${enc(project.id)}`;
   renderHandoff();
   try {

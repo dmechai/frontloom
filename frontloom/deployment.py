@@ -55,8 +55,11 @@ def deployment_recipe(root: Path) -> str | None:
 
 def deployment_status_info(root: Path | None, project_id=None, project=None) -> dict[str, object]:
     from .app import settings
+    from . import static_preview
 
-    if preview.RECIPE in settings.deployment_projects:
+    if root is not None and deployment_recipe(root) == static_preview.RECIPE:
+        return static_preview.info(root, project_id, project or {})
+    if root is not None and deployment_recipe(root) == preview.RECIPE:
         return preview.info(root, project_id, project or {})
 
     if not settings.deployment_projects.strip():
@@ -76,7 +79,13 @@ def deployment_status_info(root: Path | None, project_id=None, project=None) -> 
 
 def issue_token(root: Path, receipt: dict, project_id=None, project=None, changes=None) -> None:
     info = deployment_status_info(root, project_id, project)
-    if info.get('target') == '8795':
+    from . import static_preview
+    if deployment_recipe(root) == static_preview.RECIPE:
+        try:
+            static_preview.bind(root, receipt, project_id, changes)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(422, '静态项目文件清单未能安全核验，写回将恢复。') from exc
+    elif deployment_recipe(root) == preview.RECIPE:
         # 回执绑定写回时的内容；发布目录暂不可用时仍保留校验，发布时复查权限和目录。
         from .app import writable_root
         if project.get('writable') and writable_root(root) and changes:
@@ -111,15 +120,26 @@ def confirm_preview(project_id: str, payload: ReviewConfirmation) -> dict:
 def request_deployment(project_id: str, payload: ApplyImplementationInput) -> dict[str, str]:
     from .app import implementation_lock, project_path, project_record, settings
 
-    if preview.RECIPE in settings.deployment_projects:
+    project = project_record(project_id)
+    configured_root = Path(project['path']) if project.get('path') else None
+    from . import static_preview
+    if configured_root is not None and deployment_recipe(configured_root) == static_preview.RECIPE:
         with implementation_lock, project_storage.write_lock():
             project = project_record(project_id)
+            root = project_path(project_id)
             receipt = project.get('write_receipt') or {}
-            if not payload.token or receipt.get('deployment_token') != payload.token:
+            if deployment_recipe(root) != static_preview.RECIPE or not payload.token or receipt.get('deployment_token') != payload.token:
                 raise HTTPException(403, '需要本项目当前写回回执的部署凭据。')
-            return preview.publish(project_path(project_id), project_id, project)
+            return static_preview.publish(root, project_id, project)
+    if configured_root is not None and deployment_recipe(configured_root) == preview.RECIPE:
+        with implementation_lock, project_storage.write_lock():
+            project = project_record(project_id)
+            root = project_path(project_id)
+            receipt = project.get('write_receipt') or {}
+            if deployment_recipe(root) != preview.RECIPE or not payload.token or receipt.get('deployment_token') != payload.token:
+                raise HTTPException(403, '需要本项目当前写回回执的部署凭据。')
+            return preview.publish(root, project_id, project)
 
-    project = project_record(project_id)
     receipt = project.get('write_receipt') or {}
     if receipt.get('files'):
         from .visual_gate import authorize_release
@@ -153,7 +173,13 @@ def deployment_status(job: str) -> dict[str, str]:
 
     if not settings.deployment_projects or not re.fullmatch(r"[0-9a-f]{32}", job):
         raise HTTPException(404, "Deployment not found.")
-    if preview.RECIPE in settings.deployment_projects:
+    from . import static_preview
+    try:
+        return static_preview.status(job)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+    if any(entry.partition('=')[2] == preview.RECIPE for entry in settings.deployment_projects.split(':')):
         return preview.status(job)
     try:
         return {"status": (settings.deployment_queue / job).read_text(encoding="ascii").strip()}

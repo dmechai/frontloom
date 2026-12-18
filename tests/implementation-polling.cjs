@@ -406,7 +406,15 @@ const validProposal = {
   assert.match($('implementationDeployStatus').textContent, /分析/);
   project.source_mode = 'server';
 
-  project.deployment.target = '8795';
+  ws.implementationReceipt.render_check = {...passed, status:'minor', version:'minor-v1',
+    pages:[{page_id:'p1',status:'minor',issues:[{status:'minor',code:'weight'}]}]};
+  project.deployment = {target:'8795-static', preview_url:'/preview/static123456/', worker_ready:true, enabled:true};
+  vm.runInContext('renderHandoff()', env);
+  assert.equal($('deployImplementation').classList.contains('hidden'), false, 'minor visual differences must not block deployment');
+  assert.match($('implementationDeployStatus').textContent, /独立静态项目的预览/);
+
+  ws.implementationReceipt.render_check = passed;
+  project.deployment = {target: '8795', worker_ready: true, enabled: false};
   vm.runInContext('renderHandoff()', env);
   assert.equal($('deployImplementation').classList.contains('hidden'), true);
   assert.match($('implementationDeployStatus').textContent, /旧回执/);

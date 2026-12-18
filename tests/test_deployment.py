@@ -59,6 +59,21 @@ def test_project_deployment_status_and_half_open_worker_guard(monkeypatch, tmp_p
         assert view['deployment'] == {'enabled': True, 'configured': True, 'worker_ready': True, 'reason': 'ready'}
 
 
+def test_preview_recipe_is_selected_by_exact_project_mapping(monkeypatch, tmp_path):
+    root = tmp_path / 'legacy-workbench'
+    root.mkdir()
+    queue = tmp_path / 'queue'
+    queue.mkdir()
+    monkeypatch.setattr(app.settings, 'deployment_projects',
+                        f'{root}=fixture:{tmp_path / "other"}=x-frontloom-8795-suffix')
+    monkeypatch.setattr(app.settings, 'deployment_queue', queue)
+    monkeypatch.setattr(app, 'project_record', lambda _: {})
+    monkeypatch.setattr(app, 'project_path', lambda _: root)
+    assert deployment.deployment_recipe(root) == 'fixture'
+    status = deployment.deployment_status_info(root, '123456789abc', {})
+    assert status['enabled'] is True and status['reason'] == 'ready'
+
+
 def test_public_upload_cannot_use_server_deployment(monkeypatch, tmp_path):
     monkeypatch.setattr(app.settings, 'deployment_projects', f'{tmp_path}=fixture')
     monkeypatch.setattr(app.settings, 'deployment_queue', tmp_path)

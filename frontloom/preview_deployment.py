@@ -25,7 +25,7 @@ PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Cookie'}
 
 def configured():
     from .app import settings
-    return settings.deployment_projects.strip() == f'{SOURCE}={RECIPE}'
+    return any(entry.partition('=')[2] == RECIPE for entry in settings.deployment_projects.split(':'))
 
 
 def workspace_key():
@@ -44,23 +44,25 @@ def owner(project_id=None):
             and project_id in (None, settings.preview_project_id))
 
 
-def directory():
+def directory(project_id=None):
     from .app import settings
     # 离线回退工具传入的已经是工作区摘要，不应再次哈希。
     key = workspace_key() or settings.preview_workspace_sha256
     if not re.fullmatch('[a-f0-9]{64}', key):
         raise ValueError('缺少工作区。')
     folder = PUBLISH / key
-    if key == settings.preview_workspace_sha256 and re.fullmatch('[a-f0-9]{12}', settings.preview_project_id):
+    if project_id and re.fullmatch('[a-f0-9]{12}', project_id):
+        folder = folder / project_id
+    elif key == settings.preview_workspace_sha256 and re.fullmatch('[a-f0-9]{12}', settings.preview_project_id):
         legacy = folder / settings.preview_project_id
         if (legacy / 'state.json').is_file() and not (folder / 'state.json').exists():
             return legacy
     return folder
 
 
-def state():
+def state(project_id=None):
     try:
-        data = json.loads((directory() / 'state.json').read_text())
+        data = json.loads((directory(project_id) / 'state.json').read_text())
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -84,7 +86,7 @@ def info(root, project_id, project):
             and all(isinstance(name, str) and name in hashes for name in files)
             and set(hashes) <= {PREFIX + name for name in ASSETS})) and writable and ready:
         result.update(enabled=False, reason='unverified')
-    current = state()
+    current = state(project_id if root != SOURCE else None)
     spent = current.get('consumed_review')
     if receipt.get('preview_project', project_id) != project_id:
         result.update(enabled=False, reason='unverified')
@@ -156,15 +158,16 @@ def publish(root, project_id, project):
     from . import visual_gate
     visual_gate.authorize_release(project_id, project, root)
     key = identity(receipt)
-    prior = state()
+    state_project = project_id if root != SOURCE else None
+    prior = state(state_project)
     if prior.get('receipt') == key and prior.get('status') == 'succeeded':
         return {'job': prior['job']}
     job = uuid4().hex
-    output = directory() / job
+    output = directory(state_project) / job
     record = dict(job=job, project=project_id, receipt=key, active=prior.get('active'), previous=prior.get('previous'),
                   consumed_review=prior.get('consumed_review'), status='failed')
     # 先原子记录保守结果。即使进程在构建中被终止，下次也只读到失败和旧版本。
-    pointer = directory() / 'state.json'
+    pointer = directory(state_project) / 'state.json'
     try:
         atomic_text(pointer, json.dumps(record))
     except OSError as exc:
