@@ -1217,17 +1217,52 @@ def plan_page_version(page):
     return sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
+def _image_file_integrity(path: Path, expected_hash: str | None = None) -> bool:
+    if not isinstance(expected_hash, str) or not expected_hash:
+        return False
+    try:
+        content = path.read_bytes()
+        if expected_hash and sha256(content).hexdigest() != expected_hash:
+            return False
+        with Image.open(io.BytesIO(content), formats=("PNG", "JPEG", "WEBP")) as image:
+            image.verify()
+        return True
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        return False
+
+
+def _unknown_plan_entries(run: dict[str, Any]) -> list[str]:
+    history = run.get('send_history') or {}
+    return [key for key, entry in history.items()
+            if isinstance(entry, dict) and entry.get('status') == 'unknown']
+
+
 def plan_completed(project_id, project, plan, previous):
     completed = {}
     shared = project['analysis'].get('design_brief', '')
     pages = {p['id']: p for p in project['pages']}
+    verified_entries = previous.get('verified_entries') or {}
+    if not isinstance(verified_entries, dict):
+        return completed
     for i, row in enumerate(plan):
         key = str(i)
-        aid = previous.get('completed', {}).get(key)
-        if not aid:
+        entry = verified_entries.get(key)
+        if not isinstance(entry, dict):
             continue
-        records = [a for a in project['artifacts'] if a['id'] == aid]
-        if not records or not (workspace_data() / 'projects' / project_id / records[0]['filename']).is_file():
+        aid = entry.get('artifact_id')
+        filename = entry.get('filename')
+        if not isinstance(aid, str) or not isinstance(filename, str):
+            continue
+        records = [a for a in project['artifacts'] if a.get('id') == aid]
+        project_dir = (workspace_data() / 'projects' / project_id).resolve()
+        path = (project_dir / filename).resolve()
+        if path.parent != project_dir:
+            continue
+        if any(r.get('page_id') not in pages for r in records):
+            continue
+        if not records or not _image_file_integrity(path, entry.get('sha256')):
+            continue
+        if entry.get('page_ids') and set(entry['page_ids']) != set(row['page_ids']):
             continue
         if ({r['page_id'] for r in records} != set(row['page_ids']) or any(
                 r.get('brief_revision') != brief_revision(pages[r['page_id']], shared) for r in records)):
@@ -1307,6 +1342,9 @@ def start_checked_plan(project_id, payload, request):
     if not set(ids) <= {p['id'] for p in pages}:
         raise HTTPException(409, "已确认页面中有内容单元不可用，请刷新页面清单后重新确认。")
     run = reconcile_plan(project_id, project.get('plan_run') or {})
+    unknown_entries = _unknown_plan_entries(run)
+    if unknown_entries:
+        raise HTTPException(409, '已有页面的模型结果未知，为避免重复发送，请先核对该批次结果。')
     if run.get('status') in PLAN_ACTIVE or (run and not payload.retry) or run.get('status') == 'done':
         return run
     if (analysis.get('scope_version') or analysis.get('confirmed_page_ids')) and (
@@ -1337,10 +1375,13 @@ def start_checked_plan(project_id, payload, request):
     rules_version = digest([analysis.get(k) for k in ('scope_version', 'preservation_rules', 'creative_freedom', 'design_strictness')])
     if run.get('rules_version', rules_version) != rules_version:
         raise HTTPException(409, '规则已变，请重新安排。')
-    run = dict(plan_id=payload.plan_id, run_id=uuid4().hex, source_version=fingerprint, rules_version=rules_version,
+    run = dict(plan_id=payload.plan_id, run_id=uuid4().hex, parent_batch_id=(run.get('parent_batch_id') if run else None) or uuid4().hex,
+               source_version=fingerprint, rules_version=rules_version,
                shared_version=shared_version, page_versions=versions,
+               batch_page_ids=list(ids),
                status='preparing', step='start', page_id=None, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS,
-               failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run))
+               failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run),
+               verified_entries={}, send_history={})
     store(project_id, {'plan_run': run})
     jobs.start(plan_jobs, job_key(project_id), execute_image_plan(project_id, plan, run, request, payload))
     return run
@@ -1391,6 +1432,10 @@ async def execute_image_plan(project_id, plan, run, request, payload):
                     p.update(await perform(make_document, project_id, pid, request, payload))
                 parts.append(f"{p['title']}\n{p['document']}\n{p.get('design_notes', '')}")
             checkpoint('image', index + 1, row['page_ids'][0], PLAN_IMAGE_SECONDS)
+            run.setdefault('send_history', {})[key] = {
+                'page_ids': list(row['page_ids']), 'status': 'sent', 'sent_at': datetime.now(timezone.utc).isoformat(),
+            }
+            store(project_id, {'plan_run': run})
             prompt = '\n\n'.join(parts)
             if len(prompt) > 32000:
                 raise HTTPException(422, '设计说明过长，请缩短文档后重试。')
@@ -1400,6 +1445,15 @@ async def execute_image_plan(project_id, plan, run, request, payload):
         run.update(status='done', deadline=None)
         store(project_id, {'plan_run': run})
     except (Exception, asyncio.CancelledError) as exc:
+        key = str(run.get('current', 1) - 1)
+        entry = (run.get('send_history') or {}).get(key)
+        if entry and entry.get('status') == 'sent':
+            detail = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+            upstream_unknown = isinstance(exc, (TimeoutError, asyncio.CancelledError)) or (
+                isinstance(exc, HTTPException) and (exc.status_code in {504, 524} or '524' in detail))
+            entry['status'] = 'unknown' if upstream_unknown else 'retryable'
+            entry['error'] = detail[:500]
+            run.setdefault('send_history', {})[key] = entry
         if plan_jobs.get(job_key(project_id)) is asyncio.current_task():
             reason = str(exc.detail) if isinstance(exc, HTTPException) else (
                 '当前生成步骤已超时，请重试剩余设计图。' if isinstance(exc, TimeoutError) else '生成中断，请重试剩余设计图。')
@@ -1977,7 +2031,13 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
     if context := plan_step_context.get():
         check_plan_write(project_id)
         _, run, _ = context
-        run['completed'][str(run['current'] - 1)] = artifact_id
+        key = str(run['current'] - 1)
+        run['completed'][key] = artifact_id
+        run.setdefault('verified_entries', {})[key] = {
+            'artifact_id': artifact_id, 'filename': filename,
+            'sha256': sha256(normalized.getvalue()).hexdigest(), 'page_ids': list(linked_page_ids),
+        }
+        run.setdefault('send_history', {}).setdefault(key, {})['status'] = 'verified'
         updates['plan_run'] = run
     try:
         store(project_id, updates)

@@ -86,3 +86,29 @@ def test_reject_unknown_missing_duplicate_and_empty_groups():
     scoped = {'/a': {'id': 'a'}, '/b': {'id': 'b'}}
     for paths in (['/a'], ['/a', '/c'], ['/a', '/a', '/b'], []):
         assert module.normalize_image_plan([{'title': '页面', 'reason': '同一任务', 'paths': paths}], scoped) is None
+
+
+def test_plan_resume_requires_verified_recoverable_artifact(tmp_path, monkeypatch):
+    monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
+    project_id = 'integrity-check'
+    artifact_dir = tmp_path / 'data' / 'projects' / project_id
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / 'broken.png').write_bytes(b'not an image')
+    project = {
+        'analysis': {'design_brief': '共享规则'},
+        'pages': [{'id': 'page', 'document': '文档'}],
+        'artifacts': [{'id': 'artifact', 'page_id': 'page', 'filename': 'broken.png',
+                       'brief_revision': module.brief_revision({'id': 'page', 'document': '文档'}, '共享规则')}],
+    }
+    plan = [{'page_ids': ['page']}]
+    previous = {'completed': {'0': 'artifact'}, 'verified_entries': {
+        '0': {'artifact_id': 'artifact', 'filename': 'broken.png', 'sha256': module.sha256(b'not an image').hexdigest(),
+              'page_ids': ['page']},
+    }}
+    assert module.plan_completed(project_id, project, plan, previous) == {}
+    assert module.plan_completed(project_id, project, plan, {'completed': {'0': 'artifact'}}) == {}
+
+
+def test_unknown_send_history_is_not_eligible_for_resume():
+    assert module._unknown_plan_entries({'send_history': {'0': {'status': 'unknown'}, '1': {'status': 'verified'}}}) == ['0']
+    assert module._unknown_plan_entries({'send_history': {'0': {'status': 'retryable'}}}) == []
