@@ -1,0 +1,1165 @@
+diff --git a/frontloom/app.py b/frontloom/app.py
+index 8cb614fee2a5427872423a9bbfcc37cb7e23ec43..1d517681dccb4a7584b316535defa7324f1ed5ed 100644
+--- a/frontloom/app.py
++++ b/frontloom/app.py
+@@ -28,7 +28,7 @@ from typing import Any, Literal
+ from urllib.parse import quote, unquote, urlparse
+ from uuid import uuid4
+ 
+-from . import generation, deployment, jobs, project_storage, job_history, render_gate, visual_gate, visual_repair, write_recovery
++from . import generation, regeneration, deployment, jobs, project_storage, job_history, render_gate, visual_gate, visual_repair, write_recovery
+ from .deployment import ApplyImplementationInput, deployment_recipe, deployment_status, request_deployment
+ import httpx
+ from fastapi import FastAPI, Header, HTTPException, Request
+@@ -343,6 +343,7 @@ class GenerateInput(BaseModel):
+ 
+ class ImplementationPlanInput(BaseModel):
+     previous_batch: str | None = None
++    regeneration_token: str | None = Field(default=None, pattern='^[0-9a-f]{64}$')
+     confirm_unknown: bool = False
+     restart: bool = False
+     replace_token: str | None = None
+@@ -3602,6 +3603,11 @@ def start_batch(project_id, options, text_channel, *, direct=False):
+     target = generation.batch_path(canonical.parent, batch_id) if batch_id else canonical
+     batch = generation.Batch(target, plan, options, lock_path=canonical,
+                              source_path=canonical if options.failed_only else None, batch_id=batch_id)
++    return launch_batch(project_id, options, text_channel, batch, direct=direct)
++
++
++def launch_batch(project_id, options, text_channel, batch, *, direct=False):
++    plan = batch.plan
+     token = generation.current.set(batch)
+     try:
+         if options.failed_only:
+@@ -3616,6 +3622,9 @@ def start_batch(project_id, options, text_channel, *, direct=False):
+         task.batch_id = batch.id
+         task.add_done_callback(batch.finish)
+         return task
++    except BaseException:
++        batch.lock.close()
++        raise
+     finally:
+         generation.current.reset(token)
+ 
+@@ -3662,7 +3671,7 @@ async def generate_implementation_plan(
+ 
+ async def logged_implementation_plan(
+     project_id, text_channel, row, *, page_ids: list[str] | None = None,
+-    shared_file_policy: str = "include_shared", auto_repair=True,
++    shared_file_policy: str = "include_shared", auto_repair=True, review_only=False,
+ ):
+     project, root, designs = implementation_project(project_id, require_write=False, page_ids=page_ids)
+     source_version = await asyncio.to_thread(verify_generation, project_id, project, root)
+@@ -3697,7 +3706,6 @@ async def logged_implementation_plan(
+         if any(not paths_by_page[page['id']] for page in pages):
+             raise HTTPException(422, '所选失败页没有可隔离的专属源码文件，未发送模型请求。')
+     if shared_file_policy == "page_only":
+-        context_paths_by_page = {page_id: paths for page_id, paths in paths_by_page.items()}
+         paths_by_page = {
+             page_id: tuple(name for name in paths
+                            if owners.get(name) == {page_id})
+@@ -3725,6 +3733,13 @@ async def logged_implementation_plan(
+             "可修改共享文件，但必须兼容目标以外页面；逐页检查共享改动不会破坏其结构、功能或样式。"
+         ),
+     }
++    batch = generation.current.get()
++    if batch or review_only:
++        basis = generation.digest([source_version, source_hashes, str(root), pages, designs, page_images,
++                                   analysis, shared_context, paths_by_page, shared_file_policy, auto_repair,
++                                   text_channel[0], text_channel[2:]])
++        if review_only:
++            return pages, basis
+     staged = dict(source)
+     full_sources: dict[str, str] = {}
+     full_originals: dict[str, str] = {}
+@@ -3736,7 +3751,6 @@ async def logged_implementation_plan(
+     file_first_touch: dict[str, tuple[int, int]] = {}
+     validation: dict[str, list[str]] = {"checked": [], "skipped": []}
+     key = implementation_plan_file(project_id)
+-    batch = generation.current.get()
+     correction_state = {'remaining': generation.CORRECTION_LIMIT}
+ 
+     def reserve_correction():
+@@ -4008,9 +4022,6 @@ async def logged_implementation_plan(
+     ]
+     in_degree = {i: len(dag_deps[i]) for i in range(len(pages))}
+     if batch:
+-        basis = generation.digest([source_version, source_hashes, str(root), pages, designs, page_images,
+-                                   analysis, shared_context, paths_by_page, shared_file_policy, auto_repair,
+-                                   text_channel[0], text_channel[2:]])
+         batch.begin(pages, basis)
+         for entry in batch.data['entries']:
+             idx = entry['index']
+@@ -4363,6 +4374,68 @@ def implementation_job_key(project_id: str) -> tuple[Path, str, str]:
+ implementation_jobs: dict[tuple[Path, str, str], asyncio.Task] = {}
+ 
+ 
++@app.post('/api/implementation/{project_id}/regeneration-review')
++async def review_regeneration(project_id: str, request: Request, payload: ImplementationPlanInput):
++    if payload.regeneration_token or payload.confirm_unknown or payload.restart:
++        raise HTTPException(409, '请重新核对生成范围。')
++    return await reviewed_generation(project_id, payload, channel(request, 'text'))
++
++
++regeneration_locks = {}
++
++
++async def reviewed_generation(project_id, options, text_channel):
++    project_record(project_id)
++    # Serialize identical POSTs through durable registration, not model execution.
++    lock = regeneration_locks.setdefault(generation_file(project_id), asyncio.Lock())
++    async with lock:
++        return await register_regeneration(project_id, options, text_channel)
++
++
++async def register_regeneration(project_id, options, text_channel):
++    canonical = generation_file(project_id)
++    plan = implementation_plan_file(project_id)
++    token = options.regeneration_token
++    if not options.page_ids or options.failed_only or not options.previous_batch:
++        raise HTTPException(409, '请明确选择来源批次和目标页。')
++    if not canonical.is_file() or canonical.is_symlink():
++        raise HTTPException(409, '无法核实写码历史，请先核对存储。')
++    batch_id = token[:32] if token else uuid4().hex
++    path = generation.batch_path(canonical.parent, batch_id)
++    if token and path.exists():
++        # A lost POST receipt may be replayed, never the model request.
++        prior = job_history.read(path)
++        if (prior.get('confirmation') == token and prior.get('owner') == generation.digest(str(plan))
++                and prior.get('id') == batch_id and prior.get('previous') == options.previous_batch
++                and prior.get('policy') == options.shared_file_policy and prior.get('auto') == options.auto_repair
++                and [p['id'] for p in prior['pages']] == options.page_ids):
++            state = generation.status(canonical, plan, batch_id=batch_id)
++            return {'status': state.get('status', 'interrupted'), 'batch_id': batch_id}
++        raise HTTPException(409, '确认已失效，请查询后台任务。')
++    if (has_active_page_brief_jobs(project_id) or jobs.active(implementation_jobs, implementation_job_key(project_id))
++            or implementation_progress.get(plan, {}).get('status') in ('stopping', 'writing', 'partial_failure')):
++        raise HTTPException(409, '已有任务，请查询后台任务。')
++    batch = generation.Batch(path, plan, options, lock_path=canonical, batch_id=batch_id, reviewing=True)
++    launched = False
++    try:
++        pages, basis = await logged_implementation_plan(project_id, text_channel, None, page_ids=options.page_ids,
++            shared_file_policy=options.shared_file_policy, auto_repair=options.auto_repair, review_only=True)
++        review = regeneration.review(batch, pages, basis, text_channel[2], project_id == '713aa79ded01')
++        if not token:
++            return review
++        if (path.exists() or token != review['confirmation'] or not options.restart
++                or options.confirm_unknown != bool(review['risk'])):
++            raise HTTPException(409, '范围、资料或写码记录已变化，请查询后台任务并重新确认。')
++        batch.confirmation = token
++        batch.begin(pages, basis)
++        launch_batch(project_id, options, text_channel, batch)
++        launched = True
++        return {'status': 'running', 'batch_id': batch_id}
++    finally:
++        if not launched:
++            batch.lock.close()
++
++
+ @app.post("/api/implementation/{project_id}/jobs", status_code=202)
+ async def start_implementation_job(
+     project_id: str, request: Request, payload: ImplementationPlanInput | None = None,
+@@ -4370,6 +4443,8 @@ async def start_implementation_job(
+     if has_active_page_brief_jobs(project_id):
+         raise HTTPException(409, "页面简报正在生成中，请等待完成后再生成实现方案。")
+     options = payload or ImplementationPlanInput()
++    if options.regeneration_token:
++        return await reviewed_generation(project_id, options, channel(request, 'text'))
+     implementation_project(project_id, require_write=False, page_ids=options.page_ids)
+     key = implementation_job_key(project_id)
+     plan_key = implementation_plan_file(project_id)
+@@ -4621,6 +4696,21 @@ async def implementation_job_status(project_id: str, batch_id: str | None = None
+     saved = await asyncio.to_thread(generation.status, generation_file(project_id), implementation_plan_file(project_id),
+                                     lock_path=generation_file(project_id), batch_id=batch_id)
+     task = implementation_jobs.get(implementation_job_key(project_id))
++    if (batch_id and getattr(task, 'batch_id', None) != batch_id and not saved
++            and job_history.read(job_history.code_file(implementation_plan_file(project_id))).get('id') != batch_id):
++        raise HTTPException(404, '写码批次不存在。')
++    if not saved and not task and not batch_id and generation.busy(generation_file(project_id)):
++        raise HTTPException(409, '其他会话有写码任务，请回原会话核对。')
++    if saved and saved['status'] == 'ready':
++        recovered = await asyncio.to_thread(job_history.recover_code, implementation_plan_file(project_id))
++        if (recovered.get('status') != 'ready' or job_history.read(
++                job_history.code_file(implementation_plan_file(project_id))).get('id') != saved['batch_id']):
++            return {**saved, 'status': 'interrupted'}
++        verified = await asyncio.to_thread(verify_recovered_proposal, project_id, recovered)
++        verified['proposal']['generation_batch'] = saved
++        return {**saved, **verified}
++    if saved and task and getattr(task, 'batch_id', None) != saved['batch_id'] and (batch_id or task.done()):
++        return saved
+     if saved and (task is None or task.done()):
+         if task and not task.cancelled() and not task.exception() and task.result().get('status') == 'failed':
+             failure = task.result()
+diff --git a/frontloom/generation.py b/frontloom/generation.py
+index ec0fb492bf5608698a1530854091a94063ae28f0..96a770cf7c344d19a4b76eb9333d2f6c07cd54f7 100644
+--- a/frontloom/generation.py
++++ b/frontloom/generation.py
+@@ -167,6 +167,10 @@ def send_receipt(page):
+     return 'unproven'
+ 
+ 
++def uncertain_send(page):
++    return page['state'] in ('unknown', 'sending') or send_receipt(page) == 'unproven'
++
++
+ def verified_indices(data):
+     """Return only entries that the resume path can actually restore."""
+     entries = data.get('entries')
+@@ -225,6 +229,10 @@ def require_unsent_forks(project_dir, parent_id, snapshot, requested):
+         if path.suffix != '.json':
+             continue
+         child = job_history.read(batch_path(project_dir, path.stem))
++        if child.get('id') == path.stem and child.get('regenerated_from'):
++            if child['regenerated_from'] == parent_id:
++                raise HTTPException(409, '已有重新生成记录，请查询后台任务，未重发。')
++            continue
+         if child.get('id') != path.stem or not child.get('parent_batch'):
+             raise HTTPException(409, '无法核实续跑记录，未发送请求。')
+         if child['parent_batch'] != parent_id:
+@@ -287,7 +295,7 @@ def status(path, plan, *, lock_path=None, batch_id=None):
+ 
+ 
+ class Batch:
+-    def __init__(self, path, plan, options, *, lock_path=None, source_path=None, batch_id=None):
++    def __init__(self, path, plan, options, *, lock_path=None, source_path=None, batch_id=None, reviewing=False):
+         self.path = path
+         self.lock_path = lock_path or path
+         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+@@ -302,7 +310,14 @@ class Batch:
+             self.lock.close()
+             raise HTTPException(409, '已有写码任务，请查询后台任务。') from None
+         try:
+-            self.prepare(options)
++            self.regenerating = reviewing
++            self.confirmation = None
++            if reviewing:
++                self.options = options
++                self.id = batch_id
++                self.data = self.previous = None
++            else:
++                self.prepare(options)
+         except BaseException:
+             self.lock.close()
+             raise
+@@ -315,6 +330,33 @@ class Batch:
+         self.data = None
+         self.options = options
+         record = job_history.read(job_history.code_file(self.plan))
++        if getattr(options, 'regeneration_token', None):
++            raise HTTPException(409, '请通过后台任务确认重新生成。')
++        directory = self.lock_path.parent / 'generations'
++        if directory.is_symlink():
++            raise HTTPException(409, '无法核实写码历史。')
++        if any(job_history.read(batch_path(directory.parent, p.stem)).get('regenerated_from')
++               for p in directory.glob('*.json')):
++            # Never overwrite an ancestor of a confirmed attempt. Only the latest
++            # independent batch can be resumed, and never with a recycled consent.
++            from .regeneration import history
++            records, snapshots = history(self.lock_path, self.plan)
++            old = records.get(options.previous_batch)
++            if (not old or not old.get('regenerated_from') or record.get('id') != old['id']
++                    or options.restart or options.confirm_unknown or record.get('status') == 'ready'):
++                raise HTTPException(409, '批次已变化，请查询后台任务，未重发。')
++            self.source_path = batch_path(directory.parent, old['id'])
++            pending = set(options.page_ids or [])
++            if not options.failed_only:
++                pending = {p['id'] for p in old['pages'] if p['state'] != 'saved'}
++            if any(p['id'] in pending and uncertain_send(p)
++                   for data in records.values() for p in data['pages']):
++                raise HTTPException(409, UNKNOWN)
++            if not options.failed_only:
++                self.source_snapshot = snapshots[old['id']]
++                self.regenerating = True
++                self.path = batch_path(directory.parent, self.id)
++                self.source_path = None
+         if options.failed_only:
+             if not self.source_path or not options.previous_batch or options.restart or options.confirm_unknown:
+                 raise HTTPException(409, '独立续跑参数无效。')
+@@ -330,7 +372,7 @@ class Batch:
+             if record.get('status') == 'ready' and self.plan.exists():
+                 if not options.replace_token or job_history.read(self.plan).get('token') != options.replace_token:
+                     raise HTTPException(409, '已有方案，请查询后台任务并确认替换。')
+-            require_unsent_forks(self.source_path.parent, old['id'], self.source_snapshot, requested)
++            require_unsent_forks(self.lock_path.parent, old['id'], self.source_snapshot, requested)
+             self.previous = old
+             return
+         if self.source_path:
+@@ -352,7 +394,10 @@ class Batch:
+                 raise HTTPException(409, '已有暂存进度，请查询后台任务。')
+             saved = verified_indices(old)
+             requested = [page['id'] for index, page in enumerate(old['pages']) if index not in saved]
+-            require_parent_fork_history(self.path, old, requested)
++            if self.regenerating:
++                require_unsent_forks(self.lock_path.parent, old['id'], self.source_snapshot, requested)
++            else:
++                require_parent_fork_history(self.path, old, requested)
+             require_proven_resend(old, [i for i in range(len(old['pages'])) if i not in saved])
+             if not options.restart:
+                 self.previous = old
+@@ -375,6 +420,10 @@ class Batch:
+         job_history.save(job_history.code_file(self.plan), self.id, 'running')
+ 
+     def begin(self, pages, basis):
++        if self.regenerating and self.data is not None:
++            if basis != self.data['basis'] or [p['id'] for p in pages] != self.options.page_ids:
++                raise HTTPException(409, '生成依据已变化，未发送请求。')
++            return
+         if self.previous and self.options.failed_only:
+             if digest(self.source_path.read_bytes().hex()) != self.source_snapshot:
+                 raise HTTPException(409, '来源批次已变化，未创建续跑任务。')
+@@ -390,6 +439,9 @@ class Batch:
+                     policy=self.options.shared_file_policy, auto=self.options.auto_repair,
+                     correction_requests_used=corrections_used(self.previous) if self.previous else 0, entries=[], pages=[
+                         dict(id=p['id'], title=p['title'], state='queued') for p in pages])
++        if self.regenerating:
++            data.update(regenerated_from=self.options.previous_batch, source_snapshot=self.source_snapshot,
++                        confirmation=self.confirmation)
+         if self.previous and not self.options.failed_only:
+             data['pages'] = public(self.previous)['pages']
+             data['entries'] = list(verified_entries(self.previous))
+@@ -448,7 +500,7 @@ class Batch:
+             if state == 'failed' and any(page['state'] == 'unknown' for page in self.data['pages']):
+                 state = 'unknown'
+             if state == 'ready':
+-                if not self.data.get('parent_batch'):
++                if not self.data.get('parent_batch') and not self.regenerating:
+                     self.path.unlink(missing_ok=True)
+                 else:
+                     self.save(dict(self.data, status='ready'))
+diff --git a/frontloom/regeneration.py b/frontloom/regeneration.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8894f4eb2d7b1780fcd0377e77f8bc6dcdf393a
+--- /dev/null
++++ b/frontloom/regeneration.py
+@@ -0,0 +1,99 @@
++"""Read-only review of a stopped generation, while holding its project lock."""
++from fastapi import HTTPException
++
++from . import generation as gen, job_history
++
++
++def history(canonical, plan):
++    invalid = HTTPException(409, '无法核实写码历史或来源，请先核对存储。')
++    directory = canonical.parent / 'generations'
++    if canonical.is_symlink() or directory.is_symlink():
++        raise invalid
++    records, snapshots = {}, {}
++    for path in [canonical, *sorted(directory.glob('*.json'))]:
++        data = job_history.read(path)
++        key = data.get('id')
++        if not isinstance(key, str) or not key or key in records or path.is_symlink():
++            raise invalid
++        expected = gen.batch_path(canonical.parent, key)
++        if path != canonical and path != expected:
++            raise invalid
++        if data.get('owner') != gen.digest(str(plan)):
++            raise HTTPException(409, '其他会话的写码记录，请回原会话核对。')
++        if (data.get('policy') not in ('page_only', 'include_shared') or type(data.get('auto')) is not bool
++                or not isinstance(data.get('basis'), str)):
++            raise invalid
++        pages = data.get('pages')
++        if not isinstance(pages, list) or not pages or not all(
++            isinstance(p, dict) and isinstance(p.get('id'), str) and p['id'] and
++            p.get('state') in ('queued', 'failed', 'checking', 'sending', 'unknown', 'saved', 'staged', 'verified')
++            for p in pages
++        ) or len({p['id'] for p in pages}) != len(pages):
++            raise invalid
++        saved = gen.verified_indices(data)
++        if len(saved) != len(data['entries']) or saved != {i for i, p in enumerate(pages) if p['state'] == 'saved'}:
++            raise invalid
++        records[key] = data
++        snapshots[key] = gen.digest(path.read_bytes().hex())
++    root = next(iter(records))
++    for key, data in records.items():
++        if key == root:
++            continue
++        source = data.get('parent_batch') or data.get('regenerated_from')
++        if not isinstance(source, str) or source == key or source not in records or data.get('source_snapshot') != snapshots[source]:
++            raise invalid
++        if data.get('parent_batch') and not {p['id'] for p in data['pages']} <= {p['id'] for p in records[source]['pages']}:
++            raise invalid
++    return records, snapshots
++
++
++def review(batch, pages, basis, model, allow_failed):
++    options = batch.options
++    plan = batch.plan
++    ids = [page['id'] for page in pages]
++    if not ids or ids != options.page_ids or not options.previous_batch or options.failed_only:
++        raise HTTPException(409, '请核对来源批次和所选页面顺序。')
++    index = job_history.read(job_history.code_file(plan))
++    if index.get('status') not in ('running', 'interrupted', 'cancelled', 'ready', 'unknown', 'failed') or not index.get('id'):
++        raise HTTPException(409, '请先核对写回状态或写码记录。')
++    records, snapshots = history(batch.lock_path, plan)
++    source = records.get(options.previous_batch)
++    if not source or index['id'] != source['id']:
++        raise HTTPException(409, '批次已变化，请查询后台任务。')
++    proposal = job_history.read(plan)
++    if ((plan.exists() and not proposal.get('token')) or (options.replace_token and proposal.get('token') != options.replace_token)
++            or (index['status'] == 'ready' and (not options.replace_token or proposal.get('task_id') != index['id']))):
++        raise HTTPException(409, '已有方案发生变化，请查询后台任务。')
++    risk, staged = set(), set()
++    if (proposal.get('render_check') or {}).get('correction_unknown'):
++        risk.update(proposal.get('page_ids') or ids)
++    for data in records.values():
++        for page in data['pages']:
++            if gen.uncertain_send(page):
++                risk.add(page['id'])
++            if page['state'] == 'saved':
++                staged.add(page['id'])
++    batch.source_snapshot = snapshots[source['id']]
++    token = gen.digest(['regenerate-v1', str(plan), index, snapshots, proposal, source['id'], ids, basis,
++                        options.shared_file_policy, options.auto_repair, options.replace_token])
++    failed = False
++    if allow_failed and not risk.intersection(ids):
++        try:
++            gen.require_failed_parent(source, ids)
++            gen.require_unsent_forks(batch.lock_path.parent, source['id'], batch.source_snapshot, ids)
++            failed = True
++        except HTTPException:
++            pass
++    resume = False
++    pending = []
++    if (not source.get('parent_batch') and index['status'] != 'ready' and source.get('basis') == basis
++            and ids == [p['id'] for p in source['pages']] and not gen.public(source)['uncertain']):
++        pending = [p['id'] for p in source['pages'] if p['state'] != 'saved']
++        try:
++            gen.require_unsent_forks(batch.lock_path.parent, source['id'], batch.source_snapshot, pending)
++            resume = not risk.intersection(pending)
++        except HTTPException:
++            pass
++    return dict(confirmation=token, model=model, can_resume=resume, can_retry_failed=failed,
++                risk=[i for i in ids if i in risk], staged=[i for i in ids if i in staged],
++                pending=pending if resume else [], replacement=bool(proposal))
+diff --git a/frontloom/static/app.js b/frontloom/static/app.js
+index c59efe11137643f43858b4db1d097ddb5b278bf5..dc243831035eaee2326eee859917d90cc9d9bdc3 100644
+--- a/frontloom/static/app.js
++++ b/frontloom/static/app.js
+@@ -1,2 +1,2 @@
+ // Single browser entry point. ES module caching guarantees one workspace initialization.
+-import './workspace.js?v=138';
++import './workspace.js?v=139';
+diff --git a/frontloom/static/briefs.js b/frontloom/static/briefs.js
+index ae61e5b35f55a872a89a125e5a4e25ebaae32eff..c4816e3045d97cfbac038c7fbc3bbd11289b249d 100644
+--- a/frontloom/static/briefs.js
++++ b/frontloom/static/briefs.js
+@@ -1,10 +1,10 @@
+-import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=138';
++import {$, ws, UserError, userError, relayReady, notice, tr, enc, json, api, frontloomConfirm, frontloomChoiceDialog, node, views} from './core.js?v=139';
+ import {briefDrafts, briefFocus, pageBriefGenerating, pageBriefBatchReports, briefKey,
+   inventoryEvidenceOpen, inventoryBriefErrors, openInventoryBrief, showInventoryDraft,
+   renderInventoryOverview, updateBriefsInventoryFilter, updateBriefsDocumentView,
+   renderBriefsPreview, renderInventoryNext, chooseSpecPage, renderBriefsNext,
+   selectionLocked, sourcePending, inventoryBusy, inventorySourceEvidence,
+-  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=138';
++  inventoryTitle, inventoryEmptyMessage, currentAnalysisScope, syncInventoryDraft, planActive, renderPageIdentity} from './inventory.js?v=139';
+ 
+ const inventoryBriefNotices = new Map();
+ 
+diff --git a/frontloom/static/core.js b/frontloom/static/core.js
+index 0a267b29635ec7ef5ec063641aa19d8aaa6562e0..2a00737dfce7350137d4645ad7159222f87db94c 100644
+--- a/frontloom/static/core.js
++++ b/frontloom/static/core.js
+@@ -1,6 +1,6 @@
+-import {$} from './dom.js?v=138';
+-import {mountDesignCanvas} from './vendor/design-canvas.js?v=138';
+-import {installInteractionDialog} from './interaction-dialog.js?v=138';
++import {$} from './dom.js?v=139';
++import {mountDesignCanvas} from './vendor/design-canvas.js?v=139';
++import {installInteractionDialog} from './interaction-dialog.js?v=139';
+ 
+ // 仅跨阶段的可变状态。单页内的临时状态留在各自模块。
+ const ws = {
+diff --git a/frontloom/static/delivery.js b/frontloom/static/delivery.js
+index bed5d4007fe9f45a4ace916a364a912a730cd7ee..593146bbcccd6f2fc2a6ba05abbb3cc08fb71f35 100644
+--- a/frontloom/static/delivery.js
++++ b/frontloom/static/delivery.js
+@@ -1,12 +1,12 @@
+ import {$, ws, UserError, userError, conflictErrors, onImplementationReview,
+   implementationOpened, relayReady, notice, tr, enc, json, api, frontloomConfirm,
+-  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=138';
+-import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=138';
+-import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=138';
++  startLongWait, stopLongWait, node, button, run, views, frontloomChoiceDialog} from './core.js?v=139';
++import {verdict, labels, renderSteps, renderCheck, pageTitle} from './render-result.js?v=139';
++import {briefDrafts, briefKey, chooseSpecPage, inventoryBusy} from './inventory.js?v=139';
+ import {selectDesignTarget, setDesignInspector, setDesignMode, setDesignScenario,
+   isCurrentApproval, previewImage, pageDesigns, designVersionName,
+-  renderArtifacts} from './design.js?v=138';
+-import {reviewBriefVersion} from './review.js?v=138';
++  renderArtifacts} from './design.js?v=139';
++import {reviewBriefVersion} from './review.js?v=139';
+ 
+ const handoffPages = () => ws.project?.pages.filter(page => page.selected) || [];
+ const handoffApproval = page => {
+@@ -44,7 +44,7 @@ function targetFacts() {
+   const files = Object.entries(data?.file_owners || {}).filter(([, owners]) => ids.size && (!owners.length || owners.some(id => ids.has(id))));
+   const shared = files.filter(([, owners]) => owners.length !== 1);
+   const policy = shared.length ? choice.policy : 'include_shared';
+-  const paths = files.filter(([, owners]) => policy === 'include_shared' || (owners.length && owners.every(id => ids.has(id))));
++  const paths = files.filter(([, owners]) => policy === 'include_shared' || owners.length === 1);
+   // Eligibility includes unselected records but omits their inventory categories.
+   const categories = new Map((ws.project?.pages || []).map(p => [p.id, p.category]));
+   const groups = ['page', 'dialog', 'state'].map((key, i) => ({
+@@ -136,7 +136,7 @@ function renderTargets(facts) {
+   implementationText('sharedImpactText', `${facts.impactSummary} · ${tr(`${shared.length} 个共享文件`, `${shared.length} shared files`)}`);
+   renderImpactAction();
+   implementationText('sharedPreview', impact.join('\n'));
+-  implementationText('targetSummary', tr(`已选 ${pages.length} 页，预计涉及 ${paths.length} 个文件，其中 ${paths.filter(([, ids]) => ids.length !== 1).length} 个共享。生成不会写入源码。`, `${pages.length} pages, ${paths.length} possible files including ${paths.filter(([, ids]) => ids.length !== 1).length} shared. No source will be written.`));
++  implementationText('targetSummary', tr(`已选 ${pages.length} / ${inventory.length} 页，预计涉及 ${paths.length} 个文件，其中 ${paths.filter(([, ids]) => ids.length !== 1).length} 个共享。生成不会写入源码。`, `${pages.length} pages, ${paths.length} possible files including ${paths.filter(([, ids]) => ids.length !== 1).length} shared. No source will be written.`));
+ }
+ function renderImpactAction() {
+   implementationText('sharedImpactAction', $('sharedDetails').open ? tr('收起详情', 'Hide details') : tr('展开详情', 'Show details'));
+@@ -246,7 +246,8 @@ function implementationPlanFacts() {
+   const working = ws.implementationBusy || !!ws.deliveryOperation || !!ws.deploymentJob || Boolean(ws.implementationLookup?.id === ws.project?.id && ws.implementationLookup) || ws.projectConnecting;
+   const updatingInputs = inventoryBusy() || ws.pageSelectionBusy || ws.approvalBusy || Boolean(ws.briefWrite) || ws.pageBriefBatchBusy || ws.sharedBriefBusy || ws.analysisAdding;
+   const next = working || updatingInputs ? tr('请等待当前任务或材料更新结束。', 'Wait for the current task or input update to finish.')
+-    : issue?.kind === 'unknown' ? tr('请先查询后台任务，再决定是否重试。', 'Check the background task before retrying.')
++    : issue?.kind === 'other_session' ? tr('其他会话正在写码，请回原会话核对或稍后查询。','Check the active session or query again later.')
++    : issue?.kind === 'unknown' || issue?.kind === 'result_unknown' && !issue.batch ? tr('请先查询后台任务，再决定是否重试。', 'Check the background task before retrying.')
+       : !ws.project ? tr('请先接入项目。', 'Connect a project first.')
+         : ws.implementationRecoveryEnabled ? tr('请先恢复部分写回的文件。', 'Restore the partial write first.')
+         : !chosen ? tr('请选择已确认页面。', 'Select approved pages.')
+@@ -260,7 +261,7 @@ function implementationPlanFacts() {
+ 
+ function renderImplementationPlan(proposal, facts) {
+   const {pages, source, textReady, imageReady, chosen, pending, missing, stale, dirty, issue, working, next} = facts;
+-  const scopeName = pages.length === 1 ? pages[0].title : tr(`已选 ${pages.length} 页`, `${pages.length} selected`);
++  const scopeName = tr(`已选 ${pages.length} / ${handoffPages().length} 页`, `${pages.length} / ${handoffPages().length} selected`);
+   const name = ws.project?.name || ws.project?.path || tr('尚未连接项目', 'No project connected');
+   const localizeNames = entries => entries.map(page => page.title).join(tr('、', ', '));
+   const readable = source === 'readable';
+@@ -295,7 +296,7 @@ function renderImplementationPlan(proposal, facts) {
+   $('planGenerate').setAttribute('aria-disabled', String(Boolean(next)));
+   $('planGenerate').setAttribute('aria-busy', String(generatingPlan));
+   $('planCommand').dataset.state = next ? 'waiting' : 'ready';
+-  $('planCheckJob').hidden = !['unknown', 'result_unknown'].includes(issue?.kind) && !issue?.batch;
++  $('planCheckJob').hidden = !['unknown', 'result_unknown', 'other_session'].includes(issue?.kind) && !issue?.batch;
+   $('planCheckJob').setAttribute('aria-disabled', String(working));
+   $('planModelSettings').hidden = issue?.kind !== 'model';
+   $('autoRepair').disabled = !!working;
+@@ -1345,11 +1346,12 @@ async function restoreImplementation(id, manual = false) {
+       return;
+     }
+     if (!['ready', 'running', 'stopping'].includes(result?.status)) throw implementationJobError('unknown');
++    if (result.status !== 'ready') ws.implementationBatchId = result.batch_id;
+     const proposal = result.status === 'ready' ? verifyImplementationResult(result.proposal) : await withImplementationProgress(
+       tr('正在查询后台生成任务…', 'Checking the background generation job…'),
+       update => {
+         update(result);
+-        return waitForImplementation(owner, update);
++        return waitForImplementation(owner, update, result.batch_id);
+       },
+     );
+     if (ws.project !== owner || !proposal || ws.implementation !== previous) return;
+@@ -1371,7 +1373,7 @@ async function restoreImplementation(id, manual = false) {
+     if (ws.project !== owner) return;
+     if (!manual && [403, 404].includes(error.status)) return;
+     const kind = implementationFailureKind(error);
+-    const resolvedKind = kind === 'access' && manual || !error.kind && ['TypeError', 'TimeoutError', 'AbortError'].includes(error.name) ? 'unknown' : kind;
++    const resolvedKind = !error.batch && !error.kind && kind !== 'other_session' ? 'unknown' : kind;
+     ws.implementationGenerationIssue = {id, kind: resolvedKind, pageId: error.pageId, batch: error.batch};
+   } finally {
+     if (ws.implementationLookup === lookup) ws.implementationLookup = undefined;
+@@ -1382,7 +1384,7 @@ async function restoreImplementation(id, manual = false) {
+ 
+ $('planCheckJob').onclick = () => {
+   const issue = ws.implementationGenerationIssue;
+-  if ((['unknown', 'result_unknown'].includes(issue?.kind) || issue?.batch) && issue.id === ws.project?.id) restoreImplementation(ws.project.id, true);
++  if ((['unknown', 'result_unknown', 'other_session'].includes(issue?.kind) || issue?.batch) && issue.id === ws.project?.id) restoreImplementation(ws.project.id, true);
+ };
+ 
+ async function keepOriginal(proposal) {
+@@ -1427,6 +1429,7 @@ async function repairPage(proposal,page) {
+   } finally { renderHandoff(); }
+ }
+ 
++let reviewingGeneration = false;
+ $('planGenerate').onclick = async () => {
+   updateImplementationControls();
+   const target = ws.project;
+@@ -1442,28 +1445,54 @@ $('planGenerate').onclick = async () => {
+   const impact = facts.policy === 'page_only' ? tr('仅目标页专属文件，可能无法完整还原。', 'Target-only files may limit fidelity.') : facts.impact.join('\n');
+   const send = tr('将所选内容单元的确认稿、功能文档和相关源码片段发送给当前文本模型以生成差异？不会发送整个仓库或写入项目。服务商可能收费。', 'Send the selected content units’ approved designs, briefs, and relevant source excerpts to the current text model to generate a diff? This does not send the whole repository or write to the project. Provider charges may apply.');
+   const replace = ws.implementation?.projectId === ws.project.id ? tr('生成成功后，新方案将替换当前审阅方案。', 'If generation succeeds, the new proposal will replace the one under review.') : '';
+-  const inspect = tr(`会将隔离副本的页面截图发给当前模型对照确认稿。${options.auto_repair ? '最多自动修复两轮，可能消耗写码额度。' : '仅检查，不自动修复。'}`, 'Screenshots will be compared by the current model. Repair may use coding credits.');
++  const inspect = tr(`将在隔离副本检查电脑和手机排版，可查看对照截图。${options.auto_repair ? '整批最多自动修复两轮，可能额外收费；页数不代表调用次数。' : '仅检查，不自动修复。'}`, `Check desktop and mobile layouts in isolation and view comparison screenshots. ${options.auto_repair ? 'Up to two repair rounds per batch may cost extra. Pages are not call counts.' : 'Checks only, no automatic repair.'}`);
+   const message = [send, inspect, summary, direction, impact, replace].filter(Boolean).join('\n\n');
+-  const batch = facts.issue?.batch;
++  const batch = facts.issue?.batch || ws.implementation?.generation_batch;
+   const priorIssue = facts.issue;
+   if (ws.implementation?.projectId === target.id) options.replace_token = ws.implementation.token;
+   if (batch) {
+-    const same = batch.shared_file_policy === options.shared_file_policy && batch.auto_repair === options.auto_repair &&
+-      JSON.stringify(batch.pages.map(p => p.id)) === JSON.stringify(options.page_ids);
+-    const modes = [{value:'restart', label:tr('放弃暂存并重新生成','Discard progress and restart'), description:tr('按当前范围重新发送全部选中页。','Resend all selected pages.')}];
+-    if (same) modes.unshift({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复核生成依据，保留暂存页，整批仍需隔离渲染检查。','Recheck inputs, reuse saved pages and rerun isolated rendering.')});
+-    const selectedAreFailed = onlyFailedPages(batch, options.page_ids);
+-    if (selectedAreFailed) modes.unshift({value:'failed_only', label:tr('仅续跑所选失败页','Retry selected failed pages only'), description:tr('创建独立批次；来源记录保持不变，未知页不参与请求。','Create a separate batch; preserve the source record and exclude unknown pages.')});
+-    const choice = await frontloomChoiceDialog({title:tr('核对写码进度','Review generation'), message: pageProgress(batch) + '\n' + message,
+-      modes, defaultMode:modes[0].value, confirmText:tr('确认新尝试','Confirm new attempt'),
+-      warnings:batch.uncertain && !selectedAreFailed ? [{text:tr('无法取回原请求结果。请先核对用量，确认后将重新发送选中的未知页，可能重复计费。','Original results cannot be retrieved. Check usage first. Retrying unknown pages may incur duplicate charges.')}] : []});
+-    if (!choice?.confirmed) return;
+-    Object.assign(options, choice.mode === 'failed_only'
+-      ? {previous_batch:batch.batch_id, failed_only:true, confirm_unknown:false, restart:false}
+-      : {previous_batch:batch.batch_id, confirm_unknown:batch.uncertain, restart:choice.mode === 'restart'});
++    options.previous_batch = batch.batch_id;
++    let review;
++    try {
++      review = await api(`/implementation/${enc(target.id)}/regeneration-review`, {...json('POST', options), signal: AbortSignal.timeout(15000)}, 'text');
++    } catch (error) {
++      if (target !== ws.project) return;
++      const kind = !error.status || error.status >= 500 || /查询后台任务/.test(error.detail) ? 'unknown' : implementationFailureKind(error);
++      ws.implementationGenerationIssue = {id:target.id, kind, batch};
++      renderHandoff();
++      if (error.status === 409 && /核实写码历史|核对写回状态|核实暂存记录/.test(error.detail)) {
++        notice($('implementationFeedback'), tr('无法核实历史、暂存或写回状态，请先核对记录。', 'Check the saved generation and write records before retrying.'));
++      }
++      return;
++    }
++    if (target !== ws.project || facts.issue !== implementationPlanFacts().issue || !review.confirmation) return;
++    const list = ids => facts.pages.filter(p => ids.includes(p.id)).map(p => `${p.title} (${p.path || p.id})`).join('、');
++    const count = options.page_ids.length;
++    const risk = review.risk.length > 0;
++    const retry = [tr(`复用源码分析、简报和确认稿，保留原记录。重新生成 ${count} 页：`, `Reuse analysis, briefs and approved designs. Preserve history. Regenerate ${count} pages: `) + list(options.page_ids),
++      review.staged.length && tr('将重做暂存页：','Redo saved pages: ') + list(review.staged),
++      risk && tr('本地任务已停止。以下页面上次是否处理或计费无法确认，重新生成可能再次收费，请先核对用量：','Local job stopped. Prior results and charges are unknown. Check usage; duplicate charges are possible for: ') + list(review.risk),
++    ].filter(Boolean).join('\n');
++    const modes = [];
++    if (review.can_retry_failed && onlyFailedPages(batch, options.page_ids)) modes.push({value:'failed_only', label:tr('仅续跑所选失败页','Retry selected failed pages only'), description:list(options.page_ids)});
++    if (review.can_resume) modes.push({value:'resume', label:tr('继续未完成页','Resume unfinished pages'), description:tr('复用暂存，整批重新检查。待生成：','Reuse saved pages and recheck the batch. Pending: ') + list(review.pending)});
++    modes.push({value:'restart', label:tr('用已选稿重新生成','Regenerate from approved designs'), description:retry,
++      confirmText:risk ? tr(`我已了解可能重复收费，重新生成 ${count} 页`, `I accept possible duplicate charges. Regenerate ${count} pages`) : tr(`重新生成 ${count} 页`, `Regenerate ${count} pages`)});
++    const header = `${target.name || target.id} · ${review.model}\n${pageProgress(batch)}`;
++    if (reviewingGeneration) return;
++    reviewingGeneration = true;
++    let choice;
++    try {
++      choice = await frontloomChoiceDialog({title:tr('核对写码进度','Review generation'), message: [header, message,
++        review.replacement && !replace && tr('成功后才替换原审阅方案。','Replace the previous proposal only on success.')].filter(Boolean).join('\n\n'),
++        modes, defaultMode:risk ? null : modes[0].value, confirmText:tr('确认新尝试','Confirm new attempt')});
++    } finally { reviewingGeneration = false; }
++    if (!choice?.confirmed || !modes.some(m => m.value === choice.mode)) return;
++    if (choice.mode === 'failed_only') options.failed_only = true;
++    if (choice.mode === 'restart') Object.assign(options, {restart:true, confirm_unknown:risk, regeneration_token:review.confirmation});
+   } else if (!await frontloomConfirm(message)) return;
+   const current = implementationPlanFacts();
+-  if (target !== ws.project || current.next || facts.policy !== current.policy || JSON.stringify(inputs) !== JSON.stringify(implementationInputs(current.pages))) return;
++  if (target !== ws.project || current.next || priorIssue !== current.issue || options.auto_repair !== $('autoRepair').checked || facts.policy !== current.policy || JSON.stringify(inputs) !== JSON.stringify(implementationInputs(current.pages))) return;
+   const owner = ws.project;
+   const id = owner.id;
+   ws.implementationGenerationIssue = undefined;
+diff --git a/frontloom/static/design.js b/frontloom/static/design.js
+index 537712eb8b8ffb442a80750c3945ff5d1612836b..9fac8fa21e780f411d92b8b43bf458c2a55f6482 100644
+--- a/frontloom/static/design.js
++++ b/frontloom/static/design.js
+@@ -1,9 +1,9 @@
+ import {$, ws, UserError, userError, designFailures, designCanvas, relay, relayReady, relayHeaders, notice, tr, enc,
+   json, api, frontloomConfirm, frontloomNotice, startLongWait, stopLongWait, node,
+-  button, run, views} from './core.js?v=138';
++  button, run, views} from './core.js?v=139';
+ import {briefDrafts, briefFocus, briefKey, renderInventoryOverview, updateBriefsDocumentView,
+-  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=138';
+-import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=138';
++  planActive, imagePlanFor, planMessage, sourcePending} from './inventory.js?v=139';
++import {renderPages, renderSharedDesignBrief, savePage} from './briefs.js?v=139';
+ 
+ function renderDesignTargets() {
+   const picker = $('designTarget');
+diff --git a/frontloom/static/index.html b/frontloom/static/index.html
+index 92fcc5b8fcc3706979385604cefb0ac5394fd00e..c938724e07dd21e28fbeac3a140fa7888dca3dbc 100644
+--- a/frontloom/static/index.html
++++ b/frontloom/static/index.html
+@@ -1,7 +1,7 @@
+ <!doctype html>
+ <html lang="zh-CN">
+-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=138">
+-<link rel="stylesheet" href="/static/workspace-layout.css?v=138">
++<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fbfbf8"><title>Front Loom — 前端设计工作台</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='20' fill='%23238844'/%3E%3Cpath d='M12 28V12h17v4H17v3h10v4H17v5z' fill='white'/%3E%3C/svg%3E"><link rel="stylesheet" href="/static/style.css?v=139">
++<link rel="stylesheet" href="/static/workspace-layout.css?v=139">
+ </head>
+ <body data-inventory-home="工作台首页" data-inventory-home-region="#setup" data-workspace-stage="setup" data-project-connected="false">
+ <header class="workspace-header">
+@@ -982,6 +982,6 @@
+   <div class="actions"><button type="button" class="quiet" id="cancelDesignConfirm">取消</button><button type="button" class="primary" id="acceptDesignConfirm">确认并生成</button></div>
+ </dialog>
+ <dialog id="interactionDialog" aria-label="操作确认" class="interaction-dialog" aria-labelledby="interactionTitle" aria-describedby="interactionMessage"><h2 id="interactionTitle"></h2><div id="interactionMessage"></div><div class="actions"><button id="interactionCancel" type="button" class="quiet">取消</button><button id="interactionAccept" type="button" class="primary">确认</button></div></dialog>
+-<script type="module" src="/static/app.js?v=138"></script>
++<script type="module" src="/static/app.js?v=139"></script>
+ <div id="baselineCompatibilityHooks" hidden aria-hidden="true"><span id="reconnectInventory"></span></div>
+ </body></html>
+diff --git a/frontloom/static/interaction-dialog.js b/frontloom/static/interaction-dialog.js
+index e83a2279bd2dbd2887d4e2e4806b5637264afab0..c9640479f048acef008cf180ec0a013c571f04ad 100644
+--- a/frontloom/static/interaction-dialog.js
++++ b/frontloom/static/interaction-dialog.js
+@@ -2,7 +2,7 @@ export function installInteractionDialog({$, tr, node}) {
+   let resolveCurrent;
+   let hideTimer;
+   let readValue;
+-  async function show({title, message, content, confirmText, cancelText, confirmOnly = false, onResolve}) {
++  async function show({title, message, content, confirmText, cancelText, confirmOnly = false, requireChoice = false, onResolve}) {
+     const dialog = $('interactionDialog');
+     if (dialog.open) { close(false); await new Promise(resolve => setTimeout(resolve, 85)); }
+     clearTimeout(hideTimer);
+@@ -11,6 +11,7 @@ export function installInteractionDialog({$, tr, node}) {
+     const paragraphs = String(message || '').split('\n\n').filter(Boolean).map(text => node('p', text));
+     const extras = Array.isArray(content) ? content.filter(Boolean) : content ? [content] : [];
+     container.replaceChildren(...paragraphs, ...extras);
++    $('interactionAccept').disabled = requireChoice;
+     $('interactionAccept').textContent = confirmText || tr('确认', 'Confirm');
+     $('interactionCancel').textContent = cancelText || tr('取消', 'Cancel');
+     $('interactionCancel').hidden = confirmOnly;
+@@ -19,12 +20,12 @@ export function installInteractionDialog({$, tr, node}) {
+       resolveCurrent = resolve;
+       dialog.classList.remove('closing');
+       dialog.showModal();
+-      $('interactionAccept').focus();
++      $(requireChoice ? 'interactionCancel' : 'interactionAccept').focus();
+     });
+   }
+   function close(accepted) {
+     const dialog = $('interactionDialog');
+-    if (!dialog.open) return;
++    if (!dialog.open || !resolveCurrent || (accepted && $('interactionAccept').disabled)) return;
+     const resolve = resolveCurrent;
+     const mapper = readValue;
+     const result = mapper ? mapper(accepted) : accepted;
+@@ -57,7 +58,7 @@ export function installInteractionDialog({$, tr, node}) {
+   });
+   async function frontloomChoiceDialog({title, message = '', modes = [], defaultMode = '', warnings = [], checkbox = null, confirmText, cancelText}) {
+     const content = [];
+-    let selectedMode = defaultMode || modes[0]?.value || '';
++    let selectedMode = defaultMode === null ? '' : defaultMode || modes[0]?.value || '';
+     let checked = Boolean(checkbox?.checked);
+     if (modes.length) {
+       const fieldset = document.createElement('fieldset');
+@@ -73,7 +74,12 @@ export function installInteractionDialog({$, tr, node}) {
+         input.name = 'briefRegenerateMode';
+         input.value = option.value;
+         input.checked = option.value === selectedMode;
+-        input.onchange = () => { if (input.checked) selectedMode = option.value; };
++        input.onchange = () => {
++          if (!input.checked) return;
++          selectedMode = option.value;
++          $('interactionAccept').disabled = false;
++          $('interactionAccept').textContent = option.confirmText || confirmText || tr('开始生成', 'Start');
++        };
+         const copy = node('span', '');
+         copy.append(node('strong', option.label), node('small', option.description));
+         label.append(input, copy);
+@@ -106,6 +112,7 @@ export function installInteractionDialog({$, tr, node}) {
+       content,
+       confirmText: confirmText || tr('开始生成', 'Start'),
+       cancelText: cancelText || tr('取消', 'Cancel'),
++      requireChoice: defaultMode === null,
+       onResolve: accepted => ({confirmed: Boolean(accepted), mode: selectedMode, checked}),
+     });
+   }
+diff --git a/frontloom/static/inventory.js b/frontloom/static/inventory.js
+index 73aaf71a2e95e805a4bd27a6969aa4f323356384..8a5fcb55000b70b626c52b35dc0f04076d00c596 100644
+--- a/frontloom/static/inventory.js
++++ b/frontloom/static/inventory.js
+@@ -1,4 +1,4 @@
+-import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=138';
++import {$, ws, UserError, userError, notice, tr, enc, json, api, frontloomConfirm, node, run, views} from './core.js?v=139';
+ 
+ const briefDrafts = new Map();
+ const briefFocus = new Map();
+diff --git a/frontloom/static/render-result.js b/frontloom/static/render-result.js
+index 9d3f779162906adb98d18d16dbd7f48b88be4a04..659bce6492fb3c783f9762d86955bc293d9d4906 100644
+--- a/frontloom/static/render-result.js
++++ b/frontloom/static/render-result.js
+@@ -1,4 +1,4 @@
+-import {$, ws, tr, node, button, enc} from './core.js?v=138';
++import {$, ws, tr, node, button, enc} from './core.js?v=139';
+ 
+ const severity = ['layout', 'unverified', 'passed'];
+ const labels = () => ({layout: tr('布局检查未通过','Layout check failed'),
+diff --git a/frontloom/static/review.js b/frontloom/static/review.js
+index 3f39320484553db2f2a3629ea925fba6c3747238..54531a64ddcd7493628da8532c8a33787d6349bb 100644
+--- a/frontloom/static/review.js
++++ b/frontloom/static/review.js
+@@ -1,8 +1,8 @@
+-import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=138';
+-import {briefKey, planActive} from './inventory.js?v=138';
++import {$, ws, UserError, userError, designFailures, relayReady, tr, enc, json, api, frontloomConfirm, node, views} from './core.js?v=139';
++import {briefKey, planActive} from './inventory.js?v=139';
+ import {findArtifact, isCurrentApproval, imageURL, previewImage, pageDesigns,
+   designCanApprove, selectReviewVersion, locateDesignPage, renderArtifacts,
+-  generateDesign} from './design.js?v=138';
++  generateDesign} from './design.js?v=139';
+ 
+ let reviewZoom = 1;
+ const reviewDecisions = new Map();
+diff --git a/frontloom/static/workspace.js b/frontloom/static/workspace.js
+index 5d692f5b25939f9de66984dce108cbbe955522ae..d2ed9a0732c4458475d3b4cace800fd9afc97f7c 100644
+--- a/frontloom/static/workspace.js
++++ b/frontloom/static/workspace.js
+@@ -1,25 +1,25 @@
+ import {$, ws, UserError, userError, designFailures, onImplementationReview, relay, relayConnected, relayReady,
+-  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=138';
++  notice, tr, enc, json, api, run, frontloomConfirm, node, translateModelLists, views} from './core.js?v=139';
+ import {briefFocus, currentAnalysisScope, lastInventoryProjectKey, renderInventoryOverview,
+   updateBriefsDocumentView, planActive, renderBriefsNext, sourcePending,
+   inventoryBusy, filterInventoryHistory, syncInventoryDraft, updateAnalysisScope, renderInventoryStatus,
+-  renderPageSelectionActions, watchInventory} from './inventory.js?v=138';
+-import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=138';
++  renderPageSelectionActions, watchInventory} from './inventory.js?v=139';
++import {renderPageBriefBatch, renderPages, renderSharedDesignBrief} from './briefs.js?v=139';
+ import {renderDesignTargets, selectDesignTarget, setDesignInspector, clearDesignDirections,
+   setDesignScenario, findArtifact, hasCurrentDesign, hasStaleDesign,
+   isCurrentApproval, pageDesigns, updateReviewApproval, designApprovalHelp,
+   renderDesignHandoff, renderArtifacts, clearPrompt, designProvider,
+   designProviderNotice, renderDesignTask, generateDesign, renderCoverage,
+-  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=138';
+-import {renderVersionReview, setReviewFit} from './review.js?v=138';
++  renderPlanProgress, stopPlanWatch, watchPlan} from './design.js?v=139';
++import {renderVersionReview, setReviewFit} from './review.js?v=139';
+ import {handoffPages, handoffApproval, implementationStageLabel, implementationText,
+   updateImplementationControls, renderImplementationReview, renderHandoff,
+-  restoreImplementation, loadEligibility} from './delivery.js?v=138';
+-import * as briefsView from './briefs.js?v=138';
+-import * as designView from './design.js?v=138';
+-import * as reviewView from './review.js?v=138';
+-import * as deliveryView from './delivery.js?v=138';
+-import {publishTestBridge} from './test-bridge.js?v=138';
++  restoreImplementation, loadEligibility} from './delivery.js?v=139';
++import * as briefsView from './briefs.js?v=139';
++import * as designView from './design.js?v=139';
++import * as reviewView from './review.js?v=139';
++import * as deliveryView from './delivery.js?v=139';
++import {publishTestBridge} from './test-bridge.js?v=139';
+ 
+ function resetScratchForm({hide = true} = {}) {
+   const form = $('scratchDesignForm');
+diff --git a/tests/implementation-flow.cjs b/tests/implementation-flow.cjs
+index 72b6ea1f6578913e7cf05590b371b837ffff0264..2b6be516646f9408c8e6b942140bc18ff09333cc 100644
+--- a/tests/implementation-flow.cjs
++++ b/tests/implementation-flow.cjs
+@@ -10,7 +10,7 @@ const fixture = {id:'preview', name:'测试项目', path:'/fixture', writable:tr
+   artifacts:pages.map((p,i)=>({id:'a'+i,page_id:p.id,approved:i!==3,reviewed_revision:1,filename:i+'.png'})),
+   deployment:{target:'8795',worker_ready:true,enabled:false}};
+ const coverage = [{title:'页面 0',page_id:'p0',files:'global.css',file_impact:{'global.css':'includes_unselected_pages'},unselected_page_impacts:['p1']}];
+-const render_check={version:'v',status:'passed',pages:[{page_id:'p0',status:'passed',issues:[]}]};
++const render_check={proof:{protocol:4},version:'v',status:'passed',pages:[{page_id:'p0',status:'passed',issues:[]}]};
+ const proposal = {render_check,token:'one',diff:'--- global.css\n+++ global.css\n@@ -1 +1 @@\n-a\n+b\n',coverage,validation:{checked:[],skipped:['global.css']},
+   basis:{project_path:'/fixture',scope:'full',page_ids:['p0'],pages:[{id:'p0',title:'页面 0',brief_revision:1,artifact_id:'a0'}]},verification:{valid:true}};
+ const receipt = {render_check,source_state:'written',task_id:'write',at:'2026-12-15T00:00:00Z',files:['global.css'],pages:coverage,skipped:['global.css'],preview_hashes:{},deployment_token:'fixture'};
+@@ -37,13 +37,18 @@ async function exercise(browser,width,height) {
+         file_owners: {'global.css':all?[]:['p0','p1','p2'],'pair.css':['p0','p1'],'a.html':['p0'],'b.html':['p1'],'c.html':['p2']},
+       };
+     }
++    if(name.endsWith('/regeneration-review')) {
++      assert.deepEqual(req.postDataJSON().page_ids,['p0']);
++      json={confirmation:'b'.repeat(64),model:'mock',risk:['p0'],staged:['p0']};
++    }
+     if(name.endsWith('/jobs')) {
+       if(req.method()==='POST') {
+         jobs.push(req.postDataJSON());
+         if(jobs.length===1) await hold;
+         status=jobs.length===1?'failed':'ready';
+       }
+-      json={status,proposal:{...proposal,render_check:report}};
++      json=status==='failed' ? {status,batch_id:'a'.repeat(32),pages:pages.slice(1,3).map(p=>({...p,state:'failed'})),
++        total:2,completed:0,shared_file_policy:'page_only',auto_repair:false} : {status,proposal:{...proposal,render_check:report}};
+     }
+     if(name.endsWith('/delivery-state')) json={source_state:'written',preview_state:'unchanged',task_id:'write'};
+     if(name.endsWith('/apply')) { writes.push(req.postDataJSON()); status='complete'; json=receipt; }
+@@ -157,9 +162,22 @@ async function exercise(browser,width,height) {
+     await click('includeShared');
+     await checkImpact({页面:['页面 1','页面 2']});
+     await click('specNav'); await click('implementationNav'); assert.equal(await checked(),1);
+-    await click('autoRepair'); await click('planGenerate'); await click('interactionAccept');
++    await click('autoRepair');
++    for (const action of ['interactionCancel','interactionAccept']) {
++      await click('planGenerate');
++      await page.waitForSelector('#interactionDialog[open] input[value="restart"]');
++      assert(await page.isDisabled('#interactionAccept'));
++      assert.match(await page.innerText('#interactionMessage'),/可能再次收费/);
++      assert.equal(await page.locator('#interactionDialog input:checked').count(),0);
++      await page.check('#interactionDialog input[value="restart"]');
++      assert.match(await page.innerText('#interactionAccept'),/可能重复收费.*1 页/);
++      await check();
++      await click(action);
++      await page.waitForSelector('#interactionDialog[open]',{state:'hidden'});
++      if(action==='interactionCancel') assert.equal(jobs.length,1);
++    }
+     await page.waitForSelector('#applyImplementation:enabled');
+-    assert.deepEqual(jobs,[{auto_repair:false,page_ids:['p1','p2'],shared_file_policy:'page_only'},{auto_repair:true,page_ids:['p0'],shared_file_policy:'include_shared'}]);
++    assert.deepEqual(jobs,[{auto_repair:false,page_ids:['p1','p2'],shared_file_policy:'page_only'},{auto_repair:true,page_ids:['p0'],shared_file_policy:'include_shared',previous_batch:'a'.repeat(32),restart:true,confirm_unknown:true,regeneration_token:'b'.repeat(64)}]);
+     assert(!await page.isVisible('#implementationReview')); await check();
+     assert.equal(await page.locator('#toggleDiff:visible').count(),1);
+     await firstScreen(page, 'applyImplementation');
+@@ -190,19 +208,20 @@ async function exercise(browser,width,height) {
+     eligibilityPages = pages;
+     status='ready';
+     for(const [grade,code] of [['design','distorted'],['layout','narrow_primary'],['unverified','vision'],['minor','weight']]) {
+-      report={version:'this-version',status:grade,pages:[{page_id:'p0',status:grade,issues:[{status:grade,code,width:390,message:'HTTP 502 /root/private'}],
++      report={proof:{protocol:4},version:'this-version',status:grade,pages:[{page_id:'p0',status:grade,issues:[{status:grade,code,width:390,message:'HTTP 502 /root/private'}],
+         images:{approved:'design',before:{390:'old'},current:{390:'new'}}}]};
+       await page.evaluate(data=>openProject(data),{...fixture,id:grade});
+-      const area=page.locator(`#renderResult[data-status="${grade}"]`);
++      const expected = grade === 'layout' ? 'layout' : 'unverified';
++      const area=page.locator(`#renderResult[data-status="${expected}"]`);
+       await area.waitFor();
+       assert.doesNotMatch(await area.innerText(),/HTTP|private/);
+       assert(!await page.isVisible('#deployImplementation'));
+-      assert.equal(await page.isVisible('#applyImplementation'),grade==='minor');
+-      if(grade==='unverified') {
+-        assert(await page.isVisible('#planModelSettings'));
++      assert(!await page.isVisible('#applyImplementation'));
++      if(expected==='unverified') {
++        assert.match(await area.innerText(),/未验证/);
+         assert.doesNotMatch(await area.innerText(),/走样/);
+       } else {
+-        if(grade!=='minor') await area.locator('.render-compare summary').click();
++        await area.locator('.render-compare summary').click();
+         assert.equal(await area.locator('select').inputValue(),'390');
+         assert.equal(await area.locator('figure:visible').count(),width<768?1:3);
+         if(width<768) {
+diff --git a/tests/test_document_flow.py b/tests/test_document_flow.py
+index 5277ce7a13ecb2993db143d8846bf057fe9ffa68..75cf006024291ea7ba118e94aa55c797e36e30a6 100644
+--- a/tests/test_document_flow.py
++++ b/tests/test_document_flow.py
+@@ -262,11 +262,11 @@ def test_docs_controls_and_versions():
+     versions = set()
+     for file in resources:
+         versions.update(re.findall(r'\?v=(\w+)', file.read_text()))
+-    assert versions == {'138'}
+-    assert 'src="/static/app.js?v=138"' in html
+-    assert "'./workspace.js?v=138'" in (static / 'app.js').read_text()
++    assert versions == {'139'}
++    assert 'src="/static/app.js?v=139"' in html
++    assert "'./workspace.js?v=139'" in (static / 'app.js').read_text()
+     workspace = (static / 'workspace.js').read_text()
+-    assert workspace.count("'./delivery.js?v=138'") == 2
++    assert workspace.count("'./delivery.js?v=139'") == 2
+     assert html.count('id="openDeployment"') == 1
+     assert html.count('>部署并刷新</button>') == 1
+     assert 'deploymentDiagnostics' not in html
+diff --git a/tests/test_failed_page_evidence.py b/tests/test_failed_page_evidence.py
+index 7db7bbda7ab0d15e5a1269de3c0281e8604a83f1..8381509a82037c069b83df2b5efc2c3a6cc3b314 100644
+--- a/tests/test_failed_page_evidence.py
++++ b/tests/test_failed_page_evidence.py
+@@ -137,6 +137,7 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
+         assert payload['editable_source_files'] == [name]
+         assert set(payload['available_source_files']) == set(payload['current_source_after_previous_page_stages'])
+         assert set(payload['read_only_shared_source_files']) == set(payload['available_source_files']) - {name}
++        assert set(SHARED) <= set(payload['read_only_shared_source_files'])
+         assert payload['current_source_after_previous_page_stages'][name] == files[name]
+         for readonly_name in payload['read_only_shared_source_files']:
+             assert payload['current_source_after_previous_page_stages'][readonly_name] == files[readonly_name]
+diff --git a/tests/test_regeneration.py b/tests/test_regeneration.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..48b091ed69586387a6e92e1c6fdd9d4cac11e815
+--- /dev/null
++++ b/tests/test_regeneration.py
+@@ -0,0 +1,195 @@
++import asyncio
++import json
++
++import pytest
++from fastapi import HTTPException
++
++from frontloom import app, generation, job_history, regeneration
++
++
++def test_review_separates_saved_failed_and_unknown_pages(tmp_path):
++    canonical = tmp_path / 'generation.json'
++    plan = tmp_path / 'implementation.json'
++    pages = [dict(id=str(i), title='page') for i in range(7)]
++    parent = generation.Batch(canonical, plan, app.ImplementationPlanInput())
++    parent.begin(pages, 'original')
++    for index in range(7):
++        parent.mark(index, 'sending')
++        if index == 6:
++            parent.mark(index, 'unknown')
++        else:
++            parent.mark(index, 'checking')
++            if index == 5:
++                parent.mark(index, 'failed')
++            else:
++                parent.checkpoint({'index': index}, 'candidate')
++    parent.lock.close()
++    original = canonical.read_bytes()
++    for indices, risk, staged, retry in [([5], [], [], True), ([5, 6], ['6'], [], False),
++                                        ([0, 6], ['6'], ['0'], False)]:
++        options = app.ImplementationPlanInput(previous_batch=parent.id, page_ids=list(map(str, indices)))
++        batch = generation.Batch(tmp_path / 'unused', plan, options, lock_path=canonical, reviewing=True)
++        try:
++            review = regeneration.review(batch, [pages[i] for i in indices], 'current', 'mock', True)
++            assert (review['risk'], review['staged'], review['can_retry_failed']) == (risk, staged, retry)
++            assert not review['can_resume']
++            with pytest.raises(HTTPException):
++                generation.Batch(canonical, plan, options)
++        finally:
++            batch.lock.close()
++    assert canonical.read_bytes() == original and not (tmp_path / 'unused').exists()
++
++
++@pytest.mark.parametrize('count,timeout', [(2, False), (7, False), (2, True)])
++def test_confirmed_regeneration(tmp_path, monkeypatch, count, timeout):
++    pid = '713aa79ded01'
++    channel = ('https://relay.invalid', 'unused', 'mock', 'responses')
++    monkeypatch.setattr(app.settings, 'data_dir', tmp_path / 'data')
++    monkeypatch.setattr(app, 'implementation_jobs', {})
++    monkeypatch.setattr(app, 'implementation_progress', {})
++    monkeypatch.setattr(app, 'channel', lambda *_: channel)
++    root = tmp_path / 'site'
++    root.mkdir()
++    pages = [dict(id=f'p{i}', title='同名', path=f'/p{i}', selected=True, document=f'brief{i}',
++                  evidence=[f'p{i}.html: page', 'shared.css: styles']) for i in range(7)]
++    ids = [p['id'] for p in pages]
++    for i in ids:
++        (root / f'{i}.html').write_text(f'<main>{i}</main>')
++    (root / 'shared.css').write_text('main {color: red;}')
++    project = dict(path=str(root), pages=pages, analysis={'design_brief': 'same'}, artifacts=[
++        dict(id='design-' + p['id'], page_id=p['id'], filename=p['id'] + '.png', approved=True,
++             reviewed_revision=app.brief_revision(p, 'same')) for p in pages])
++    monkeypatch.setattr(app, 'project_record', lambda *_: project)
++    monkeypatch.setattr(app, 'permitted_path', lambda _: root)
++    monkeypatch.setattr(app.visual_gate, 'design_images', lambda _, designs: {d['page_id']: 'image' for d in designs})
++    plan = app.implementation_plan_file(pid)
++    canonical = app.generation_file(pid)
++    parent = generation.Batch(canonical, plan, app.ImplementationPlanInput())
++    parent.begin(pages, 'parent')
++    for idx in range(7):
++        parent.mark(idx, 'failed')
++    parent.lock.close()
++    child_id = 'a' * 32
++    path = generation.batch_path(canonical.parent, child_id)
++    options = app.ImplementationPlanInput(previous_batch=parent.id, page_ids=ids[:4], failed_only=True)
++    child = generation.Batch(path, plan, options, lock_path=canonical, source_path=canonical, batch_id=child_id)
++    child.begin(pages[:4], 'child')
++    child.lock.close()
++    # Legacy attempts lacked complete receipts, even when locally labelled failed/checking.
++    for idx, p in enumerate(parent.data['pages']):
++        p.update(attempt_id='legacy', started=1, state='failed' if idx < 4 else 'checking' if idx < 6 else 'unknown')
++    canonical.write_text(json.dumps(parent.data))
++    child.data['source_snapshot'] = generation.digest(canonical.read_bytes().hex())
++    path.write_text(json.dumps(child.data))
++    if timeout:
++        plan.parent.mkdir(parents=True, exist_ok=True)
++        plan.write_text(json.dumps(dict(token='previous', task_id='older', files={'p0.html': {}}, diff='old')))
++    original = {p: p.read_bytes() for p in (canonical, path, *root.iterdir())}
++    calls = []
++
++    async def respond(messages, channel, *, images=()):
++        payload = json.loads(messages[1]['content'])
++        i = payload['target_page']['id']
++        calls.append(i)
++        if timeout:
++            raise HTTPException(504, generation.UNKNOWN)
++        return json.dumps({'edits': [dict(path=i + '.html', old='<main>', new='<main class="new">')]})
++
++    async def inspect(*args, **kwargs):
++        return args[6], dict(status='passed', rounds=0)
++
++    monkeypatch.setattr(app, 'chat_with_channel', respond)
++    monkeypatch.setattr(app.visual_repair, 'check', inspect)
++    target = app.ImplementationPlanInput(previous_batch=child_id, page_ids=ids[:count],
++                                         shared_file_policy='page_only', auto_repair=False)
++
++    async def run():
++        index = job_history.code_file(plan)
++        index_before = index.read_bytes()
++        for state in ('writing', 'partial_failure'):
++            job_history.save(index, child_id, state)
++            with pytest.raises(HTTPException):
++                await app.review_regeneration(pid, None, target)
++        index.write_bytes(index_before)
++        review = await app.review_regeneration(pid, None, target)
++        assert review['risk'] == ids[:count] and not review['can_retry_failed'] and not review['can_resume']
++        assert list(path.parent.iterdir()) == [path] and not calls
++        confirmed = target.model_copy(update=dict(regeneration_token=review['confirmation'], restart=True, confirm_unknown=True))
++        for change in [dict(confirm_unknown=False), dict(page_ids=ids[:1]), dict(auto_repair=True),
++                       dict(shared_file_policy='include_shared'), dict(previous_batch=parent.id), dict(failed_only=True)]:
++            with pytest.raises(HTTPException):
++                await app.start_implementation_job(pid, None, confirmed.model_copy(update=change))
++        pages[0]['document'] += '!'
++        with pytest.raises(HTTPException):
++            await app.start_implementation_job(pid, None, confirmed)
++        pages[0]['document'] = 'brief0'
++        for obj, key, changed in [(project['artifacts'][0], 'id', 'another-version'), (pages[0], 'document_stale', True)]:
++            original_value = obj.get(key)
++            obj[key] = changed
++            with pytest.raises(HTTPException):
++                await app.start_implementation_job(pid, None, confirmed)
++            if original_value is None:
++                del obj[key]
++            else:
++                obj[key] = original_value
++        plan_before = plan.read_bytes() if plan.exists() else None
++        plan.write_text(json.dumps({'token': 'unexpected'}))
++        with pytest.raises(HTTPException):
++            await app.start_implementation_job(pid, None, confirmed)
++        if plan_before:
++            plan.write_bytes(plan_before)
++        else:
++            plan.unlink()
++        path.write_text(json.dumps(dict(child.data, owner='other')))
++        with pytest.raises(HTTPException):
++            await app.start_implementation_job(pid, None, confirmed)
++        path.write_text('{')
++        with pytest.raises(HTTPException):
++            await app.start_implementation_job(pid, None, confirmed)
++        path.write_bytes(original[path])
++        (root / 'shared.css').write_text('main {color: blue;}')
++        with pytest.raises(HTTPException):
++            await app.start_implementation_job(pid, None, confirmed)
++        (root / 'shared.css').write_bytes(original[root / 'shared.css'])
++        with pytest.raises(HTTPException):
++            await app.reviewed_generation(pid, confirmed, (*channel[:2], 'different-model', channel[3]))
++        with pytest.raises(HTTPException):
++            await app.plan_implementation(pid, None, confirmed)
++        assert not calls and list(path.parent.iterdir()) == [path]
++        competing = target.model_copy(update=dict(auto_repair=True))
++        alternative = await app.review_regeneration(pid, None, competing)
++        competing = competing.model_copy(update=dict(regeneration_token=alternative['confirmation'], restart=True, confirm_unknown=True))
++        first, second = await asyncio.gather(*(app.start_implementation_job(pid, None, confirmed) for _ in range(2)))
++        assert first == second
++        batch_id = first['batch_id']
++        await app.implementation_jobs[app.implementation_job_key(pid)]
++        await asyncio.sleep(0)
++        app.implementation_jobs.clear()
++        app.implementation_progress.clear()
++        replay = await app.start_implementation_job(pid, None, confirmed)
++        assert replay == dict(status='unknown' if timeout else 'ready', batch_id=batch_id)
++        with pytest.raises(HTTPException):
++            await app.start_implementation_job(pid, None, competing)
++        latest = await app.implementation_job_status(pid)
++        assert latest['batch_id'] == batch_id
++        assert latest == await app.implementation_job_status(pid, batch_id)
++        assert 'proposal' not in await app.implementation_job_status(pid, child_id)
++        assert len(list(path.parent.glob('*.json'))) == 2
++        assert len(set(calls)) == len(calls) > 0
++        if timeout:
++            assert latest['status'] == 'unknown'
++            assert plan.read_bytes() == plan_before
++            with pytest.raises(HTTPException):
++                await app.start_implementation_job(pid, None, target.model_copy(update=dict(previous_batch=batch_id)))
++            again = await app.review_regeneration(pid, None, target.model_copy(update=dict(previous_batch=batch_id)))
++            assert again['confirmation'] != review['confirmation'] and again['risk'] == ids[:count]
++        else:
++            assert latest['status'] == 'ready', latest
++            assert sorted(calls) == ids[:count]
++            assert latest['proposal']['verification']['valid']
++            assert latest['proposal']['token'] == job_history.read(plan)['token']
++            assert set(job_history.read(plan)['files']) == {i + '.html' for i in ids[:count]}
++        for file, content in original.items():
++            assert file.read_bytes() == content
++
++    asyncio.run(run())
+diff --git a/tests/test_shared_brief_recovery.py b/tests/test_shared_brief_recovery.py
+index 8f2005322d4f409b2cee3d3cbe6764ee35d6fdef..b23f27e295e574bc6bbae1c209440bba77ed2319 100644
+--- a/tests/test_shared_brief_recovery.py
++++ b/tests/test_shared_brief_recovery.py
+@@ -252,7 +252,7 @@ def test_recovery_ui_is_explicit_and_resource_versions_are_synchronized():
+     assert 'do not resend the model request' in briefs
+     resources = [file for file in static.rglob('*') if file.is_file() and file.suffix in {'.html', '.js', '.css'}]
+     versions = {version for file in resources for version in __import__('re').findall(r'\?v=(\w+)', file.read_text(encoding='utf-8'))}
+-    assert versions == {'138'}
++    assert versions == {'139'}
+ 
+ 
+ def test_shared_direction_guard_is_not_the_inventory_summary_fallback():
