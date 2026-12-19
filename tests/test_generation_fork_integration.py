@@ -55,6 +55,39 @@ def test_authorized_fork_creation_indexes_child_without_touching_parent(tmp_path
     assert generation.status(parent_path, plan, lock_path=parent_path, batch_id=parent.id)['pages'][1]['state'] == 'unknown'
 
 
+
+
+def test_ordinary_resume_rejects_fork_history_before_job_or_model_call(tmp_path, monkeypatch):
+    project_id = '713aa79ded01'
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
+    monkeypatch.setattr(app, 'implementation_jobs', {})
+    monkeypatch.setattr(app, 'implementation_progress', {})
+    plan = app.implementation_plan_file(project_id)
+    parent_path = app.generation_file(project_id)
+    parent = generation.Batch(parent_path, plan, app.ImplementationPlanInput())
+    parent.begin([dict(id='page', title='页面')], 'parent')
+    parent.mark(0, 'failed')
+    parent.lock.close()
+    options = app.ImplementationPlanInput(previous_batch=parent.id, failed_only=True, page_ids=['page'])
+    child_id = 'e' * 32
+    child = generation.Batch(generation.batch_path(parent_path.parent, child_id), plan, options,
+                             lock_path=parent_path, source_path=parent_path, batch_id=child_id)
+    child.begin([dict(id='page', title='页面')], 'child')
+    child.mark(0, 'sending')
+    child.lock.close()
+
+    calls = []
+    async def model_job(*args, **kwargs):
+        calls.append(True)
+
+    monkeypatch.setattr(app, 'run_implementation_job', model_job)
+    with pytest.raises(HTTPException) as rejected:
+        app.start_batch(project_id, app.ImplementationPlanInput(previous_batch=parent.id), ('unused',) * 4)
+    assert rejected.value.status_code == 409
+    assert '未重发' in str(rejected.value.detail)
+    assert calls == []
+
+
 def test_cancelled_fork_is_recorded_only_in_child(tmp_path):
     root = tmp_path / 'projects' / 'demo'
     parent_path = root / 'generation.json'
