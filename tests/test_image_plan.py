@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+import pytest
 from frontloom import app as module
 
 
@@ -86,3 +87,50 @@ def test_reject_unknown_missing_duplicate_and_empty_groups():
     scoped = {'/a': {'id': 'a'}, '/b': {'id': 'b'}}
     for paths in (['/a'], ['/a', '/c'], ['/a', '/a', '/b'], []):
         assert module.normalize_image_plan([{'title': '页面', 'reason': '同一任务', 'paths': paths}], scoped) is None
+
+
+def test_plan_resume_requires_verified_recoverable_artifact(tmp_path, monkeypatch):
+    monkeypatch.setattr(module.settings, 'data_dir', tmp_path / 'data')
+    project_id = 'integrity-check'
+    artifact_dir = tmp_path / 'data' / 'projects' / project_id
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / 'broken.png').write_bytes(b'not an image')
+    project = {
+        'analysis': {'design_brief': '共享规则'},
+        'pages': [{'id': 'page', 'document': '文档'}],
+        'artifacts': [{'id': 'artifact', 'page_id': 'page', 'filename': 'broken.png',
+                       'brief_revision': module.brief_revision({'id': 'page', 'document': '文档'}, '共享规则')}],
+    }
+    plan = [{'page_ids': ['page']}]
+    previous = {'completed': {'0': 'artifact'}, 'verified_entries': {
+        '0': {'artifact_id': 'artifact', 'filename': 'broken.png', 'sha256': module.sha256(b'not an image').hexdigest(),
+              'page_ids': ['page']},
+    }}
+    assert module.plan_completed(project_id, project, plan, previous) == {}
+    assert module.plan_completed(project_id, project, plan, {'completed': {'0': 'artifact'}}) == {}
+
+
+def test_unknown_send_history_from_same_parent_batch_rejects_before_model_call(monkeypatch):
+    project = {
+        'source_mode': 'scratch',
+        'pages': [{'id': 'page', 'title': '页面', 'selected': True, 'document': '文档'}],
+        'analysis': {
+            'plan_id': 'plan', 'plan_version': 'version', 'scope_version': 'scope',
+            'inventory_confirmed': True, 'confirmed_page_ids': ['page'],
+            'image_plan': [{'title': '页面', 'page_ids': ['page'], 'reason': '测试'}],
+        },
+        'plan_run_history': {
+            'parent': {'parent_batch_id': 'parent', 'plan_id': 'plan', 'batch_page_ids': ['page'],
+                       'send_history': {'0': {'status': 'unknown'}}},
+        },
+    }
+    current = {'parent_batch_id': 'parent', 'plan_id': 'plan', 'batch_page_ids': ['page'],
+               'status': 'failed', 'send_history': {}}
+    calls = []
+    monkeypatch.setattr(module, 'project_record', lambda project_id: project)
+    monkeypatch.setattr(module, 'reconcile_plan', lambda project_id, run: current)
+    monkeypatch.setattr(module, 'jobs', type('Jobs', (), {'start': lambda *args: calls.append(args)})())
+    with pytest.raises(module.HTTPException) as error:
+        module.start_checked_plan('project', module.PlanRunInput(plan_id='plan', selected_page_ids=['page'], retry=True), None)
+    assert error.value.status_code == 409
+    assert calls == []
