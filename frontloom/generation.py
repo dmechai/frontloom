@@ -105,6 +105,10 @@ def public(data, active=False):
             item['state'] = 'checking'
         if not active and item['state'] == 'sending':
             item['state'] = 'unknown'
+        # A page that went out without a proven complete response is an unknown
+        # result, whatever local bookkeeping calls it, so no entry may re-send it.
+        if not active and item['state'] in ('failed', 'queued') and send_receipt(page) == 'unproven':
+            item['state'] = 'unknown'
         pages.append(item)
     unknown = any(p['state'] == 'unknown' for p in pages)
     return dict(batch_id=data['id'], pages=pages, completed=len(verified), total=len(pages),
@@ -137,6 +141,45 @@ def recorded_indices(data):
     return {entry['index'] for entry in entries}
 
 
+SEND_MARKERS = ('started', 'attempt_id', 'received_attempt_id', 'completed_attempt_id', 'refused_attempt_id')
+
+
+def send_receipt(page):
+    """Classify a page's send history: 'unsent', 'complete', 'refused' or 'unproven'.
+
+    'complete' means the relay returned a full response for this exact attempt:
+    mark('checking') stamps both the received and the completed receipt with the
+    same attempt id once chat_with_channel returned.
+    'refused' means the attempt ended with a definite upstream refusal that
+    produced no response at all, recorded by mark(..., receipt='refused').
+    Anything else that still carries a send marker proved only that a request
+    went out, so re-sending it could duplicate an unknown result.
+    """
+    if not any(key in page for key in SEND_MARKERS):
+        return 'unsent'
+    attempt = page.get('attempt_id')
+    if not (isinstance(attempt, str) and attempt and page.get('started')):
+        return 'unproven'
+    if page.get('received_attempt_id') == attempt and page.get('completed_attempt_id') == attempt:
+        return 'complete'
+    if page.get('refused_attempt_id') == attempt:
+        return 'refused'
+    return 'unproven'
+
+
+def require_proven_resend(parent, indices):
+    """Refuse to re-send pages whose previous request left no complete response."""
+    pages = parent.get('pages')
+    if not isinstance(pages, list):
+        raise HTTPException(409, '无法核实原批次记录，未发送请求。')
+    for index in indices:
+        page = pages[index]
+        if not isinstance(page, dict):
+            raise HTTPException(409, '无法核实原页面记录，未发送请求。')
+        if send_receipt(page) == 'unproven':
+            raise HTTPException(409, '原批次已发送请求但无法核实完整响应，未重发。')
+
+
 def require_failed_parent(parent, requested):
     pages = parent.get('pages')
     if parent.get('parent_batch') or not isinstance(pages, list) or not pages:
@@ -155,11 +198,8 @@ def require_failed_parent(parent, requested):
         if page.get('state') != 'failed' or index in saved:
             raise HTTPException(409, '仅允许选择来源批次中明确失败的页面续跑。')
         # Older receipts proved only that some text arrived, not protocol completion.
-        if any(key in page for key in ('started', 'attempt_id', 'received_attempt_id', 'completed_attempt_id')):
-            attempt = page.get('attempt_id')
-            if (not isinstance(attempt, str) or not attempt or not page.get('started')
-                    or page.get('received_attempt_id') != attempt or page.get('completed_attempt_id') != attempt):
-                raise HTTPException(409, '原批次已发送请求但无法核实完整响应，未重发。')
+        if send_receipt(page) == 'unproven':
+            raise HTTPException(409, '原批次已发送请求但无法核实完整响应，未重发。')
     if not selected <= seen:
         raise HTTPException(409, '所选页面不属于原始批次。')
 
@@ -187,9 +227,10 @@ def require_unsent_forks(project_dir, parent_id, snapshot, requested):
                 raise HTTPException(409, '无法核实续跑页面，未发送请求。')
             if page['id'] not in requested:
                 continue
-            # mark('sending') persists both fields before the relay is called.
-            if (page.get('state') not in ('failed', 'queued') or 'attempt_id' in page or 'started' in page
-                    or 'received_attempt_id' in page or 'completed_attempt_id' in page or index in saved):
+            # mark('sending') persists the send marker before the relay is called, so a
+            # fork that already sent the page cannot prove an unsent prior request.
+            if (page.get('state') not in ('failed', 'queued') or send_receipt(page) != 'unsent'
+                    or index in saved):
                 raise HTTPException(409, '所选页在续跑批次中已有请求或结果未确定，未重发。')
 
 
@@ -291,6 +332,10 @@ class Batch:
                 raise HTTPException(409, UNKNOWN)
             if not options.previous_batch:
                 raise HTTPException(409, '已有暂存进度，请查询后台任务。')
+            # The ordinary resume re-sends every page it did not finish, so it must
+            # apply the same send-history rule as the independent fork.
+            saved = recorded_indices(old)
+            require_proven_resend(old, [i for i in range(len(old['pages'])) if i not in saved])
             if not options.restart:
                 self.previous = old
         if not old.get('pages') and record.get('status') == 'ready' and self.plan.exists():
@@ -348,16 +393,21 @@ class Batch:
         self.save(dict(self.data, correction_requests_used=used + 1))
         return True
 
-    def mark(self, index, state):
+    def mark(self, index, state, *, receipt=None):
         pages = list(self.data['pages'])
         page = pages[index] = dict(pages[index], state=state, updated=time())
         if state == 'sending':
             page.pop('received_attempt_id', None)
             page.pop('completed_attempt_id', None)
+            page.pop('refused_attempt_id', None)
             page.update(attempt_id=uuid4().hex, started=time())
         elif state == 'checking' and self.data['pages'][index]['state'] == 'sending':
             # chat_with_channel returned; subsequent local validation may still fail.
             page['received_attempt_id'] = page['completed_attempt_id'] = page['attempt_id']
+        elif receipt == 'refused' and page.get('attempt_id'):
+            # A definite refusal produced no response, so this exact attempt is
+            # known to have no result and may be retried safely.
+            page['refused_attempt_id'] = page['attempt_id']
         self.save(dict(self.data, pages=pages))
 
     def checkpoint(self, entry, candidate_hash):

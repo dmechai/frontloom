@@ -3970,7 +3970,10 @@ async def logged_implementation_plan(
                 if batch:
                     uncertain = (batch.data['pages'][index]['state'] == 'sending' and
                                  (exc.status_code in (504, 524) or exc.detail == generation.UNKNOWN))
-                    batch.mark(index, 'unknown' if uncertain else 'failed')
+                    # A definite failure produced no response at all, so its attempt is
+                    # known to hold no result; only an uncertain one may not be retried.
+                    batch.mark(index, 'unknown' if uncertain else 'failed',
+                               receipt=None if uncertain else 'refused')
                     if uncertain:
                         raise HTTPException(504, generation.UNKNOWN) from exc
                 raise

@@ -276,6 +276,42 @@ def completed_reason(protocol, reason):
                       'anthropic': ('end_turn', 'stop_sequence')}.get(protocol, ())
 
 
+def settled_text(value):
+    """Extract the authoritative text an upstream declares in a terminal payload."""
+    if isinstance(value, str):
+        return value
+    parts: list[str] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get('type')
+        if kind == 'reasoning':
+            # Reasoning summaries are not body text, so they are not collected here.
+            continue
+        if kind in ('message', 'output_text') or 'content' in item:
+            for part in item.get('content') or []:
+                if isinstance(part, dict) and part.get('type') == 'output_text':
+                    parts.append(part.get('text') or '')
+        elif isinstance(item.get('text'), str):
+            parts.append(item['text'])
+    return ''.join(parts)
+
+
+def settled_response(result):
+    """Return the text a terminal responses payload proves, or None.
+
+    Only the responses protocol publishes the authoritative body in its terminal
+    event; chat-completion, anthropic and gemini terminal chunks carry none, so
+    they are judged by finish reason alone.
+    """
+    if not isinstance(result, dict) or not completed_response(result):
+        return None
+    output = result.get('output')
+    if not isinstance(output, list) or not output:
+        return None
+    return settled_text(output)
+
+
 class RelayEventText:
     def __init__(self, protocol: str):
         self.protocol = protocol
@@ -283,6 +319,8 @@ class RelayEventText:
         self.finished = False
         self.complete = False
         self.stop_reason = None
+        # Every terminal payload that declares the authoritative text, in arrival order.
+        self.declared: list[str] = []
 
     def feed(self, line: str) -> None:
         from .app import implementation_end_reason
@@ -314,6 +352,11 @@ class RelayEventText:
             self.finished = True
             if self.protocol == 'responses' and event['type'] == 'response.completed':
                 self.complete = completed_response(event.get('response', {}))
+                # The terminal payload carries the authoritative body; a shrunken
+                # increment stream cannot prove the text it never delivered.
+                settled = settled_response(event.get('response', {}))
+                if settled is not None:
+                    self.declared.append(settled)
             elif self.protocol == 'anthropic' and event['type'] == 'message_stop':
                 self.complete = completed_reason('anthropic', event.get('stop_reason', self.stop_reason))
         if self.protocol == "responses" and event.get("type") in {"response.completed", "response.incomplete", "response.failed"}:
@@ -351,7 +394,21 @@ class RelayEventText:
             raise RelayStreamInterrupted('无法确认模型已完整结束。')
         if not self.finished and require_completion and any(self.chunks):
             raise RelayStreamInterrupted("收到部分内容后，数据流提前结束。")
-        return "".join(self.chunks)
+        received = "".join(self.chunks)
+        # Some protocols publish the authoritative body in the terminal event
+        # (responses' response.completed.response.output). There a terminal event
+        # that declares more than the increments delivered proves the text is a
+        # fragment, so it may never earn a complete-response receipt.
+        # Gemini and chat-completion streams carry no such body — their terminal
+        # chunk is a normal delta — so they are judged by the finish reason alone.
+        if self.declared:
+            if self.declared[-1] != received:
+                raise RelayStreamInterrupted("最终事件与收到的正文不一致。")
+        elif self.complete and self.protocol == 'responses' and any(self.chunks):
+            # `response.completed` always carries the authoritative body, so a
+            # completion without one cannot prove the text that arrived.
+            raise RelayStreamInterrupted("最终事件未提供正文，无法确认响应完整。")
+        return received
 
 
 def streamed_text(response: httpx.Response, protocol: str) -> str:
