@@ -1,0 +1,106 @@
+diff --git a/frontloom/generation.py b/frontloom/generation.py
+index b304f1d286f1ebee9ad447374466dda77cbdaeac..3ec425d61ce824bf987dd1a92dd9b6aaa3cb6a1a 100644
+--- a/frontloom/generation.py
++++ b/frontloom/generation.py
+@@ -335,8 +335,9 @@ class Batch:
+         directory = self.lock_path.parent / 'generations'
+         if directory.is_symlink():
+             raise HTTPException(409, '无法核实写码历史。')
++        children = list(directory.glob('*.json'))
+         if any(job_history.read(batch_path(directory.parent, p.stem)).get('regenerated_from')
+-               for p in directory.glob('*.json')):
++               for p in children):
+             # Never overwrite an ancestor of a confirmed attempt. Only the latest
+             # independent batch can be resumed, and never with a recycled consent.
+             from .regeneration import history
+@@ -357,6 +358,10 @@ class Batch:
+                 self.regenerating = True
+                 self.path = batch_path(directory.parent, self.id)
+                 self.source_path = None
++        elif children and not options.failed_only:
++            # Legacy resume/restart writes generation.json in place. Even an unsent
++            # fork pins its bytes, including before the session index is updated.
++            raise HTTPException(409, '已有子批引用原批次，请查询后台任务并核对生成来源，未重发。')
+         if options.failed_only:
+             if not self.source_path or not options.previous_batch or options.restart or options.confirm_unknown:
+                 raise HTTPException(409, '独立续跑参数无效。')
+diff --git a/frontloom/regeneration.py b/frontloom/regeneration.py
+index 02c5c1d45b144d1aabbb076387d517f7f6971e80..5d16097592ead1dbfa17e57c87c1329faf3ba48c 100644
+--- a/frontloom/regeneration.py
++++ b/frontloom/regeneration.py
+@@ -126,7 +126,9 @@ def review(batch, pages, basis, model, allow_failed):
+             pass
+     resume = False
+     pending = []
+-    if (not switching and not source.get('parent_batch') and index['status'] != 'ready' and source.get('basis') == basis
++    # Only regenerated batches resume to a new file. A referenced root is immutable.
++    if (not switching and (len(records) == 1 or source.get('regenerated_from'))
++            and not source.get('parent_batch') and index['status'] != 'ready' and source.get('basis') == basis
+             and ids == [p['id'] for p in source['pages']] and not gen.public(source)['uncertain']):
+         pending = [p['id'] for p in source['pages'] if p['state'] != 'saved']
+         try:
+diff --git a/tests/test_regeneration.py b/tests/test_regeneration.py
+index 9d84489e896c96de9a4d2c0df618aa56174e85a3..8b1365fe914ebc05ce0dee2fbbc9397c7fd8339c 100644
+--- a/tests/test_regeneration.py
++++ b/tests/test_regeneration.py
+@@ -7,6 +7,60 @@ from fastapi import HTTPException
+ from frontloom import app, generation, job_history, regeneration
+ 
+ 
++@pytest.mark.parametrize('endpoint', [app.start_implementation_job, app.plan_implementation])
++@pytest.mark.parametrize('restart', [False, True])
++@pytest.mark.parametrize('state', ['queued', 'failed', 'parent_index'])
++def test_legacy_request_cannot_replace_parent_of_unsent_fork(tmp_path, monkeypatch, endpoint, restart, state):
++    pid = '713aa79ded01'
++    monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
++    monkeypatch.setattr(app, 'implementation_jobs', {})
++    monkeypatch.setattr(app, 'implementation_progress', {})
++    monkeypatch.setattr(app, 'implementation_project', lambda *args, **kwargs: None)
++    monkeypatch.setattr(app, 'channel', lambda *_: ('unused',) * 4)
++    plan = app.implementation_plan_file(pid)
++    canonical = app.generation_file(pid)
++    index = job_history.code_file(plan)
++    pages = [dict(id='p0', title='page')]
++    parent = generation.Batch(canonical, plan, app.ImplementationPlanInput())
++    parent.begin(pages, 'same-basis')
++    parent.mark(0, 'failed')
++    parent.lock.close()
++    child_id = 'a' * 32
++    path = generation.batch_path(canonical.parent, child_id)
++    fork = app.ImplementationPlanInput(previous_batch=parent.id, page_ids=['p0'], failed_only=True)
++    child = generation.Batch(path, plan, fork, lock_path=canonical, source_path=canonical, batch_id=child_id)
++    child.initialize_failed_fork()
++    if state == 'failed':
++        child.mark(0, 'failed')
++    child.lock.close()
++    # Also cover a stop between the durable child checkpoint and the index update.
++    job_history.save(index, parent.id if state == 'parent_index' else child_id, 'failed')
++    before = {file: file.read_bytes() for file in (canonical, path, index)}
++    calls = []
++
++    async def simulated_job(*args, **kwargs):
++        generation.current.get().begin(pages, 'same-basis')
++        calls.append('model')
++        return {'status': 'failed'}
++
++    monkeypatch.setattr(app, 'run_implementation_job', simulated_job)
++    monkeypatch.setattr(app, 'generate_implementation_plan', simulated_job)
++    legacy = app.ImplementationPlanInput(previous_batch=parent.id, page_ids=['p0'], restart=restart)
++    with pytest.raises(HTTPException) as rejected:
++        asyncio.run(endpoint(pid, None, legacy))
++    assert rejected.value.status_code == 409
++    assert not calls and not app.implementation_jobs and not app.implementation_progress
++    assert all(file.read_bytes() == content for file, content in before.items())
++    assert list(path.parent.glob('*.json')) == [path] and not generation.busy(canonical)
++    if state == 'parent_index':
++        batch = generation.Batch(path, plan, legacy, lock_path=canonical, reviewing=True)
++        try:
++            review = regeneration.review(batch, pages, 'same-basis', 'mock', True)
++            assert not review['can_resume'] and review['can_retry_failed']
++        finally:
++            batch.lock.close()
++
++
+ def test_review_separates_saved_failed_and_unknown_pages(tmp_path):
+     canonical = tmp_path / 'generation.json'
+     plan = tmp_path / 'implementation.json'
