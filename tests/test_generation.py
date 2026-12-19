@@ -187,14 +187,10 @@ def test_sealed_independent_page_survives_interruption_but_not_legacy_or_tamperi
     state = generation.status(path, plan)
     assert state['completed'] == 1 and [p['state'] for p in state['pages']] == ['saved','checking','checking']
     assert (path.read_bytes(), path.stat().st_mtime_ns) == snapshot
-    retry = generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=batch.id))
-    try:
-        retry.begin(pages, 'basis')
-        assert retry.data['entries'] == data['entries'][:1]
-        retry.data['entries'][0]['files'] = ['changed.html']
-        assert generation.public(retry.data)['completed'] == 0
-    finally:
-        retry.lock.close()
+    with pytest.raises(HTTPException) as rejected:
+        generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=batch.id))
+    assert rejected.value.status_code == 409
+    assert '暂存记录' in str(rejected.value.detail)
 
 
 

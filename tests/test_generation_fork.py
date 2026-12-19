@@ -79,6 +79,48 @@ def test_ordinary_resume_rejects_unknown_independent_fork_before_model_call(tmp_
     assert '未重发' in str(rejected.value.detail)
 
 
+def test_ordinary_resume_rejects_corrupt_parent_checkpoint(tmp_path):
+    path = tmp_path / 'generation.json'
+    plan = tmp_path / 'plan.json'
+    parent = generation.Batch(path, plan, app.ImplementationPlanInput())
+    parent.begin([dict(id='page', title='页面')], 'parent')
+    parent.mark(0, 'checking')
+    parent.checkpoint({'index': 0, 'files': ['page.html']}, 'candidate')
+    parent.data['entries'][0].pop('seal')
+    parent.save(parent.data)
+    parent.lock.close()
+
+    with pytest.raises(HTTPException) as rejected:
+        generation.Batch(path, plan, app.ImplementationPlanInput(previous_batch=parent.id))
+    assert rejected.value.status_code == 409
+    assert '暂存记录' in str(rejected.value.detail)
+
+
+def test_ordinary_resume_rejects_verified_child_result_not_restored_by_parent(tmp_path):
+    root = tmp_path / 'projects' / 'demo'
+    parent_path = root / 'generation.json'
+    plan = tmp_path / 'implementation.json'
+    parent = generation.Batch(parent_path, plan, app.ImplementationPlanInput())
+    parent.begin([dict(id='page', title='页面')], 'parent')
+    parent.mark(0, 'failed')
+    parent.lock.close()
+
+    options = app.ImplementationPlanInput(previous_batch=parent.id, failed_only=True, page_ids=['page'])
+    child_id = 'f' * 32
+    child = generation.Batch(generation.batch_path(root, child_id), plan, options,
+                             lock_path=parent_path, source_path=parent_path, batch_id=child_id)
+    child.begin([dict(id='page', title='页面')], 'child')
+    child.mark(0, 'sending')
+    child.mark(0, 'checking')
+    child.checkpoint({'index': 0, 'files': ['page.html']}, 'candidate')
+    child.lock.close()
+
+    with pytest.raises(HTTPException) as rejected:
+        generation.Batch(parent_path, plan, app.ImplementationPlanInput(previous_batch=parent.id))
+    assert rejected.value.status_code == 409
+    assert '未重发' in str(rejected.value.detail)
+
+
 def test_corrupt_fork_checkpoint_does_not_exempt_send_history(tmp_path):
     root = tmp_path / 'projects' / 'demo'
     parent_path = root / 'generation.json'

@@ -167,6 +167,17 @@ def send_receipt(page):
     return 'unproven'
 
 
+def verified_indices(data):
+    """Return only entries that the resume path can actually restore."""
+    entries = data.get('entries')
+    if not isinstance(entries, list):
+        raise HTTPException(409, '无法核实暂存记录，未发送请求。')
+    verified = list(verified_entries(data))
+    if len(verified) != len(entries):
+        raise HTTPException(409, '无法核实暂存记录，未发送请求。')
+    return {entry['index'] for entry in verified}
+
+
 def require_proven_resend(parent, indices):
     """Refuse to re-send pages whose previous request left no complete response."""
     pages = parent.get('pages')
@@ -221,31 +232,17 @@ def require_unsent_forks(project_dir, parent_id, snapshot, requested):
         pages = child.get('pages')
         if not isinstance(pages, list) or not pages or child.get('source_snapshot') != snapshot:
             raise HTTPException(409, '无法核实续跑来源，未发送请求。')
-        verified = {entry['index'] for entry in verified_entries(child)}
+        saved = recorded_indices(child)
         for index, page in enumerate(pages):
             if not isinstance(page, dict) or not page.get('id'):
                 raise HTTPException(409, '无法核实续跑页面，未发送请求。')
             if page['id'] not in requested:
                 continue
-            # A valid sealed checkpoint is the only result that can exempt a
-            # page from the send-history guard. Corrupt or legacy entries do not.
-            entries = child.get('entries')
-            if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-                raise HTTPException(409, '无法核实续跑暂存记录，未发送请求。')
-            recorded = {entry.get('index') for entry in entries}
-            if index in verified:
-                continue
-            receipt = send_receipt(page)
-            if page.get('state') == 'queued' and receipt == 'unsent':
-                continue
-            # A failed page with no checkpoint and no send receipt was never sent.
-            if page.get('state') == 'failed' and receipt == 'unsent' and index not in recorded:
-                continue
-            # A complete response followed by local validation failure is safe
-            # to resume; an unknown or partially recorded attempt is not.
-            if page.get('state') == 'failed' and receipt in ('complete', 'refused'):
-                continue
-            raise HTTPException(409, '所选页在续跑批次中已有请求或结果未确定，未重发。')
+            # Independent-fork results are not restored by an ordinary resume.
+            # Any recorded or sent child page therefore remains protected.
+            if (page.get('state') not in ('failed', 'queued') or send_receipt(page) != 'unsent'
+                    or index in saved):
+                raise HTTPException(409, '所选页在续跑批次中已有请求或结果未确定，未重发。')
 
 
 def require_parent_fork_history(parent_path, parent, requested):
@@ -353,7 +350,7 @@ class Batch:
                 raise HTTPException(409, UNKNOWN)
             if not options.previous_batch:
                 raise HTTPException(409, '已有暂存进度，请查询后台任务。')
-            saved = recorded_indices(old)
+            saved = verified_indices(old)
             requested = [page['id'] for index, page in enumerate(old['pages']) if index not in saved]
             require_parent_fork_history(self.path, old, requested)
             require_proven_resend(old, [i for i in range(len(old['pages'])) if i not in saved])

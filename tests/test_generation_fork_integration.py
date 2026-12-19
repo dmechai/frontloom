@@ -115,6 +115,33 @@ def test_cancelled_fork_is_recorded_only_in_child(tmp_path):
     assert generation.status(parent_path, plan, lock_path=parent_path, batch_id=parent.id)['pages'][1]['state'] == 'unknown'
 
 
+
+
+@pytest.mark.parametrize('extra', [{'restart': True}, {'confirm_unknown': True}, {'restart': True, 'confirm_unknown': True}])
+def test_unknown_parent_blocks_restart_variants_before_model_call(tmp_path, monkeypatch, extra):
+    project_id = '713aa79ded01'
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
+    monkeypatch.setattr(app, 'implementation_jobs', {})
+    monkeypatch.setattr(app, 'implementation_progress', {})
+    plan = app.implementation_plan_file(project_id)
+    parent_path = app.generation_file(project_id)
+    parent = generation.Batch(parent_path, plan, app.ImplementationPlanInput())
+    parent.begin([dict(id='page', title='页面')], 'parent')
+    parent.mark(0, 'unknown')
+    parent.lock.close()
+
+    calls = []
+    async def model_job(*args, **kwargs):
+        calls.append(True)
+
+    monkeypatch.setattr(app, 'run_implementation_job', model_job)
+    options = app.ImplementationPlanInput(previous_batch=parent.id, **extra)
+    with pytest.raises(HTTPException) as rejected:
+        app.start_batch(project_id, options, ('unused',) * 4)
+    assert rejected.value.status_code == 409
+    assert calls == []
+
+
 def test_fork_creation_refuses_selected_unknown_before_task_or_child(tmp_path, monkeypatch):
     project_id = '713aa79ded01'
     monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
