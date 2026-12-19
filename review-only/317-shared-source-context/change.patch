@@ -1,0 +1,164 @@
+diff --git a/frontloom/app.py b/frontloom/app.py
+index 6dc7c04..ea6d611 100644
+--- a/frontloom/app.py
++++ b/frontloom/app.py
+@@ -3682,6 +3682,7 @@ async def logged_implementation_plan(
+     # Preflight every target page before calling the relay, but keep paths
+     # rather than snapshots so later pages see the staged version of shared files.
+     paths_by_page = {page["id"]: page_implementation_paths(source, page, owners) for page in pages}
++    context_paths_by_page = dict(paths_by_page)
+     if generation.current.get() is not None and generation.current.get().options.failed_only:
+         # A citation cannot prove a dependency is private: other pages may omit
+         # imports, and the inventory may contain excerpts. Only edit the page's
+@@ -3696,6 +3697,7 @@ async def logged_implementation_plan(
+         if any(not paths_by_page[page['id']] for page in pages):
+             raise HTTPException(422, '所选失败页没有可隔离的专属源码文件，未发送模型请求。')
+     if shared_file_policy == "page_only":
++        context_paths_by_page = {page_id: paths for page_id, paths in paths_by_page.items()}
+         paths_by_page = {
+             page_id: tuple(name for name in paths
+                            if owners.get(name) and not (owners[name] - target_page_ids))
+@@ -3758,7 +3760,7 @@ async def logged_implementation_plan(
+     plan_started = time.monotonic()
+     implementation_log("plan_started", input_bytes=sum(len(content.encode("utf-8")) for content in source.values()), page_count=len(pages), source_file_count=len(source))
+ 
+-    async def generate_page_output(index, page, design, page_source, prior_coverage, *, rebasing=False):
++    async def generate_page_output(index, page, design, page_source, prior_coverage, *, context_source=None, rebasing=False):
+         page_started = time.monotonic()
+         page_token = implementation_page_context.set(page["id"])
+         attempt_token = implementation_attempt.set(1)
+@@ -3766,7 +3768,7 @@ async def logged_implementation_plan(
+         try:
+             prompt_source, excerpt_spans = await asyncio.to_thread(
+                 page_implementation_context_with_spans,
+-                page_source,
++                page_source if context_source is None else context_source,
+                 page,
+                 owners,
+                 inventory_paths=source_hashes.keys(),
+@@ -3778,7 +3780,7 @@ async def logged_implementation_plan(
+                 page_index=index + 1,
+                 page_count=len(pages),
+                 stage="generating",
+-                source_file_count=len(page_source),
++                source_file_count=len(prompt_source),
+                 input_bytes=sum(len(content.encode("utf-8")) for content in prompt_source.values()),
+             )
+             system = (
+@@ -3801,6 +3803,7 @@ async def logged_implementation_plan(
+                 "静态布局检查：不要新增或改写以 body、main、通用容器开头的布局或显隐规则，即使后接页面标记。保留原有标题显隐条件，不复制或改写 :has()。导航不得无条件隐藏。仅允许在唯一页面ID下、单一明确像素屏宽条件内收起语义导航，且必须有现成可操作的菜单和完整原目标；无法确认时保留原导航。直接从页面唯一根节点定位具体子元素。"
+                 "主列和副列均不要混用百分比、rem、clamp 与弹性网格轨道，尤其不要使用 minmax(0, 1fr) minmax(220px, 25%)。优先保留安全的现有分栏，需调整时用 min-width: 0、可换行 flex 或 minmax(0, 1fr) 单列，窄屏堆叠，隐藏侧栏不留占位。"
+                 "Shared-file policy: " + shared_context["shared_file_policy_instruction"] + " "
++                "共享源码仅供理解现有样式与交互，只读；禁止对 read_only_shared_source_files 中的路径生成任何 edits。所有 edits 的 path 必须属于 editable_source_files。"
+                 "Do not restore features absent from current source, including a retired standalone shared visual-direction board. Do not break changes already applied by prior pages listed in prior_pages_applied. "
+                 "\n\n按需优先复用现有依赖与原生 CSS，不默认引入 CDN 或修改全局依赖。尊重 prefers-reduced-motion，关闭非必要动效，保留即时反馈和可见焦点。\n\n"
+                 "Preserve functionality, APIs, security and accessibility. Return ONLY JSON: "
+@@ -3825,7 +3828,9 @@ async def logged_implementation_plan(
+                          "summary": entry["summary"], "files": entry["files"]}
+                         for entry in prior_coverage
+                     ],
+-                    "available_source_files": sorted(page_source),
++                    "available_source_files": sorted(prompt_source),
++                    "editable_source_files": sorted(page_source),
++                    "read_only_shared_source_files": sorted(set(prompt_source) - set(page_source)),
+                     "all_selected_pages_for_context": shared_context,
+                     "approved_design_order": [{"id": item["id"], "page_id": item["page_id"]} for item in designs],
+                     "protected_dom_anchors": prompt_dom_anchors(prompt_source),
+@@ -3945,7 +3950,7 @@ async def logged_implementation_plan(
+ 
+     generation_semaphore = asyncio.Semaphore(PLAN_GENERATION_CONCURRENCY)
+ 
+-    async def run_page(index, page, design, page_source, prior_coverage, *, count_generated=True):
++    async def run_page(index, page, design, page_source, prior_coverage, *, context_source=None, count_generated=True):
+         nonlocal generated_count
+         async with generation_semaphore:
+             async with progress_lock:
+@@ -3957,6 +3962,7 @@ async def logged_implementation_plan(
+                 )
+             try:
+                 result = await generate_page_output(index, page, design, page_source, prior_coverage,
++                                                    context_source=context_source,
+                                                     rebasing=not count_generated)
+                 if count_generated:
+                     async with progress_lock:
+@@ -4068,12 +4074,14 @@ async def logged_implementation_plan(
+             page = pages[idx]
+             design = designs[idx]
+             page_source_snapshot = {name: staged[name] for name in paths_by_page[page["id"]]}
++            page_context_snapshot = {name: staged[name] for name in context_paths_by_page[page["id"]]}
+             # The draft already sees these edits. Only later commits can race it.
+             span_offsets = {name: len(modified_spans[name]) for name in page_source_snapshot if name in modified_spans}
+             prior_snapshot = [coverage_by_index[k] for k in sorted(coverage_by_index)]
+             if not prior_snapshot and not dag_deps[idx]:
+                 initial_tasks.add(idx)
+-            task = asyncio.create_task(run_page(idx, page, design, page_source_snapshot, prior_snapshot))
++            task = asyncio.create_task(run_page(idx, page, design, page_source_snapshot, prior_snapshot,
++                                                context_source=page_context_snapshot))
+             task.add_done_callback(_on_node_done)
+             in_flight[task] = (idx, span_offsets)
+             all_spawned.add(task)
+diff --git a/tests/test_failed_page_evidence.py b/tests/test_failed_page_evidence.py
+index 9bc0d0f..7db7bbd 100644
+--- a/tests/test_failed_page_evidence.py
++++ b/tests/test_failed_page_evidence.py
+@@ -134,8 +134,12 @@ def test_four_failed_pages_with_shared_evidence(tmp_path, monkeypatch, scenario)
+     for payload in requests if scenario != 'partial' else []:
+         name = payload['target_page']['id'] + '.html'
+         assert payload['target_page']['source_evidence'] == [name]
+-        assert payload['available_source_files'] == [name]
+-        assert payload['current_source_after_previous_page_stages'] == {name: files[name]}
++        assert payload['editable_source_files'] == [name]
++        assert set(payload['available_source_files']) == set(payload['current_source_after_previous_page_stages'])
++        assert set(payload['read_only_shared_source_files']) == set(payload['available_source_files']) - {name}
++        assert payload['current_source_after_previous_page_stages'][name] == files[name]
++        for readonly_name in payload['read_only_shared_source_files']:
++            assert payload['current_source_after_previous_page_stages'][readonly_name] == files[readonly_name]
+         assert [p['page_id'] for p in payload['approved_design_order']] == TARGETS
+         assert [p['title'] for p in payload['all_selected_pages_for_context']['pages']] == titles[:4]
+     assert old_path.read_bytes() == previous and parent_path.read_bytes() == original
+diff --git a/tests/test_implementation_context.py b/tests/test_implementation_context.py
+index 345bcf3..bb802ba 100644
+--- a/tests/test_implementation_context.py
++++ b/tests/test_implementation_context.py
+@@ -11,6 +11,41 @@ import pytest
+ from frontloom import app
+ 
+ 
++def test_page_only_context_can_include_shared_sources_without_widening_edit_scope():
++    from frontloom.implementation_sources import resolve_page_model_edits
++
++    page = {"id": "orders", "path": "/orders.html", "evidence": ["orders.html", "shared.css", "shared.js"]}
++    source = {
++        "orders.html": '<!doctype html><main id="orders"><h1>Orders</h1></main>',
++        "shared.css": '.button { color: red; }',
++        "shared.js": 'function submitOrder() { return true; }',
++    }
++    owners = {"orders.html": {"orders"}, "shared.css": {"orders", "billing"}, "shared.js": {"orders", "billing"}}
++    readonly = {name: source[name] for name in ("shared.css", "shared.js")}
++    request_context = app.page_implementation_context(
++        {"orders.html": source["orders.html"], **readonly}, page, owners, selected_page_count=2,
++    )
++    assert request_context["shared.css"] == source["shared.css"]
++    assert request_context["shared.js"] == source["shared.js"]
++    writable = {"orders.html": source["orders.html"]}
++    html_output = json.dumps({"edits": [{"path": "orders.html", "old": "Orders", "new": "Orders home"}]})
++    changes, *_ = resolve_page_model_edits(html_output, writable, page["id"], {"orders.html"})
++    assert changes == {"orders.html": "<!doctype html><main id=\"orders\"><h1>Orders home</h1></main>"}
++    shared_output = json.dumps({"edits": [{"path": "shared.css", "op": "append", "new": '.button { color: blue; }'}]})
++    with pytest.raises(ValueError, match="path is not in supplied source"):
++        resolve_page_model_edits(shared_output, writable, page["id"], {"orders.html"})
++
++
++def test_page_only_context_rejects_missing_dependency():
++    from frontloom.implementation_sources import page_implementation_paths
++
++    page = {"id": "orders", "title": "Orders", "evidence": ["orders.html", "missing.css"]}
++    with pytest.raises(app.HTTPException) as exc:
++        page_implementation_paths({"orders.html": "<main>Orders</main>"}, page, {},
++                                 inventory_paths={"orders.html"})
++    assert exc.value.status_code == 422
++
++
+ @pytest.mark.parametrize('anchor', ['id="orders"', 'class="active orders-view"', 'data-route="/orders"'])
+ def test_html_prompt_keeps_exact_ranges_and_shared_state(tmp_path, anchor):
+     target = f'<section {anchor}>\r\n<section>订单</section></section>'
