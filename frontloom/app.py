@@ -1231,10 +1231,49 @@ def _image_file_integrity(path: Path, expected_hash: str | None = None) -> bool:
         return False
 
 
-def _unknown_plan_entries(run: dict[str, Any]) -> list[str]:
-    history = run.get('send_history') or {}
-    return [key for key, entry in history.items()
-            if isinstance(entry, dict) and entry.get('status') == 'unknown']
+def _plan_history_entries(project: dict[str, Any]) -> list[dict[str, Any]]:
+    history = project.get('plan_run_history') or {}
+    if isinstance(history, dict):
+        return [item for item in history.values() if isinstance(item, dict)]
+    if isinstance(history, list):
+        return [item for item in history if isinstance(item, dict)]
+    return []
+
+
+def _same_plan_batch(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    if left.get('parent_batch_id') and right.get('parent_batch_id'):
+        return left['parent_batch_id'] == right['parent_batch_id']
+    return (left.get('plan_id') == right.get('plan_id') and
+            set(left.get('batch_page_ids') or ()) == set(right.get('batch_page_ids') or ()))
+
+
+def _unknown_plan_entries(run: dict[str, Any], project: dict[str, Any] | None = None) -> list[str]:
+    records = [run]
+    if project:
+        records.extend(item for item in _plan_history_entries(project) if _same_plan_batch(item, run))
+    unknown = set()
+    for record in records:
+        history = record.get('send_history') or {}
+        unknown.update(key for key, entry in history.items()
+                       if isinstance(entry, dict) and entry.get('status') == 'unknown')
+    return sorted(unknown)
+
+
+def persist_plan_history(project_id: str, run: dict[str, Any]) -> None:
+    parent = run.get('parent_batch_id')
+    if not parent:
+        return
+    project = project_record(project_id)
+    history = project.get('plan_run_history') or {}
+    if not isinstance(history, dict):
+        history = {}
+    history[parent] = {
+        'parent_batch_id': parent,
+        'plan_id': run.get('plan_id'),
+        'batch_page_ids': list(run.get('batch_page_ids') or []),
+        'send_history': dict(run.get('send_history') or {}),
+    }
+    store(project_id, {'plan_run_history': history})
 
 
 def plan_completed(project_id, project, plan, previous):
@@ -1342,7 +1381,7 @@ def start_checked_plan(project_id, payload, request):
     if not set(ids) <= {p['id'] for p in pages}:
         raise HTTPException(409, "已确认页面中有内容单元不可用，请刷新页面清单后重新确认。")
     run = reconcile_plan(project_id, project.get('plan_run') or {})
-    unknown_entries = _unknown_plan_entries(run)
+    unknown_entries = _unknown_plan_entries(run, project)
     if unknown_entries:
         raise HTTPException(409, '已有页面的模型结果未知，为避免重复发送，请先核对该批次结果。')
     if run.get('status') in PLAN_ACTIVE or (run and not payload.retry) or run.get('status') == 'done':
@@ -1381,8 +1420,9 @@ def start_checked_plan(project_id, payload, request):
                batch_page_ids=list(ids),
                status='preparing', step='start', page_id=None, step_started_at=now, deadline=now + PLAN_TEXT_SECONDS,
                failure_reason='', errors={}, total=len(plan), current=0, completed=plan_completed(project_id, project, plan, run),
-               verified_entries={}, send_history={})
+               verified_entries={}, send_history=dict(run.get('send_history') or {}))
     store(project_id, {'plan_run': run})
+    persist_plan_history(project_id, run)
     jobs.start(plan_jobs, job_key(project_id), execute_image_plan(project_id, plan, run, request, payload))
     return run
 
@@ -1436,6 +1476,7 @@ async def execute_image_plan(project_id, plan, run, request, payload):
                 'page_ids': list(row['page_ids']), 'status': 'sent', 'sent_at': datetime.now(timezone.utc).isoformat(),
             }
             store(project_id, {'plan_run': run})
+            persist_plan_history(project_id, run)
             prompt = '\n\n'.join(parts)
             if len(prompt) > 32000:
                 raise HTTPException(422, '设计说明过长，请缩短文档后重试。')
@@ -1454,6 +1495,7 @@ async def execute_image_plan(project_id, plan, run, request, payload):
             entry['status'] = 'unknown' if upstream_unknown else 'retryable'
             entry['error'] = detail[:500]
             run.setdefault('send_history', {})[key] = entry
+            persist_plan_history(project_id, run)
         if plan_jobs.get(job_key(project_id)) is asyncio.current_task():
             reason = str(exc.detail) if isinstance(exc, HTTPException) else (
                 '当前生成步骤已超时，请重试剩余设计图。' if isinstance(exc, TimeoutError) else '生成中断，请重试剩余设计图。')
@@ -2041,6 +2083,8 @@ def save_artifact(project_id: str, page_id: str, content: bytes, prompt: str, so
         updates['plan_run'] = run
     try:
         store(project_id, updates)
+        if context:
+            persist_plan_history(project_id, run)
     except Exception:
         (project_dir / filename).unlink(missing_ok=True)
         raise

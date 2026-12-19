@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+import pytest
 from frontloom import app as module
 
 
@@ -109,6 +110,27 @@ def test_plan_resume_requires_verified_recoverable_artifact(tmp_path, monkeypatc
     assert module.plan_completed(project_id, project, plan, {'completed': {'0': 'artifact'}}) == {}
 
 
-def test_unknown_send_history_is_not_eligible_for_resume():
-    assert module._unknown_plan_entries({'send_history': {'0': {'status': 'unknown'}, '1': {'status': 'verified'}}}) == ['0']
-    assert module._unknown_plan_entries({'send_history': {'0': {'status': 'retryable'}}}) == []
+def test_unknown_send_history_from_same_parent_batch_rejects_before_model_call(monkeypatch):
+    project = {
+        'source_mode': 'scratch',
+        'pages': [{'id': 'page', 'title': '页面', 'selected': True, 'document': '文档'}],
+        'analysis': {
+            'plan_id': 'plan', 'plan_version': 'version', 'scope_version': 'scope',
+            'inventory_confirmed': True, 'confirmed_page_ids': ['page'],
+            'image_plan': [{'title': '页面', 'page_ids': ['page'], 'reason': '测试'}],
+        },
+        'plan_run_history': {
+            'parent': {'parent_batch_id': 'parent', 'plan_id': 'plan', 'batch_page_ids': ['page'],
+                       'send_history': {'0': {'status': 'unknown'}}},
+        },
+    }
+    current = {'parent_batch_id': 'parent', 'plan_id': 'plan', 'batch_page_ids': ['page'],
+               'status': 'failed', 'send_history': {}}
+    calls = []
+    monkeypatch.setattr(module, 'project_record', lambda project_id: project)
+    monkeypatch.setattr(module, 'reconcile_plan', lambda project_id, run: current)
+    monkeypatch.setattr(module, 'jobs', type('Jobs', (), {'start': lambda *args: calls.append(args)})())
+    with pytest.raises(module.HTTPException) as error:
+        module.start_checked_plan('project', module.PlanRunInput(plan_id='plan', selected_page_ids=['page'], retry=True), None)
+    assert error.value.status_code == 409
+    assert calls == []
