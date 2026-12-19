@@ -28,8 +28,8 @@ Front Loom is a self-hosted AI-assisted frontend redesign workspace for teams im
 The result is a more deliberate, traceable redesign process: people stay in control of what is selected, approved, and written back, while AI helps with analysis, design exploration, and implementation proposals.
 
 <!-- featured-highlights:start -->
-- · Inventory real pages from source and turn the findings into editable page briefs.
-- · Approve page designs, then review the proposed implementation diff before applying it.
+- Inventory real pages from source and turn the findings into editable page briefs.
+- Approve page designs, then review the proposed implementation diff before applying it.
 <!-- featured-highlights:end -->
 
 **Project title —** Front Loom | AI-assisted frontend redesign workspace
