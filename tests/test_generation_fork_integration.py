@@ -142,6 +142,77 @@ def test_unknown_parent_blocks_restart_variants_before_model_call(tmp_path, monk
     assert calls == []
 
 
+
+
+@pytest.mark.parametrize('extra', [{}, {'restart': True}, {'confirm_unknown': True},
+                                   {'restart': True, 'confirm_unknown': True}])
+def test_independent_unknown_blocks_all_ordinary_resume_variants_before_model_call(tmp_path, monkeypatch, extra):
+    project_id = '713aa79ded01'
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
+    monkeypatch.setattr(app, 'implementation_jobs', {})
+    monkeypatch.setattr(app, 'implementation_progress', {})
+    plan = app.implementation_plan_file(project_id)
+    parent_path = app.generation_file(project_id)
+    parent = generation.Batch(parent_path, plan, app.ImplementationPlanInput())
+    parent.begin([dict(id='page', title='页面')], 'parent')
+    parent.mark(0, 'failed')
+    parent.lock.close()
+
+    fork_options = app.ImplementationPlanInput(previous_batch=parent.id, failed_only=True,
+                                               page_ids=['page'])
+    child_id = 'a' * 32
+    child = generation.Batch(generation.batch_path(parent_path.parent, child_id), plan, fork_options,
+                             lock_path=parent_path, source_path=parent_path, batch_id=child_id)
+    child.begin([dict(id='page', title='页面')], 'child')
+    child.mark(0, 'sending')
+    child.mark(0, 'unknown')
+    child.lock.close()
+
+    calls = []
+    async def model_job(*args, **kwargs):
+        calls.append(True)
+
+    monkeypatch.setattr(app, 'run_implementation_job', model_job)
+    options = app.ImplementationPlanInput(previous_batch=parent.id, **extra)
+    with pytest.raises(HTTPException) as rejected:
+        app.start_batch(project_id, options, ('unused',) * 4)
+    assert rejected.value.status_code == 409
+    assert '未重发' in str(rejected.value.detail)
+    assert calls == []
+
+
+
+
+@pytest.mark.parametrize('extra', [{}, {'restart': True}, {'confirm_unknown': True},
+                                   {'restart': True, 'confirm_unknown': True}])
+def test_corrupt_parent_blocks_all_resume_variants_before_model_call(tmp_path, monkeypatch, extra):
+    project_id = '713aa79ded01'
+    monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
+    monkeypatch.setattr(app, 'implementation_jobs', {})
+    monkeypatch.setattr(app, 'implementation_progress', {})
+    plan = app.implementation_plan_file(project_id)
+    parent_path = app.generation_file(project_id)
+    parent = generation.Batch(parent_path, plan, app.ImplementationPlanInput())
+    parent.begin([dict(id='page', title='页面')], 'parent')
+    parent.mark(0, 'checking')
+    parent.checkpoint({'index': 0, 'files': ['page.html']}, 'candidate')
+    parent.data['entries'][0].pop('seal')
+    parent.save(parent.data)
+    parent.lock.close()
+
+    calls = []
+    async def model_job(*args, **kwargs):
+        calls.append(True)
+
+    monkeypatch.setattr(app, 'run_implementation_job', model_job)
+    options = app.ImplementationPlanInput(previous_batch=parent.id, **extra)
+    with pytest.raises(HTTPException) as rejected:
+        app.start_batch(project_id, options, ('unused',) * 4)
+    assert rejected.value.status_code == 409
+    assert '暂存记录' in str(rejected.value.detail)
+    assert calls == []
+
+
 def test_fork_creation_refuses_selected_unknown_before_task_or_child(tmp_path, monkeypatch):
     project_id = '713aa79ded01'
     monkeypatch.setattr(app.settings, 'data_dir', tmp_path)
