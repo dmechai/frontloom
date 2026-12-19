@@ -1,0 +1,116 @@
+diff --git a/frontloom/regeneration.py b/frontloom/regeneration.py
+index f8894f4eb2d7b1780fcd0377e77f8bc6dcdf393a..9a49e46f5ef21d71c54b405c9d6ad0a9244bfdd2 100644
+--- a/frontloom/regeneration.py
++++ b/frontloom/regeneration.py
+@@ -39,10 +39,12 @@ def history(canonical, plan):
+     for key, data in records.items():
+         if key == root:
+             continue
++        if data.get('parent_batch') and data.get('regenerated_from'):
++            raise invalid
+         source = data.get('parent_batch') or data.get('regenerated_from')
+         if not isinstance(source, str) or source == key or source not in records or data.get('source_snapshot') != snapshots[source]:
+             raise invalid
+-        if data.get('parent_batch') and not {p['id'] for p in data['pages']} <= {p['id'] for p in records[source]['pages']}:
++        if not {p['id'] for p in data['pages']} <= {p['id'] for p in records[source]['pages']}:
+             raise invalid
+     return records, snapshots
+ 
+@@ -60,6 +62,9 @@ def review(batch, pages, basis, model, allow_failed):
+     source = records.get(options.previous_batch)
+     if not source or index['id'] != source['id']:
+         raise HTTPException(409, '批次已变化，请查询后台任务。')
++    selected = set(ids)
++    if len(selected) != len(ids) or not selected <= {page['id'] for page in source['pages']}:
++        raise HTTPException(409, '所选页面重复或不属于来源批次，请重新核对页面范围。')
+     proposal = job_history.read(plan)
+     if ((plan.exists() and not proposal.get('token')) or (options.replace_token and proposal.get('token') != options.replace_token)
+             or (index['status'] == 'ready' and (not options.replace_token or proposal.get('task_id') != index['id']))):
+diff --git a/tests/test_regeneration.py b/tests/test_regeneration.py
+index 48b091ed69586387a6e92e1c6fdd9d4cac11e815..802b41ed08e9a153b373ed2daef3998801fcfd52 100644
+--- a/tests/test_regeneration.py
++++ b/tests/test_regeneration.py
+@@ -40,6 +40,53 @@ def test_review_separates_saved_failed_and_unknown_pages(tmp_path):
+     assert canonical.read_bytes() == original and not (tmp_path / 'unused').exists()
+ 
+ 
++@pytest.mark.parametrize('ids', [['p1'], ['p0', 'p1'], ['p0', 'p0']])
++def test_review_rejects_pages_outside_source_or_repeated(tmp_path, ids):
++    canonical = tmp_path / 'generation.json'
++    plan = tmp_path / 'implementation.json'
++    parent = generation.Batch(canonical, plan, app.ImplementationPlanInput())
++    parent.begin([dict(id='p0', title='page')], 'original')
++    parent.lock.close()
++    before = canonical.read_bytes()
++    options = app.ImplementationPlanInput(previous_batch=parent.id, page_ids=ids)
++    batch = generation.Batch(tmp_path / 'unused', plan, options, lock_path=canonical, reviewing=True)
++    try:
++        with pytest.raises(HTTPException) as error:
++            regeneration.review(batch, [dict(id=i, title='page') for i in ids], 'new', 'mock', True)
++        assert error.value.status_code == 409
++    finally:
++        batch.lock.close()
++    assert canonical.read_bytes() == before and not batch.path.exists()
++
++
++@pytest.mark.parametrize('relation', ['parent_batch', 'regenerated_from'])
++@pytest.mark.parametrize('ids', [['p1'], ['p0', 'p0']])
++def test_history_rejects_invalid_child_pages_with_valid_snapshot(tmp_path, relation, ids):
++    canonical = tmp_path / 'generation.json'
++    plan = tmp_path / 'implementation.json'
++    parent = generation.Batch(canonical, plan, app.ImplementationPlanInput())
++    parent.begin([dict(id='p0', title='page')], 'original')
++    parent.lock.close()
++    before = canonical.read_bytes()
++    child = generation.batch_path(tmp_path, 'a' * 32)
++    child.parent.mkdir()
++    record = dict(parent.data, id=child.stem, previous=parent.id, source_snapshot=generation.digest(before.hex()),
++                  pages=[dict(id=i, title='page', state='queued') for i in ids])
++    record[relation] = parent.id
++    child.write_text(json.dumps(record))
++    saved = child.read_bytes()
++    with pytest.raises(HTTPException) as error:
++        regeneration.history(canonical, plan)
++    assert error.value.status_code == 409
++    assert canonical.read_bytes() == before and child.read_bytes() == saved
++    if relation == 'regenerated_from':
++        record.update(parent_batch=parent.id, pages=parent.data['pages'])
++        child.write_text(json.dumps(record))
++        with pytest.raises(HTTPException) as ambiguous:
++            regeneration.history(canonical, plan)
++        assert ambiguous.value.status_code == 409
++
++
+ @pytest.mark.parametrize('count,timeout', [(2, False), (7, False), (2, True)])
+ def test_confirmed_regeneration(tmp_path, monkeypatch, count, timeout):
+     pid = '713aa79ded01'
+@@ -100,11 +147,19 @@ def test_confirmed_regeneration(tmp_path, monkeypatch, count, timeout):
+ 
+     monkeypatch.setattr(app, 'chat_with_channel', respond)
+     monkeypatch.setattr(app.visual_repair, 'check', inspect)
+-    target = app.ImplementationPlanInput(previous_batch=child_id, page_ids=ids[:count],
++    source_id = parent.id if count == 7 else child_id
++    target = app.ImplementationPlanInput(previous_batch=source_id, page_ids=ids[:count],
+                                          shared_file_policy='page_only', auto_repair=False)
+ 
+     async def run():
+         index = job_history.code_file(plan)
++        if count == 7:
++            # The four-page fork cannot authorize the other three pages of its parent.
++            with pytest.raises(HTTPException) as error:
++                await app.review_regeneration(pid, None, target.model_copy(update=dict(previous_batch=child_id)))
++            assert error.value.status_code == 409 and not calls
++            # Simulate a recovered seven-page parent with the old fork still on disk.
++            job_history.save(index, parent.id, 'failed')
+         index_before = index.read_bytes()
+         for state in ('writing', 'partial_failure'):
+             job_history.save(index, child_id, state)
+@@ -116,7 +171,7 @@ def test_confirmed_regeneration(tmp_path, monkeypatch, count, timeout):
+         assert list(path.parent.iterdir()) == [path] and not calls
+         confirmed = target.model_copy(update=dict(regeneration_token=review['confirmation'], restart=True, confirm_unknown=True))
+         for change in [dict(confirm_unknown=False), dict(page_ids=ids[:1]), dict(auto_repair=True),
+-                       dict(shared_file_policy='include_shared'), dict(previous_batch=parent.id), dict(failed_only=True)]:
++                       dict(shared_file_policy='include_shared'), dict(previous_batch=child_id if count == 7 else parent.id), dict(failed_only=True)]:
+             with pytest.raises(HTTPException):
+                 await app.start_implementation_job(pid, None, confirmed.model_copy(update=change))
+         pages[0]['document'] += '!'

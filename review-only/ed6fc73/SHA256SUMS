@@ -1,0 +1,7 @@
+1a1c157b5f4ca7434269303e045fb1fd0a25ca4864b3b5651402dbd4564523fd  ./FILES.tsv
+49ab9cf89dc5f08377bccea29eebbe26c80df2063e98c1b30f4e27d5c6330614  ./README.md
+d1212f298741f90fbd40f953d1d1be099a2c74f20fc757971d6d96f430bc688f  ./after/frontloom/regeneration.py.txt
+6b338250b63dad5db3a7695e42cbf88cc5355ef97c9d6947b87456591a84984c  ./after/tests/test_regeneration.py.txt
+844614522cf0457fa00f8db0fd1eaee5f61c08afa77be2350efb1db0b31bfe21  ./before/frontloom/regeneration.py.txt
+e773d9b199622e1cba294ad4e9610a8f72e692bac9af4bef7d9a9eaa5cc446b0  ./before/tests/test_regeneration.py.txt
+5a2dbda1711e7d6ff43ca13bc28357e1498dccea06a2f5e28c4e10a2c4b45dc9  ./changes.diff.txt
