@@ -1,0 +1,139 @@
+"""Read-only review of a stopped generation, while holding its project lock."""
+from fastapi import HTTPException
+
+from . import generation as gen, job_history
+
+
+def history(canonical, plan):
+    invalid = HTTPException(409, '无法核实写码历史或来源，请先核对存储。')
+    directory = canonical.parent / 'generations'
+    if canonical.is_symlink() or directory.is_symlink():
+        raise invalid
+    records, snapshots = {}, {}
+    for path in [canonical, *sorted(directory.glob('*.json'))]:
+        data = job_history.read(path)
+        key = data.get('id')
+        if not isinstance(key, str) or not key or key in records or path.is_symlink():
+            raise invalid
+        expected = gen.batch_path(canonical.parent, key)
+        if path != canonical and path != expected:
+            raise invalid
+        if data.get('owner') != gen.digest(str(plan)):
+            raise HTTPException(409, '其他会话的写码记录，请回原会话核对。')
+        if (data.get('policy') not in ('page_only', 'include_shared') or type(data.get('auto')) is not bool
+                or not isinstance(data.get('basis'), str)):
+            raise invalid
+        pages = data.get('pages')
+        if not isinstance(pages, list) or not pages or not all(
+            isinstance(p, dict) and isinstance(p.get('id'), str) and p['id'] and
+            p.get('state') in ('queued', 'failed', 'checking', 'sending', 'unknown', 'saved', 'staged', 'verified')
+            for p in pages
+        ) or len({p['id'] for p in pages}) != len(pages):
+            raise invalid
+        saved = gen.verified_indices(data)
+        if len(saved) != len(data['entries']) or saved != {i for i, p in enumerate(pages) if p['state'] == 'saved'}:
+            raise invalid
+        records[key] = data
+        snapshots[key] = gen.digest(path.read_bytes().hex())
+    root = next(iter(records))
+    for key, data in records.items():
+        if key == root:
+            continue
+        if data.get('parent_batch') and data.get('regenerated_from'):
+            raise invalid
+        source = data.get('parent_batch') or data.get('regenerated_from')
+        if not isinstance(source, str) or source == key or source not in records or data.get('source_snapshot') != snapshots[source]:
+            raise invalid
+        if not {p['id'] for p in data['pages']} <= {p['id'] for p in records[source]['pages']}:
+            raise invalid
+    return records, snapshots
+
+
+def original_source(records, current_id):
+    """Only the canonical ancestor, never a sibling or an arbitrary saved batch."""
+    root = next(iter(records.values()))
+    if root.get('parent_batch') or root.get('regenerated_from'):
+        return None
+    seen = set()
+    while current_id in records and current_id not in seen:
+        current = records[current_id]
+        if current is root:
+            return root if seen else None
+        seen.add(current_id)
+        current_id = current.get('parent_batch') or current.get('regenerated_from')
+    return None
+
+
+def source_choice(canonical, plan, batch_id):
+    # Discovery is read-only. A stale or unverifiable chain grants no choice;
+    # review and registration independently recheck it under the project lock.
+    if gen.busy(canonical) or job_history.read(job_history.code_file(plan)).get('id') != batch_id:
+        return None
+    try:
+        records, _ = history(canonical, plan)
+    except (HTTPException, OSError):
+        return None
+    root = original_source(records, batch_id)
+    if root:
+        return gen.public(root)
+
+
+def review(batch, pages, basis, model, allow_failed):
+    options = batch.options
+    plan = batch.plan
+    ids = [page['id'] for page in pages]
+    if not ids or ids != options.page_ids or not options.previous_batch or options.failed_only:
+        raise HTTPException(409, '请核对来源批次和所选页面顺序。')
+    index = job_history.read(job_history.code_file(plan))
+    if index.get('status') not in ('running', 'interrupted', 'cancelled', 'ready', 'unknown', 'failed') or not index.get('id'):
+        raise HTTPException(409, '请先核对写回状态或写码记录。')
+    records, snapshots = history(batch.lock_path, plan)
+    switching = options.indexed_batch is not None
+    if switching:
+        source = original_source(records, options.indexed_batch)
+        if index['id'] != options.indexed_batch or not source or source['id'] != options.previous_batch:
+            raise HTTPException(409, '来源批次已变化，请查询后台任务。')
+    else:
+        source = records.get(options.previous_batch)
+        if not source or index['id'] != source['id']:
+            raise HTTPException(409, '批次已变化，请查询后台任务。')
+    selected = set(ids)
+    if len(selected) != len(ids) or not selected <= {page['id'] for page in source['pages']}:
+        raise HTTPException(409, '所选页面重复或不属于来源批次，请重新核对页面范围。')
+    proposal = job_history.read(plan)
+    if ((plan.exists() and not proposal.get('token')) or (options.replace_token and proposal.get('token') != options.replace_token)
+            or (index['status'] == 'ready' and (not options.replace_token or proposal.get('task_id') != index['id']))):
+        raise HTTPException(409, '已有方案发生变化，请查询后台任务。')
+    risk, staged = set(), set()
+    if (proposal.get('render_check') or {}).get('correction_unknown'):
+        risk.update(proposal.get('page_ids') or ids)
+    for data in records.values():
+        for page in data['pages']:
+            if gen.uncertain_send(page):
+                risk.add(page['id'])
+            if page['state'] == 'saved':
+                staged.add(page['id'])
+    batch.source_snapshot = snapshots[source['id']]
+    token = gen.digest(['regenerate-v1', str(plan), index, snapshots, proposal, source['id'], ids, basis,
+                        options.shared_file_policy, options.auto_repair, options.replace_token])
+    failed = False
+    if not switching and allow_failed and not risk.intersection(ids):
+        try:
+            gen.require_failed_parent(source, ids)
+            gen.require_unsent_forks(batch.lock_path.parent, source['id'], batch.source_snapshot, ids)
+            failed = True
+        except HTTPException:
+            pass
+    resume = False
+    pending = []
+    if (not switching and not source.get('parent_batch') and index['status'] != 'ready' and source.get('basis') == basis
+            and ids == [p['id'] for p in source['pages']] and not gen.public(source)['uncertain']):
+        pending = [p['id'] for p in source['pages'] if p['state'] != 'saved']
+        try:
+            gen.require_unsent_forks(batch.lock_path.parent, source['id'], batch.source_snapshot, pending)
+            resume = not risk.intersection(pending)
+        except HTTPException:
+            pass
+    return dict(confirmation=token, model=model, can_resume=resume, can_retry_failed=failed,
+                risk=[i for i in ids if i in risk], staged=[i for i in ids if i in staged],
+                pending=pending if resume else [], replacement=bool(proposal))
