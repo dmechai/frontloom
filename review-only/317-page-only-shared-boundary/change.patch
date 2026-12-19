@@ -1,0 +1,123 @@
+diff --git a/frontloom/app.py b/frontloom/app.py
+index ea6d611..8cb614f 100644
+--- a/frontloom/app.py
++++ b/frontloom/app.py
+@@ -3700,7 +3700,7 @@ async def logged_implementation_plan(
+         context_paths_by_page = {page_id: paths for page_id, paths in paths_by_page.items()}
+         paths_by_page = {
+             page_id: tuple(name for name in paths
+-                           if owners.get(name) and not (owners[name] - target_page_ids))
++                           if owners.get(name) == {page_id})
+             for page_id, paths in paths_by_page.items()
+         }
+         for page in pages:
+diff --git a/tests/test_plan_recovery.py b/tests/test_plan_recovery.py
+index fa375f1..f43dc1c 100644
+--- a/tests/test_plan_recovery.py
++++ b/tests/test_plan_recovery.py
+@@ -1,6 +1,7 @@
+ import asyncio
+ import json
+ from io import BytesIO
++from unittest.mock import AsyncMock
+ 
+ import pytest
+ from PIL import Image
+@@ -165,6 +166,97 @@ def test_independent_plan_pages_generate_concurrently_then_merge_in_page_order(t
+     ]) == [0, 3]
+ 
+ 
++def test_page_only_missing_shared_dependency_blocks_before_model_request(tmp_path, monkeypatch):
++    async def exercise():
++        root = tmp_path / "site"
++        root.mkdir()
++        html = "<main id='one'>One</main>"
++        (root / "one.html").write_text(html)
++        page = {"id": "one", "title": "One", "path": "/one", "selected": True,
++                "document": "Brief", "evidence": ["one.html: page", "missing.css: shared"]}
++        project = {"pages": [page], "analysis": {}}
++        monkeypatch.setattr(module.settings, "data_dir", tmp_path / "data")
++        monkeypatch.setattr(module, "implementation_project", lambda *args, **kwargs: (
++            project, root, [{"id": "design-one", "page_id": "one", "filename": "one.png"}]))
++        monkeypatch.setattr(module, "inventory", lambda _root: (["one.html"], []))
++        monkeypatch.setattr(module, "implementation_sources", lambda *_args: {"one.html": html})
++        chat = AsyncMock()
++        monkeypatch.setattr(module, "chat_with_channel", chat)
++        with pytest.raises(module.HTTPException) as rejected:
++            await module.logged_implementation_plan(
++                "missing-shared-dependency", ("https://relay.example", "unused", "mock", "responses"), None,
++                shared_file_policy="page_only", auto_repair=False,
++            )
++        assert rejected.value.status_code == 422
++        chat.assert_not_awaited()
++        assert (root / "one.html").read_text() == html
++
++    asyncio.run(exercise())
++
++
++@pytest.mark.parametrize("shared_path", ["shared.css", "shared.js"])
++def test_page_only_rejects_shared_files_between_selected_pages_without_writing(tmp_path, monkeypatch, shared_path):
++    async def exercise():
++        root = tmp_path / "site"
++        root.mkdir()
++        originals = {
++            "one.html": "<main id='one'>One</main>",
++            "two.html": "<main id='two'>Two</main>",
++            "shared.css": ".button { color: red; }",
++            "shared.js": "function sharedAction() { return true; }",
++        }
++        for name, text in originals.items():
++            (root / name).write_text(text)
++        pages = [
++            {"id": page_id, "title": page_id.title(), "path": f"/{page_id}", "selected": True,
++             "document": "Page brief", "evidence": [f"{page_id}.html: page", "shared.css: shared", "shared.js: shared"]}
++            for page_id in ("one", "two")
++        ]
++        designs = []
++        project_id = "selected-shared-write-boundary"
++        data = tmp_path / "data" / "projects" / project_id
++        data.mkdir(parents=True)
++        for page in pages:
++            filename = page["id"] + ".png"
++            Image.new("RGB", (1, 1)).save(data / filename)
++            designs.append({"id": "design-" + page["id"], "page_id": page["id"], "filename": filename})
++        project = {"pages": pages, "analysis": {"design_brief": "Keep shared controls consistent."}}
++        monkeypatch.setattr(module.settings, "data_dir", tmp_path / "data")
++        monkeypatch.setattr(module, "implementation_project", lambda *args, **kwargs: (project, root, designs))
++        monkeypatch.setattr(module, "inventory", lambda _root: (list(originals), []))
++        monkeypatch.setattr(module, "implementation_sources", lambda *_args: originals.copy())
++        requests = []
++
++        async def respond(messages, _channel, *, images=()):
++            payload = json.loads(messages[1]["content"])
++            requests.append(payload)
++            page_id = payload["target_page"]["id"]
++            return json.dumps({"edits": [
++                {"path": page_id + ".html", "old": originals[page_id + ".html"],
++                 "new": originals[page_id + ".html"].replace("</main>", " updated</main>")},
++                {"path": shared_path, "op": "append", "new": "/* unauthorized shared edit */"},
++            ]})
++
++        monkeypatch.setattr(module, "chat_with_channel", respond)
++        with pytest.raises(module.HTTPException) as rejected:
++            await module.logged_implementation_plan(
++                project_id, ("https://relay.example", "unused", "mock", "responses"), None,
++                shared_file_policy="page_only", auto_repair=False,
++            )
++        assert rejected.value.status_code == 502
++        assert len(requests) == 1
++        payload = requests[0]
++        page_html = payload["target_page"]["id"] + ".html"
++        assert payload["editable_source_files"] == [page_html]
++        assert set(payload["read_only_shared_source_files"]) == {"shared.css", "shared.js"}
++        assert payload["current_source_after_previous_page_stages"]["shared.css"] == originals["shared.css"]
++        assert payload["current_source_after_previous_page_stages"]["shared.js"] == originals["shared.js"]
++        assert module.implementation_plan_file(project_id).exists() is False
++        assert {name: (root / name).read_text() for name in originals} == originals
++
++    asyncio.run(exercise())
++
++
+ def test_plan_generation_runs_independent_pages_concurrently_and_preserves_order():
+     async def exercise():
+         semaphore = asyncio.Semaphore(module.PLAN_GENERATION_CONCURRENCY)
