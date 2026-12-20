@@ -1215,3 +1215,50 @@ def test_discovery_timeout_isolated_from_other_batches(tmp_path, monkeypatch):
     assert pages
     assert any(event.get('error') == 'discovery batch timeout' for event in events)
     assert any(event.get('batch_completed') for event in events)
+
+
+def test_controlled_source_batch_saves_all_refs_and_rereads_from_cache(tmp_path):
+    chunks = [
+        {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'},
+        {'ref': '0:4:8', 'path': 'index.html', 'range': [4, 8], 'lines': [1, 1], 'content': 'efgh'},
+    ]
+    calls = 0
+
+    async def send(msg):
+        nonlocal calls
+        calls += 1
+        rows = json.loads(msg[1]['content'])['chunks']
+        return json.dumps({'observations': [
+            {'ref': row['ref'], 'purpose': 'verified'} for row in rows
+        ]})
+
+    async def exercise():
+        cache = analysis.SourceCache(tmp_path)
+        run = ModelRun('p', 'test', send)
+        first = await cache.analyze_batch(run, chunks, {'scope': 'single'}, asyncio.Semaphore(1), request_limit=3)
+        second = await cache.analyze_batch(run, chunks, {'scope': 'single'}, asyncio.Semaphore(1), request_limit=3)
+        return first, second
+
+    first, second = asyncio.run(exercise())
+    assert calls == 1
+    assert first == second
+    assert set(first) == {chunk['ref'] for chunk in chunks}
+
+
+def test_controlled_source_batch_does_not_retry_invalid_response(tmp_path):
+    calls = 0
+    chunk = {'ref': '0:0:4', 'path': 'index.html', 'range': [0, 4], 'lines': [1, 1], 'content': 'abcd'}
+
+    async def send(_):
+        nonlocal calls
+        calls += 1
+        return '{"observations": []}'
+
+    async def exercise():
+        cache = analysis.SourceCache(tmp_path)
+        with pytest.raises(HTTPException, match='没有逐一核对'):
+            await cache.analyze_batch(ModelRun('p', 'test', send), [chunk], {'scope': 'single'},
+                                      asyncio.Semaphore(1), request_limit=3)
+
+    asyncio.run(exercise())
+    assert calls == 1

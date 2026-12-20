@@ -215,6 +215,8 @@ class AnalyzeInput(BaseModel):
     scope: Literal["full", "single"] = "full"
     target_page: str = Field(default="", max_length=300)
     language: Literal["zh", "en"] = "zh"
+    # 仅供本地、显式指定的 /#setup 单页源码盘点实验使用；默认不改变既有预算。
+    setup_request_limit: int | None = Field(default=None, ge=0, le=3)
 
 
 class BriefInput(BaseModel):
@@ -482,6 +484,7 @@ analysis_jobs: dict[tuple[Path, str], asyncio.Task] = {}
 analysis_progress: dict[tuple[Path, str], dict[str, Any]] = {}
 INVENTORY_CONCURRENCY = 8
 INVENTORY_REQUEST_LIMIT = asyncio.Semaphore(8)
+CONTROLLED_SETUP_BODY_LIMIT = 32 * 1024
 INVENTORY_SOURCE_BUDGET_SECONDS = 1200
 INVENTORY_SUMMARY_RESERVE_SECONDS = 600
 INVENTORY_FINALIZE_RESERVE_SECONDS = 20
@@ -612,10 +615,21 @@ async def discover_more(payload, request, version):
         run.finish()
 
 
+def controlled_setup_request_limit(payload: AnalyzeInput) -> int | None:
+    limit = payload.setup_request_limit
+    if limit is None:
+        return None
+    target = payload.target_page.strip().lower()
+    if payload.scope != "single" or target not in {"/#setup", "#setup", "setup"}:
+        raise HTTPException(422, "受控三批盘点只允许项目接入页 /#setup 的单页范围。")
+    return limit
+
+
 @app.post("/api/analyze/jobs", status_code=202)
 async def start_analysis_job(payload: AnalyzeInput, request: Request) -> dict[str, str]:
     project = project_record(payload.project_id)
     require_source(project)
+    controlled_setup_request_limit(payload)
     if project.get('analysis', {}).get('on_demand') and not payload.discovery_only:
         raise HTTPException(409, '请在盘点页确认所选页面。')
     owner = job_key(payload.project_id)
@@ -727,6 +741,7 @@ async def analyze_project(payload: AnalyzeInput, request: Request) -> dict[str, 
 
 async def logged_inventory(payload, request, row, *, version=None):
     pid = payload.project_id
+    controlled_setup_limit = controlled_setup_request_limit(payload)
     started = asyncio.get_running_loop().time()
     inventory_deadline = started + INVENTORY_TOTAL_BUDGET_SECONDS - INVENTORY_FINALIZE_RESERVE_SECONDS
     # 汇总和出图计划可使用前面节省的时间，源码读取不能占用新增的汇总预算。
@@ -826,9 +841,12 @@ async def logged_inventory(payload, request, row, *, version=None):
                 progress["candidate_status"][page.get("stable_key", str(position))] = "running"
                 try:
                     # 页面等到整轮源码预算结束。每个共享片还有自己的执行时限。
-                    result = await page_analysis.analyze_page(run, index, root, page, pages, task, attempt,
-                                                               source_cache, INVENTORY_REQUEST_LIMIT,
-                                                               deadline=source_deadline)
+                    result = await page_analysis.analyze_page(
+                        run, index, root, page, pages, task, attempt, source_cache, INVENTORY_REQUEST_LIMIT,
+                        deadline=source_deadline, source_body_limit=(CONTROLLED_SETUP_BODY_LIMIT
+                        if controlled_setup_limit is not None else page_analysis.BODY_LIMIT),
+                        source_request_limit=controlled_setup_limit,
+                    )
                 finally:
                     progress["active"] = max(0, progress["active"] - 1)
             elapsed = time.monotonic() - started

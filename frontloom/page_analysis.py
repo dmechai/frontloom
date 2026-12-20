@@ -530,6 +530,42 @@ class SourceCache:
             # 等待页面可能已超时，仍要取出后台任务的异常。
             job.exception()
 
+    async def analyze_batch(self, run, chunks, task, limiter, *, deadline=None, request_limit=None):
+        pending = []
+        facts = {}
+        for chunk in chunks:
+            key = self._key(chunk, task)
+            if (cached := self._load(key)) is not None:
+                facts[chunk["ref"]] = cached
+            else:
+                pending.append((chunk, key))
+        if not pending:
+            return facts
+        try:
+            msg = messages(SOURCE_SYSTEM, {"task": task, "chunks": [chunk for chunk, _ in pending]})
+            async with limiter:
+                observed = await read_source_batch(
+                    run, msg, pending[0][0]["path"], [chunk for chunk, _ in pending],
+                    deadline=deadline, retry_failures=False, request_limit=request_limit,
+                )
+        except TimeoutError as exc:
+            error = HTTPException(504, "受控源码批次超时，未重复请求，已封闭为未完成。")
+            error.reason = "controlled_batch_timeout"
+            error.failed_dependencies = [
+                {key: chunk[key] for key in ("path", "ref", "range")} for chunk, _ in pending
+            ]
+            raise error from exc
+        except HTTPException as exc:
+            exc.failed_dependencies = getattr(exc, "failed_dependencies", [
+                {key: chunk[key] for key in ("path", "ref", "range")} for chunk, _ in pending
+            ])
+            raise
+        for chunk, key in pending:
+            value = observed[chunk["ref"]]
+            self._save(key, value)
+            facts[chunk["ref"]] = value
+        return facts
+
     async def analyze(self, run, chunks, task, limiter, *, deadline=None):
         results = await asyncio.gather(*(
             self._wait_for_chunk(run, chunk, task, limiter, deadline) for chunk in chunks
@@ -622,7 +658,13 @@ SOURCE_TIMEOUT_SPLIT_CHARS = 2048
 SOURCE_CHUNK_TOTAL_TIMEOUT_SECONDS = 600
 
 
-async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_timeout=False):
+async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_timeout=False,
+                           retry_failures=True, request_limit=None):
+    if request_limit is not None:
+        used = getattr(run, "controlled_source_requests", 0)
+        if used >= request_limit:
+            raise HTTPException(422, "受控源码请求预算已用尽，未重复发送，盘点保持未完成。")
+        run.controlled_source_requests = used + 1
     json_retries = 0
     timeout_retries = 0
     while True:
@@ -637,7 +679,7 @@ async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_t
             async with asyncio.timeout_at(request_started + request_timeout_seconds):
                 text = await run.call("page_source", SOURCE_LIMIT, msg, page)
         except TimeoutError as exc:
-            can_retry = (not deadline_limited and timeout_retries == 0 and
+            can_retry = (retry_failures and not deadline_limited and timeout_retries == 0 and
                          (deadline is None or asyncio.get_running_loop().time() < deadline))
             # 大片超时后用更短的请求补读，避免把剩余预算耗在同一份请求上。
             split = can_retry and split_on_timeout
@@ -658,7 +700,7 @@ async def read_source_batch(run, msg, page, chunks, *, deadline=None, split_on_t
         try:
             answer = parse_json(text)
         except HTTPException:
-            if json_retries >= 2:
+            if not retry_failures or json_retries >= 2:
                 raise
             json_retries += 1
             run.log(stage="page_source", page=page, json_retry=json_retries)
@@ -735,7 +777,7 @@ def chunks_for(index, root, reasons, fits):
 
 
 async def analyze_page(run, index, root, page, pages, task, attempt, source_cache=None, request_limiter=None,
-                       deadline=None):
+                       deadline=None, source_body_limit=BODY_LIMIT, source_request_limit=None):
     reasons, gaps = index.selection(page, pages)
     coverage = coverage_for(index, reasons, gaps)
     version = digest([page, coverage, task])
@@ -754,8 +796,18 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             raise HTTPException(422, "必需源码有缺口：" + gap_detail(gaps))
         limiter = request_limiter or asyncio.Semaphore(1)
         render = lambda chunks: messages(SOURCE_SYSTEM, {"task": task, "chunks": chunks})
-        fits = lambda chunks: size(messages("", chunks)) <= BODY_LIMIT and size(render(chunks)) <= SOURCE_LIMIT
-        chunks = list(chunks_for(index, root, reasons, fits))
+        chunk_fits = lambda chunks: size(messages("", chunks)) <= BODY_LIMIT and size(render(chunks)) <= SOURCE_LIMIT
+        chunks = list(chunks_for(index, root, reasons, chunk_fits))
+        controlled_batches = None
+        if source_request_limit is not None:
+            # 小片仍沿用 8KiB 保护；仅最终受控批次允许在 32KiB 完整消息内合并。
+            batch_fits = lambda rows: size(render(rows)) <= source_body_limit
+            controlled_batches = list(batches(chunks, batch_fits))
+            if len(controlled_batches) > source_request_limit:
+                raise HTTPException(
+                    422,
+                    f"项目接入页完整源码需要 {len(controlled_batches)} 批，超过受控上限 {source_request_limit} 批；未发送。",
+                )
         chunk_ids = [f"{chunk['path']}:{chunk['range'][0]}:{chunk['range'][1]}" for chunk in chunks]
         run.log(event="candidate_started", stage="page_analysis", candidate_id=candidate,
                 candidate_path=page.get("path", ""), source_files=sorted(reasons), chunk_ids=chunk_ids,
@@ -768,16 +820,31 @@ async def analyze_page(run, index, root, page, pages, task, attempt, source_cach
             return cached
 
         async def analyze_chunks(batch):
+            if source_request_limit is not None:
+                return await cache.analyze_batch(
+                    run, batch, task, limiter, deadline=deadline, request_limit=source_request_limit,
+                )
             return await asyncio.gather(*(
                 cache.analyze(run, [chunk], task, limiter, deadline=deadline) for chunk in batch
             ), return_exceptions=True)
 
         outcomes = []
-        for batch in batches(chunks, lambda rows: len(rows) <= 8):
-            outcomes.extend(await analyze_chunks(batch))
+        if controlled_batches is not None:
+            for batch in controlled_batches:
+                try:
+                    observed = await analyze_chunks(batch)
+                except BaseException as exc:
+                    outcomes.extend([exc] * len(batch))
+                else:
+                    outcomes.extend([{chunk["ref"]: observed[chunk["ref"]]} for chunk in batch])
+        else:
+            for batch in batches(chunks, lambda rows: len(rows) <= 8):
+                outcomes.extend(await analyze_chunks(batch))
         # 先核验其他区间，再补一次共享失败的区间。核验成功的区间直接复用。
-        retry_indices = [i for i, outcome in enumerate(outcomes)
-                         if isinstance(outcome, HTTPException) and outcome.status_code == 504]
+        retry_indices = [] if source_request_limit is not None else [
+            i for i, outcome in enumerate(outcomes)
+            if isinstance(outcome, HTTPException) and outcome.status_code == 504
+        ]
         if retry_indices and (deadline is None or asyncio.get_running_loop().time() < deadline):
             for indices in batches(retry_indices, lambda rows: len(rows) <= 8):
                 retried = await analyze_chunks([chunks[i] for i in indices])
