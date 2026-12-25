@@ -1,21 +1,20 @@
 services:
   frontloom:
-    profiles: [internal]
     build: .
     restart: unless-stopped
     env_file:
       - path: .env
         required: false
     environment:
-      WRITABLE_PROJECT_ROOTS: ${FRONTLOOM_WRITABLE_ROOTS:-/workspace/projects:/workspace/web3alpha}
+      ALLOWED_PROJECT_ROOTS: ${ALLOWED_PROJECT_ROOTS:-/workspace/projects}
+      WRITABLE_PROJECT_ROOTS: ${FRONTLOOM_WRITABLE_ROOTS:-/workspace/projects}
     ports:
       - "127.0.0.1:${FRONTLOOM_PORT:-8793}:8080"
     volumes:
       - ./data:/app/data
-      # Least-privilege mount for the first local workspace.
-      - /root/code/web3alpha:/workspace/web3alpha
       - ${FRONTLOOM_PROJECTS_DIR:-./projects}:/workspace/projects
   public-workspace:
+    profiles: [public]
     build:
       context: .
       target: public-workspace
@@ -23,7 +22,7 @@ services:
     restart: unless-stopped
     environment:
       ALLOWED_PROJECT_ROOTS: /host
-      WRITABLE_PROJECT_ROOTS: /host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host/root/code/web3alpha:/host/root/code/frontloom
+      WRITABLE_PROJECT_ROOTS: /host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/projects}
       DEPLOYMENT_PROJECTS: ${FRONTLOOM_DEPLOYMENT_PROJECTS:-}
       ISOLATE_BROWSER_WORKSPACES: "true"
       ALLOW_BROWSER_CHANNEL: "true"
@@ -34,8 +33,6 @@ services:
       # Public workspace data must survive container recreation; this includes
       # projects.json and generated design images for every browser workspace.
       - ${FRONTLOOM_PUBLIC_DATA_DIR:-./data/public}:/app/data
-      - /:/host:ro
-      - ${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}:/host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/root/code/frontloom/projects}
-      - /root/code/web3alpha:/host/root/code/web3alpha
-      - /root/code/frontloom:/host/root/code/frontloom
+      # Preserve the /host prefix for explicitly configured absolute paths.
+      - ${FRONTLOOM_DOMAIN_PROJECTS_DIR:-${FRONTLOOM_PROJECTS_DIR:-./projects}}:/host${FRONTLOOM_DOMAIN_PROJECTS_DIR:-/projects}
       - ${FRONTLOOM_DEPLOYMENT_QUEUE:-./data/deploy}:/app/deploy

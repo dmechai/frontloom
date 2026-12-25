@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     deployment_queue: Path = Path("/app/deploy")
     model_base_url: str = "https://api.openai.com/v1"
     model_api_key: str = ""
-    model_name: str = "gpt-6.2-sol"
+    model_name: str = "gpt-4o"
     image_model_base_url: str = Field(
         default="https://api.openai.com/v1",
         validation_alias=AliasChoices("IMAGE_MODEL_BASE_URL", "MODEL_BASE_URL"),
@@ -296,14 +296,14 @@ def home() -> HTMLResponse:
 
 @app.get("/api/version")
 def api_version() -> dict[str, str]:
-    for repository in (Path(__file__).resolve().parent.parent, Path("/host/root/code/frontloom")):
-        try:
-            commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=repository, check=True, capture_output=True, text=True, timeout=5).stdout.strip()
-            if commit:
-                return {"version": commit}
-        except (OSError, subprocess.SubprocessError):
-            continue
-    return {"version": "unavailable"}
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).resolve().parent.parent,
+            check=True, capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = ""
+    return {"version": commit or "unavailable"}
 
 
 @app.get("/api/config")

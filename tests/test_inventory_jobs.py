@@ -167,7 +167,7 @@ def test_frontloom_inventory_recovers_large_source_timeout_for_all_seven_routes(
     static = Path(service.__file__).parent / 'static'
     shutil.copytree(static, root / 'frontloom' / 'static')
     if legacy_markup:
-        # 8795 复测时，被盘点的源码快照有阶段导航，但没有这两种标记。
+        # 旧版源码快照有阶段导航，但没有这两种标记。
         entry = root / 'frontloom' / 'static' / 'index.html'
         markup = re.sub(r' data-inventory-(?:route|alias-for)="[^"]*"', '', entry.read_text())
         entry.write_text(markup.replace('href="#setup" aria-current="step"', 'href="#setup" aria-current="location"'))

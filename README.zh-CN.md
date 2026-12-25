@@ -83,19 +83,30 @@ uvicorn frontloom.app:app --host localhost --port 8080
 
 ### 使用 Docker Compose
 
-普通用户无需创建 `.env`，直接启动即可浏览工作台；可通过页头「服务端模型设置」配置模型 API key。只有需要自定义部署参数时才创建 `.env`（可参考 `.env.example`）。
+无需 `.env` 即可启动并浏览工作台。默认只启动 `frontloom`，访问 <http://localhost:8793>。
 
 ```sh
 docker compose up -d --build
 ```
 
-内部工作区默认仅绑定 `localhost:8793`；可用 `FRONTLOOM_PORT` 自定义宿主机端口。Compose 会将项目目录挂载到容器内的 `/workspace/projects`。
+默认只挂载 `./data` 和 `./projects`。例如，将项目放入 `./projects/demo`，在工作台中选择 `/workspace/projects/demo`。`FRONTLOOM_PORT` 控制端口，`FRONTLOOM_PROJECTS_DIR` 指定项目目录。项目默认可写；可用 `FRONTLOOM_WRITABLE_ROOTS` 限定可写的容器内子目录。
+
+可选的 `public-workspace` 按浏览器隔离工作区记录，但共享挂载的项目文件。它默认仅监听 `localhost:8794`，使用浏览器渠道，数据保存在 `./data/public`，项目挂载到 `/host/projects`。若指定 `FRONTLOOM_DOMAIN_PROJECTS_DIR`，请使用绝对路径，例如 `/srv/projects` 在容器中为 `/host/srv/projects`。升级前用仓库外的 Compose 覆盖文件核对原有路径、权限与[部署配方](scripts/deployment-recipes/README.md)。
+
+```sh
+docker compose --profile public up -d --build public-workspace
+```
 
 ## 配置与模型支持
 
-全部配置项见 [`.env.example`](.env.example)。常用服务端配置包括 `DATA_DIR`、`ALLOWED_PROJECT_ROOTS`、`WRITABLE_PROJECT_ROOTS`、`MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_NAME` 和 `IMAGE_MODEL`。Front Loom 支持 OpenAI 兼容的 Chat Completions、Anthropic Messages 和 Gemini 文本接口；图片生成支持 OpenAI Images 与 Gemini 图片输出。具体可用能力取决于服务商和模型。
+原生 Python 和默认 Compose 服务可将 [`.env.example`](.env.example) 复制为 `.env`，按需选择一种方式：
 
-不要提交真实 API 密钥、令牌或包含密钥的环境文件。浏览器渠道凭据保存在该浏览器的站点存储中；页头「服务端模型设置」中的模型凭据保存在 `data/model_config.json`，仅服务账户可读写。环境变量和 `.env` 设置优先于网页保存值。
+- **服务端配置**：填写 `MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_NAME` 和 `IMAGE_MODEL`。示例模型名请换成服务商支持的值。
+- **浏览器配置**：设置 `ALLOW_BROWSER_CHANNEL=true`，重启后在「模型设置」填写文本和图片渠道的接口地址、密钥及模型。
+
+修改 `.env` 后重启 Uvicorn 或重新执行上面的 Compose 启动命令。Front Loom 支持 OpenAI 兼容的 Chat Completions、Anthropic Messages 和 Gemini 文本接口；图片生成支持 OpenAI Images 与 Gemini 图片输出。具体可用能力取决于服务商和模型。
+
+不要提交真实 API 密钥、令牌或包含密钥的环境文件。浏览器渠道凭据保存在该浏览器的站点存储中，请勿在共享设备保存。
 
 ## 安全与限制
 
