@@ -83,19 +83,30 @@ Open <http://localhost:8080>. Set `ALLOWED_PROJECT_ROOTS` in `.env` to the paren
 
 ### Run with Docker Compose
 
-You do not need to create `.env` to start Front Loom or browse the workspace. Configure a model API key later from **Server model settings**. Create `.env` from `.env.example` only when you need custom deployment settings.
+No `.env` is needed to browse the workspace. By default only `frontloom` starts. Open <http://localhost:8793>.
 
 ```sh
 docker compose up -d --build
 ```
 
-The internal workspace binds to `localhost:8793` by default; set `FRONTLOOM_PORT` to change the host port. Compose mounts the configured projects directory at `/workspace/projects` in the container.
+Only `./data` and `./projects` are mounted by default. Place a project in `./projects/demo` and select `/workspace/projects/demo` in the workspace. Set `FRONTLOOM_PORT` to change the port or `FRONTLOOM_PROJECTS_DIR` to change the host projects directory. Projects are writable by default; restrict writes to container subdirectories with `FRONTLOOM_WRITABLE_ROOTS`.
+
+The optional `public-workspace` isolates workspace records by browser but shares mounted project files. It binds to `localhost:8794` by default, uses browser channels, stores data in `./data/public` and mounts projects at `/host/projects`. If setting `FRONTLOOM_DOMAIN_PROJECTS_DIR`, use an absolute path: `/srv/projects` maps to `/host/srv/projects`. Before upgrading, check existing paths, permissions and [deployment recipes](scripts/deployment-recipes/README.md) against a private Compose override outside the repository.
+
+```sh
+docker compose --profile public up -d --build public-workspace
+```
 
 ## Configuration and model support
 
-See [`.env.example`](.env.example) for all settings. Common server-side values include `DATA_DIR`, `ALLOWED_PROJECT_ROOTS`, `WRITABLE_PROJECT_ROOTS`, `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME`, and `IMAGE_MODEL`. Front Loom supports OpenAI-compatible Chat Completions, Anthropic Messages, and Gemini text interfaces; image generation supports OpenAI Images and Gemini image output. Available capabilities depend on the provider and model.
+For native Python or the default Compose service, copy [`.env.example`](.env.example) to `.env` and choose one option:
 
-Never commit real API keys, tokens, or secret-bearing environment files. Browser relay credentials are stored in that browser's site storage. Server model settings are stored in `data/model_config.json`, readable and writable only by the service account; environment variables and `.env` take precedence over saved web settings.
+- **Server configuration:** set `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` and `IMAGE_MODEL`. Replace the sample model names with values supported by your provider.
+- **Browser configuration:** set `ALLOW_BROWSER_CHANNEL=true`, restart, then enter the endpoint, key and model for each text and image channel in Model settings.
+
+After editing `.env`, restart Uvicorn or rerun the Compose startup command above. Front Loom supports OpenAI-compatible Chat Completions, Anthropic Messages, and Gemini text interfaces; image generation supports OpenAI Images and Gemini image output. Available capabilities depend on the provider and model.
+
+Never commit real API keys, tokens, or secret-bearing environment files. Browser channel credentials are stored in that browser's site storage. Avoid saving them on shared devices.
 
 ## Security and limitations
 
