@@ -1,4 +1,4 @@
-// 运行方式：CHROME_BIN=/usr/bin/google-chrome NODE_PATH=/root/code/frontloom/node_modules node tests/design-handoff.cjs。
+// 运行方式：CHROME_BIN=/usr/bin/google-chrome NODE_PATH=./node_modules node tests/design-handoff.cjs。
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');

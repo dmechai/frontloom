@@ -1541,10 +1541,10 @@ class WorkspaceTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(module.socket, "getaddrinfo", lambda host, port, **kwargs: private if "127.0.0.1" in host else public).start()
         headers = {
-            "X-Frontloom-Text-Base-Url": "https://chaiai.cc/v1",
+            "X-Frontloom-Text-Base-Url": "https://relay.example.com/v1",
             "X-Frontloom-Text-Key": "sk-text-test",
             "X-Frontloom-Text-Model": "relay-text-1",
-            "X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1",
+            "X-Frontloom-Image-Base-Url": "https://images.example.com/v1",
             "X-Frontloom-Image-Key": "sk-image-test",
             "X-Frontloom-Image-Model": "relay-image-1",
         }
@@ -1565,7 +1565,7 @@ class WorkspaceTests(unittest.TestCase):
             if request.url.path.endswith("/messages"):
                 return module.httpx.Response(200, json={"content": [{"type": "text", "text": "# Anthropic"}]})
             if request.url.path.endswith((":generateContent", ":streamGenerateContent")):
-                if request.url.host == "pic.chaiai.cc":
+                if request.url.host == "images.example.com":
                     parts = [{"inlineData": {"data": base64.b64encode(image.getvalue()).decode()}}]
                     return module.httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
                 return module.httpx.Response(200, headers={"content-type": "text/event-stream"}, text='data: {"candidates":[{"content":{"parts":[{"text":"# Gemini"}]}}]}\n\n')
@@ -1616,19 +1616,19 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(shared.status_code, 200, shared.text)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}).status_code, 503)
                 self.assertEqual(client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers).status_code, 200)
-                self.assertEqual(calls[-1].url, "https://chaiai.cc/v1/chat/completions")
+                self.assertEqual(calls[-1].url, "https://relay.example.com/v1/chat/completions")
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-text-test")
                 self.assertEqual(json.loads(calls[-1].content)["model"], "relay-text-1")
                 self.assertTrue(json.loads(calls[-1].content)["stream"])
                 design = {"project_id": project, "page_id": page, "prompt": "Clean layout"}
                 generated = client.post("/api/designs/generate", json=design, headers=headers)
                 self.assertEqual(generated.status_code, 200, generated.text)
-                self.assertEqual(calls[-1].url, "https://pic.chaiai.cc/v1/images/generations")
+                self.assertEqual(calls[-1].url, "https://images.example.com/v1/images/generations")
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-image-test")
                 self.assertEqual(json.loads(calls[-1].content)["model"], "relay-image-1")
                 revision = client.post("/api/designs/generate", json=design | {"base_artifact_id": generated.json()["id"]}, headers=headers)
                 self.assertEqual(revision.status_code, 200, revision.text)
-                self.assertEqual(calls[-1].url, "https://pic.chaiai.cc/v1/images/edits")
+                self.assertEqual(calls[-1].url, "https://images.example.com/v1/images/edits")
                 self.assertEqual(calls[-1].headers["authorization"], "Bearer sk-image-test")
                 for protocol, path, authorization, expected in (
                     ("responses", "/v1/responses", "authorization", "# Responses"),
@@ -1636,7 +1636,7 @@ class WorkspaceTests(unittest.TestCase):
                     ("gemini", "/v1beta/models/relay-text-1:streamGenerateContent", "x-goog-api-key", "# Gemini"),
                 ):
                     result = client.post(f"/api/pages/{project}/{page}/document", json={}, headers=headers | {
-                        "X-Frontloom-Text-Protocol": protocol, "X-Frontloom-Text-Base-Url": "https://chaiai.cc",
+                        "X-Frontloom-Text-Protocol": protocol, "X-Frontloom-Text-Base-Url": "https://relay.example.com",
                     })
                     self.assertEqual(result.status_code, 200, result.text)
                     self.assertEqual(result.json()["document"], expected)
@@ -1657,14 +1657,14 @@ class WorkspaceTests(unittest.TestCase):
                 invalid = client.post(document_url, json={}, headers=headers | {"X-Frontloom-Text-Model": "invalid-key"})
                 self.assertEqual(invalid.status_code, 422)
                 self.assertEqual(len(calls), before + 1)
-                gemini_image = headers | {"X-Frontloom-Image-Protocol": "gemini", "X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1beta"}
+                gemini_image = headers | {"X-Frontloom-Image-Protocol": "gemini", "X-Frontloom-Image-Base-Url": "https://images.example.com/v1beta"}
                 fresh = client.post("/api/designs/generate", json=design, headers=gemini_image)
                 self.assertEqual(fresh.status_code, 200, fresh.text)
                 self.assertEqual(calls[-1].url.path, "/v1beta/models/relay-image-1:generateContent")
                 edited = client.post("/api/designs/generate", json=design | {"base_artifact_id": fresh.json()["id"]}, headers=gemini_image)
                 self.assertEqual(edited.status_code, 200, edited.text)
                 self.assertEqual(json.loads(calls[-1].content)["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/png")
-                partial = client.post("/api/designs/generate", json=design, headers={"X-Frontloom-Image-Base-Url": "https://pic.chaiai.cc/v1"})
+                partial = client.post("/api/designs/generate", json=design, headers={"X-Frontloom-Image-Base-Url": "https://images.example.com/v1"})
                 self.assertEqual(partial.status_code, 422)
                 blocked = client.post("/api/pages/{}/{}/document".format(project, page), json={}, headers=headers | {"X-Frontloom-Text-Base-Url": "https://127.0.0.1/v1"})
                 self.assertEqual(blocked.status_code, 422)

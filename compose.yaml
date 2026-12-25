@@ -54,7 +54,7 @@ services:
     read_only: true
     init: true
     cap_drop: [ALL]
-    # 先按 docs/render-check-service.md 安装策略并验证，再单独启动此服务。
+    # 先按宿主机安全策略安装并验证，再单独启动此服务。
     # apparmor_parser -r security/render-check/frontloom-render-check
     user: "1001:1001"
     security_opt:
