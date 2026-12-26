@@ -76,33 +76,29 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-uvicorn frontloom.app:app --host localhost --port 8080
+uvicorn frontloom.app:app --host 127.0.0.1 --port 8794
 ```
 
-打开 <http://localhost:8080>。在 `.env` 中将 `ALLOWED_PROJECT_ROOTS` 设置为目标项目所在的父目录，再配置模型访问方式。请只向服务账户授予必要的文件权限。
+打开 <http://localhost:8794>。将项目放在 `./projects` 下，或在 `.env` 中将 `ALLOWED_PROJECT_ROOTS` 和 `WRITABLE_PROJECT_ROOTS` 设为可信目录。本地端口用 `--port` 修改。
 
 ### 使用 Docker Compose
 
-无需 `.env` 即可启动并浏览工作台。默认只启动 `frontloom`，访问 <http://localhost:8793>。
+在仓库根目录运行以下命令即可启动 `frontloom`，无需 `.env`。访问 <http://localhost:8794>。两种启动方式任选其一，不要同时占用同一端口。
 
 ```sh
 docker compose up -d --build
 ```
 
-默认只挂载 `./data` 和 `./projects`。例如，将项目放入 `./projects/demo`，在工作台中选择 `/workspace/projects/demo`。`FRONTLOOM_PORT` 控制端口，`FRONTLOOM_PROJECTS_DIR` 指定项目目录。项目默认可写；可用 `FRONTLOOM_WRITABLE_ROOTS` 限定可写的容器内子目录。
+将项目放入 `./projects/demo`，在工作台中选择 `/host/projects/demo`。`FRONTLOOM_PROJECTS_DIR` 指定宿主机项目目录，`FRONTLOOM_WRITABLE_ROOTS` 可限定可写的容器内子目录。若设置 `FRONTLOOM_DOMAIN_PROJECTS_DIR`，则优先使用该绝对路径，例如 `/srv/projects` 映射到 `/host/srv/projects`。端口设置 `FRONTLOOM_PORT` 优先于旧变量 `FRONTLOOM_PUBLIC_PORT`。
 
-可选的 `public-workspace` 按浏览器隔离工作区记录，但共享挂载的项目文件。它默认仅监听 `localhost:8794`，使用浏览器渠道，数据保存在 `./data/public`，项目挂载到 `/host/projects`。若指定 `FRONTLOOM_DOMAIN_PROJECTS_DIR`，请使用绝对路径，例如 `/srv/projects` 在容器中为 `/host/srv/projects`。升级前用仓库外的 Compose 覆盖文件核对原有路径、权限与[部署配方](scripts/deployment-recipes/README.md)。
-
-```sh
-docker compose --profile public up -d --build public-workspace
-```
+两种方式均按浏览器隔离工作区记录，但共享项目文件。数据默认保存在 `./data/public`（Compose 可用 `FRONTLOOM_PUBLIC_DATA_DIR` 修改），Compose 另挂载 `./data/deploy` 用于[部署配方](scripts/deployment-recipes/README.md)。升级前请备份数据、核对已保存的项目路径，并停用占用同一端口或数据目录的旧服务。
 
 ## 配置与模型支持
 
-原生 Python 和默认 Compose 服务可将 [`.env.example`](.env.example) 复制为 `.env`，按需选择一种方式：
+默认已启用浏览器配置。若要设置服务端参数且还没有 `.env`，可复制 [`.env.example`](.env.example) 为 `.env`。
 
 - **服务端配置**：填写 `MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_NAME` 和 `IMAGE_MODEL`。示例模型名请换成服务商支持的值。
-- **浏览器配置**：设置 `ALLOW_BROWSER_CHANNEL=true`，重启后在「模型设置」填写文本和图片渠道的接口地址、密钥及模型。
+- **浏览器配置**：在「模型设置」填写文本和图片渠道的接口地址、密钥及模型。
 
 修改 `.env` 后重启 Uvicorn 或重新执行上面的 Compose 启动命令。Front Loom 支持 OpenAI 兼容的 Chat Completions、Anthropic Messages 和 Gemini 文本接口；图片生成支持 OpenAI Images 与 Gemini 图片输出。具体可用能力取决于服务商和模型。
 
