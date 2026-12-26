@@ -76,33 +76,29 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-uvicorn frontloom.app:app --host localhost --port 8080
+uvicorn frontloom.app:app --host 127.0.0.1 --port 8794
 ```
 
-Open <http://localhost:8080>. Set `ALLOWED_PROJECT_ROOTS` in `.env` to the parent directory of the project you want to connect, then configure model access. Give the service account only the filesystem permissions it needs.
+Open <http://localhost:8794>. Put projects under `./projects` or set `ALLOWED_PROJECT_ROOTS` and `WRITABLE_PROJECT_ROOTS` in `.env` to trusted directories. Use `--port` to change the local port.
 
 ### Run with Docker Compose
 
-No `.env` is needed to browse the workspace. By default only `frontloom` starts. Open <http://localhost:8793>.
+From the repository root, start `frontloom` without an `.env` file and open <http://localhost:8794>. Run either Compose or the local server, not both on the same port.
 
 ```sh
 docker compose up -d --build
 ```
 
-Only `./data` and `./projects` are mounted by default. Place a project in `./projects/demo` and select `/workspace/projects/demo` in the workspace. Set `FRONTLOOM_PORT` to change the port or `FRONTLOOM_PROJECTS_DIR` to change the host projects directory. Projects are writable by default; restrict writes to container subdirectories with `FRONTLOOM_WRITABLE_ROOTS`.
+Select `/host/projects/demo` for a project in `./projects/demo`. `FRONTLOOM_PROJECTS_DIR` changes the host directory. `FRONTLOOM_WRITABLE_ROOTS` restricts writes to container subdirectories. An absolute `FRONTLOOM_DOMAIN_PROJECTS_DIR` takes precedence and maps, for example, `/srv/projects` to `/host/srv/projects`. `FRONTLOOM_PORT` overrides the legacy `FRONTLOOM_PUBLIC_PORT`.
 
-The optional `public-workspace` isolates workspace records by browser but shares mounted project files. It binds to `localhost:8794` by default, uses browser channels, stores data in `./data/public` and mounts projects at `/host/projects`. If setting `FRONTLOOM_DOMAIN_PROJECTS_DIR`, use an absolute path: `/srv/projects` maps to `/host/srv/projects`. Before upgrading, check existing paths, permissions and [deployment recipes](scripts/deployment-recipes/README.md) against a private Compose override outside the repository.
-
-```sh
-docker compose --profile public up -d --build public-workspace
-```
+Both setups isolate workspace records by browser, not project files. The default data directory is `./data/public` (`FRONTLOOM_PUBLIC_DATA_DIR` in Compose); Compose also mounts `./data/deploy` for [deployment recipes](scripts/deployment-recipes/README.md). Before upgrading, back up your data, check saved project paths and stop any previous service using the same port or data directory.
 
 ## Configuration and model support
 
-For native Python or the default Compose service, copy [`.env.example`](.env.example) to `.env` and choose one option:
+Browser configuration is enabled by default. For server settings, start with [`.env.example`](.env.example) if you don't already have an `.env` file.
 
 - **Server configuration:** set `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` and `IMAGE_MODEL`. Replace the sample model names with values supported by your provider.
-- **Browser configuration:** set `ALLOW_BROWSER_CHANNEL=true`, restart, then enter the endpoint, key and model for each text and image channel in Model settings.
+- **Browser configuration:** enter the endpoint, key and model for each text and image channel in Model settings.
 
 After editing `.env`, restart Uvicorn or rerun the Compose startup command above. Front Loom supports OpenAI-compatible Chat Completions, Anthropic Messages, and Gemini text interfaces; image generation supports OpenAI Images and Gemini image output. Available capabilities depend on the provider and model.
 
